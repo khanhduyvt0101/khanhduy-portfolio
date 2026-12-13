@@ -1,0 +1,265 @@
+/* Hẻm KD street: the houses (sign, doorway, shutter), the workshop, its note, the wires and the props. */
+
+.house,
+.workshop {
+  position: relative;
+  flex: none;
+  aspect-ratio: var(--w) / var(--h);
+}
+.house {
+  height: calc(var(--hh) * var(--s));
+  margin-right: calc(var(--hh) * -0.012);
+}
+.house-hit {
+  all: unset;
+  position: absolute;
+  inset: 0;
+  display: block;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.house picture,
+.workshop picture,
+.house img,
+.workshop img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+.sign {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  container-type: size;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.sign::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(14 16 26 / 0.93);
+  opacity: 0;
+  animation: sign-off 1s calc(0.6s + var(--i) * 90ms) linear both;
+}
+.sign::after {
+  content: "";
+  position: absolute;
+  inset: -60% -20%;
+  background: radial-gradient(closest-side, rgb(255 236 200 / 0.5), transparent);
+  opacity: 0;
+  transition: opacity 0.35s;
+}
+.sign-text {
+  position: relative;
+  z-index: 1;
+  font-family: Bungee, "Be Vietnam Pro", sans-serif;
+  font-size: min(68cqh, 10.8cqw);
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+  text-shadow: 0 0 0.35em color-mix(in srgb, var(--ink) 45%, transparent);
+  animation: sign-text 1s calc(0.6s + var(--i) * 90ms) linear both;
+}
+.house-hit:hover .sign::after,
+.house-hit:focus-visible .sign::after {
+  opacity: 1;
+}
+.house.is-down .sign::before {
+  animation: none;
+  opacity: 1;
+}
+.house.is-down .sign-text {
+  animation: none;
+  opacity: 0.3;
+  text-shadow: none;
+  color: #9ca3af;
+}
+
+.door {
+  position: absolute;
+  overflow: hidden;
+  background: #05060a;
+}
+.door-shot {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.door-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 0%;
+  opacity: 0.92;
+}
+.shutter {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: #3f6f68 url("/alley/shutter.webp") 50% 0 / 100% auto repeat-y;
+  box-shadow:
+    inset 0 -0.6em 0.8em -0.4em rgb(0 0 0 / 0.55),
+    inset 0 0.3em 0.5em -0.2em rgb(0 0 0 / 0.6);
+  border-bottom: 2px solid #26302f;
+}
+.door-plate {
+  position: absolute;
+  right: 5%;
+  bottom: 6%;
+  padding: 0.15em 0.4em;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: max(9px, calc(var(--hh) * 0.017));
+  letter-spacing: 0.08em;
+  color: #f3ead7;
+  background: rgb(27 37 71 / 0.92);
+  border-radius: 2px;
+}
+.spill {
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: 99%;
+  height: calc(var(--road) * 0.9);
+  background: radial-gradient(50% 100% at 50% 0%, rgb(255 190 110 / 0.38), transparent 75%);
+  pointer-events: none;
+}
+.house.is-down .spill {
+  opacity: 0.25;
+}
+
+.workshop {
+  height: calc(var(--hh) * 0.84);
+  margin-left: calc(var(--hh) * 0.03);
+}
+.ws-board {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  container-type: size;
+}
+.ws-board span {
+  font-family: Bungee, sans-serif;
+  font-size: min(52cqh, 10cqw);
+  color: var(--post);
+  opacity: 0.85;
+}
+.ws-monitor {
+  position: absolute;
+  border-radius: 2px;
+  background: rgb(255 246 226 / 0.35);
+  box-shadow: 0 0 calc(var(--hh) * 0.05) calc(var(--hh) * 0.01) rgb(255 236 200 / 0.55);
+  animation:
+    glow-in 0.8s 1.45s ease-out both,
+    hum 5s 2.4s ease-in-out infinite alternate;
+}
+.ws-mini {
+  position: absolute;
+  border-radius: 1px;
+  box-shadow: 0 0 calc(var(--hh) * 0.012) rgb(150 220 255 / 0.7);
+  animation: glow-in 0.6s 1.55s ease-out both;
+}
+.workshop.is-stale picture {
+  filter: brightness(0.55) saturate(0.6);
+}
+.workshop.is-stale .ws-monitor,
+.workshop.is-stale .ws-mini {
+  animation: none;
+  opacity: 0.12;
+}
+
+.ws-note {
+  flex: none;
+  align-self: center;
+  width: clamp(250px, calc(var(--hh) * 0.6), 400px);
+  margin: 0 0 calc(var(--hh) * 0.1) calc(var(--hh) * 0.08);
+  padding: 20px 22px;
+  border: 1px solid rgb(255 180 84 / 0.28);
+  border-radius: 14px;
+  background: rgb(11 16 32 / 0.82);
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.35);
+}
+.ws-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+.ws-plate {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #121a33;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.ws-plate b {
+  color: var(--amber);
+  font-weight: 500;
+}
+.plate-time {
+  color: rgb(237 230 214 / 0.55);
+}
+.workshop.is-stale + .ws-note .ws-plate b {
+  color: #c8c2b4;
+}
+.ws-also {
+  margin: 14px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: rgb(237 230 214 / 0.8);
+}
+.ws-also a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgb(255 180 84 / 0.6);
+  text-underline-offset: 3px;
+  padding-block: 13px;
+}
+.ws-also a:hover {
+  color: var(--amber);
+}
+
+.wires {
+  position: absolute;
+  z-index: 7;
+  left: 0;
+  bottom: calc(var(--road) + var(--hh) * 0.7);
+  height: calc(var(--hh) * 0.34);
+  width: calc(100vw + var(--pan-px, 0px) * 1.25 + 40px);
+  background: url("/alley/wires.webp") repeat-x 0 0 / auto 100%;
+  background-image: image-set(url("/alley/wires.avif") type("image/avif"), url("/alley/wires.webp") type("image/webp"));
+  opacity: 0.92;
+  pointer-events: none;
+}
+.fg {
+  position: absolute;
+  z-index: 8;
+  left: 0;
+  bottom: 0;
+  height: calc(var(--road) + var(--hh) * 0.24);
+  width: calc(100vw + var(--pan-px, 0px) * 1.4);
+  pointer-events: none;
+  display: none;
+}
+.fg picture {
+  position: absolute;
+  bottom: calc(var(--road) * 0.2);
+}
+.fg img {
+  height: 100%;
+  width: auto;
+  display: block;
+}
+.fg-scooter {
+  left: calc(var(--hh) * 1.05);
+  height: calc(var(--hh) * 0.19);
+}
+.fg-stools {
+  left: calc(var(--hh) * 2.55);
+  height: calc(var(--hh) * 0.14);
+}

@@ -1,0 +1,479 @@
+/* Hẻm KD: the alley, the stamps, the ship log and the envelope (spec: _scratch/portfolio-research/fable-spec.md).
+   Only transform and opacity animate. Pan mode = the pinned sideways street on wide, tall-enough screens with motion
+   allowed (same query as PAN_QUERY in hem.tsx); everything else gets the native scroll-snap strip. */
+
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+html.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+html.lenis.lenis-stopped {
+  overflow: clip;
+}
+html:has(.hem) {
+  background: #0b1020;
+  scroll-padding-top: 0;
+}
+html:has(.hem) body {
+  background: #0b1020;
+}
+
+.hem {
+  --night: #0b1020;
+  --indigo: #1b2547;
+  --amber: #ffb454;
+  --neon: #ff4d6d;
+  --jade: #2fd6a3;
+  --paper: #f3ead7;
+  --post: #2a3a8c;
+  --text: #ede6d6;
+  --vh: 1vh;
+  --hh: min(calc(var(--vh) * 58), 140vw);
+  --road: calc(var(--vh) * 5.5);
+  --safe-l: max(20px, env(safe-area-inset-left));
+  --safe-r: max(20px, env(safe-area-inset-right));
+  background: var(--night);
+  color: var(--text);
+  font-family: "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+@supports (height: 1dvh) {
+  .hem {
+    --vh: 1dvh;
+  }
+}
+
+.hem .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.eyebrow {
+  margin: 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.75rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+/* ---------- nav ---------- */
+.nav {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(env(safe-area-inset-top) + 6px) var(--safe-r) 6px var(--safe-l);
+  background: linear-gradient(rgb(11 16 32 / 0.88), rgb(11 16 32 / 0));
+  pointer-events: none;
+}
+.nav a {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.9rem;
+  border-radius: 999px;
+  transition: color 0.2s;
+}
+.nav a:hover {
+  color: var(--amber);
+}
+.nav a:focus-visible,
+.hem a:focus-visible,
+.hem button:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 3px;
+}
+.nav-home {
+  gap: 10px;
+}
+.nav-home img {
+  border-radius: 8px;
+}
+.nav nav {
+  display: flex;
+}
+.nav nav a {
+  padding: 0 12px;
+}
+@media (max-width: 420px) {
+  .nav-home span {
+    display: none;
+  }
+  .nav nav a {
+    padding: 0 10px;
+  }
+}
+
+/* ---------- the alley ---------- */
+.alley {
+  position: relative;
+}
+.stage {
+  position: relative;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: 100vh is the fallback until --vh is measured */
+  height: 100vh;
+  height: calc(var(--vh) * 100);
+  min-height: 340px;
+  overflow: hidden;
+  isolation: isolate;
+  contain: paint;
+}
+.poster,
+.sky,
+.grade {
+  position: absolute;
+  inset: 0;
+}
+.poster {
+  background-size: cover;
+  background-position: center;
+  filter: blur(24px);
+  transform: scale(1.12);
+}
+.sky img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 100%;
+  display: block;
+}
+.grade {
+  z-index: 2;
+  pointer-events: none;
+}
+.hem[data-sky="blue-hour"] .grade {
+  background: linear-gradient(rgb(46 78 160 / 0.42), rgb(255 150 90 / 0.16) 62%, rgb(0 0 0 / 0) 80%);
+}
+.hem[data-sky="night"] .grade {
+  background: linear-gradient(rgb(11 16 32 / 0.1), rgb(255 170 90 / 0.06) 70%, rgb(0 0 0 / 0));
+}
+.hem[data-sky="late-night"] .grade {
+  background: linear-gradient(rgb(4 6 16 / 0.45), rgb(4 6 16 / 0.15));
+}
+.hem[data-sky="pre-dawn"] .grade {
+  background: linear-gradient(rgb(26 30 74 / 0.3), rgb(150 96 150 / 0.24) 70%, rgb(0 0 0 / 0));
+}
+
+.layer {
+  animation: layer-in 0.9s 0.2s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.sky {
+  z-index: 1;
+}
+.skyline {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  bottom: var(--road);
+  height: calc(var(--hh) * 0.72);
+  width: calc(100vw + var(--pan-px, 0px) * 0.2 + 40px);
+  background: url("/alley/skyline.webp") repeat-x left bottom / auto 100%;
+  background-image: image-set(
+    url("/alley/skyline.avif") type("image/avif"),
+    url("/alley/skyline.webp") type("image/webp")
+  );
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.hero-copy {
+  position: absolute;
+  z-index: 6;
+  top: calc(env(safe-area-inset-top) + 70px);
+  left: var(--safe-l);
+  right: var(--safe-r);
+  max-width: 1180px;
+  margin-inline: auto;
+  pointer-events: none;
+}
+.hero-copy .eyebrow {
+  color: var(--amber);
+}
+.hero-copy h1 {
+  margin: 0.4em 0 0;
+  font-weight: 800;
+  font-size: clamp(1.55rem, min(8.4vw, calc(var(--vh) * 6.6)), 6rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  max-width: 17em;
+  text-shadow: 0 2px 30px rgb(5 8 20 / 0.6);
+}
+.hero-sub {
+  margin: 0.55em 0 0;
+  font-size: clamp(0.95rem, min(1.9vw, calc(var(--vh) * 2.5)), 1.5rem);
+  color: rgb(237 230 214 / 0.8);
+  text-wrap: balance;
+}
+.hero-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 1.1em 0 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  color: rgb(237 230 214 / 0.6);
+}
+.hero-hint i {
+  width: 34px;
+  height: 1px;
+  background: currentColor;
+  transform-origin: left;
+  animation: hint 1.8s 1.8s ease-in-out infinite;
+}
+.hint-pan {
+  display: none;
+}
+
+.road {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 0;
+  height: calc(var(--road) + 2px);
+  background:
+    radial-gradient(60% 120% at 50% 0%, rgb(255 180 84 / 0.12), transparent 70%),
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.02) 0 2px, transparent 2px 9px),
+    linear-gradient(#161c2e, #06080f);
+}
+
+.street {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  bottom: var(--road);
+  margin: 0;
+  padding: 0 calc(var(--hh) * 0.3) 0 max(4vw, var(--safe-l));
+  list-style: none;
+  display: flex;
+  align-items: flex-end;
+  width: max-content;
+}
+
+/* the walk's progress, shown once the headline has gone (pan mode only) */
+.hud {
+  position: absolute;
+  z-index: 6;
+  top: calc(env(safe-area-inset-top) + 84px);
+  left: var(--safe-l);
+  right: var(--safe-r);
+  max-width: 1180px;
+  margin-inline: auto;
+  display: none;
+  pointer-events: none;
+}
+.hud p {
+  margin: 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+.hud strong {
+  display: block;
+  margin-top: 10px;
+  font-family: "Be Vietnam Pro", sans-serif;
+  font-size: clamp(1.4rem, 2.6vw, 2.4rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-transform: none;
+  color: var(--text);
+}
+.hud-bar {
+  height: 2px;
+  margin-top: 18px;
+  max-width: 320px;
+  background: rgb(237 230 214 / 0.15);
+  overflow: hidden;
+}
+.hud-bar span {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+  transform-origin: left;
+}
+
+/* ---------- strip mode (phones, tablets portrait, short or reduced-motion screens) ---------- */
+@media not ((min-width: 900px) and (min-height: 560px) and (prefers-reduced-motion: no-preference)) {
+  .hem .street {
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    padding-inline: calc(50vw - var(--hh) * 0.23);
+    padding-top: 8px;
+  }
+  .hem .street::-webkit-scrollbar {
+    display: none;
+  }
+  .hem .house,
+  .hem .workshop,
+  .hem .ws-note {
+    scroll-snap-align: center;
+  }
+  .hem .ws-note {
+    width: min(78vw, 340px);
+    margin-bottom: calc(var(--hh) * 0.08);
+    margin-right: 0;
+  }
+  .hem .wires {
+    width: 100vw;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .hem {
+    --hh: calc(var(--vh) * 52);
+  }
+  .hem .street {
+    padding-inline-start: max(var(--safe-l), 4vw);
+  }
+  .hero-copy {
+    top: calc(env(safe-area-inset-top) + 54px);
+    max-width: 62vw;
+    margin-inline: 0;
+  }
+  .hero-copy h1 {
+    font-size: clamp(1.3rem, 3.6vw, 2rem);
+  }
+  .hero-sub {
+    font-size: 0.9rem;
+  }
+  .hero-hint {
+    display: none;
+  }
+}
+
+/* ---------- pan mode ---------- */
+@media (min-width: 900px) and (min-height: 560px) and (prefers-reduced-motion: no-preference) {
+  .hem .alley {
+    height: calc(var(--vh) * 100 + var(--pan-len, 220vh));
+  }
+  .hem .stage {
+    position: sticky;
+    top: 0;
+  }
+  .hem .skyline,
+  .hem .street,
+  .hem .wires,
+  .hem .fg {
+    will-change: transform;
+  }
+  .hem .fg {
+    display: block;
+  }
+  .hem .hint-pan {
+    display: inline;
+  }
+  .hem .hud {
+    display: block;
+  }
+  .hem .hint-strip {
+    display: none;
+  }
+  .hem .hero-copy {
+    top: calc(env(safe-area-inset-top) + 84px);
+  }
+}
+
+/* ---------- keyframes ---------- */
+@keyframes layer-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sign-off {
+  0% {
+    opacity: 1;
+  }
+  30% {
+    opacity: 1;
+  }
+  34% {
+    opacity: 0.15;
+  }
+  40% {
+    opacity: 0.85;
+  }
+  52% {
+    opacity: 0;
+  }
+  58% {
+    opacity: 0.55;
+  }
+  66%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes sign-text {
+  0%,
+  30% {
+    opacity: 0;
+  }
+  34% {
+    opacity: 0.9;
+  }
+  40% {
+    opacity: 0.2;
+  }
+  52% {
+    opacity: 1;
+  }
+  58% {
+    opacity: 0.45;
+  }
+  66%,
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes glow-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes hum {
+  to {
+    opacity: 0.78;
+  }
+}
+@keyframes hint {
+  0%,
+  100% {
+    transform: scaleX(0.35);
+    opacity: 0.4;
+  }
+  50% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer,
+  .sign::before,
+  .sign-text,
+  .ws-monitor,
+  .ws-mini,
+  .hero-hint i {
+    animation: none !important;
+  }
+}

@@ -25,15 +25,16 @@ Visitors primarily scan the home page, move between his Mac, iPhone and web apps
 ## Capabilities and Constraints
 
 - Preserve the existing single-page information architecture, product descriptions, external URLs, structured data, metadata, light and dark themes, and responsive behavior.
-- List only products Khanh Duy owns (owner rule, 2026-12-13): his Mac, iPhone and web apps get the cards and the 3D scene. Products he works on for others (ChatAcademia, PDF Vector, Orchestero) get one plain line of links ("I also work on ..."), no cards, logos or scene objects.
+- List only products Khanh Duy owns (owner rule, 2026-12-13): his Mac, iPhone and web apps get the houses and stamp cards, in his order KD-01..KD-07 (`lib/profile.ts`). Products he works on for others (ChatAcademia, PDF Vector, Orchestero) get one plain line of links ("I also work on ..."), no cards, logos or houses.
 - Built on the AutopilotKit web pack: React Router SSR on Cloudflare Workers, React, Tailwind CSS v4, Radix-based shadcn, Bun, Biome, and Vitest (moved from Next.js without redesign; `.kit/customizations.md`).
 - Do not invent customers, outcomes, testimonials, metrics, or commercial claims.
 
 ## Brand Commitments
 
 - Preserve the name Khanh Duy, the signature mark, portrait, existing product logos, and the direct first-person voice.
-- The landing page is a 3D desk at night (Three.js, Kenney CC0 models): scrolling tours the room, and the Mac screen, iPhone and cork board show his own products. All copy stays in server-rendered HTML so it is crawlable and readable without WebGL or JavaScript.
-- Devices without a GPU get a still of the room instead of the live scene; reduced motion is respected.
+- The landing page is "Hẻm KD" (owner-approved redesign, 2026-12-14): a photoreal miniature Saigon alley at night. Each lit house is one app; its sign is lit while the app is up; tapping it opens a perforated stamp with a spec sheet; every release leaves a postmark in the ship log; the footer is the back of an envelope with his KD signature. All copy stays in server-rendered HTML so it is crawlable and readable without JavaScript.
+- Live values (status, versions, releases, Mac mini uptime) come only from the Mac mini's `status:v1` push; old or missing data is shown as such, never filled in.
+- Reduced motion gets a static street (no pan, no smooth scroll, signs already lit).
 - Glass UI remains the visual system for the 404 and error pages.
 
 ## Evidence on Hand

@@ -12,7 +12,7 @@ export const homeTitle = "Khanh Duy – Indie Mac & iPhone App Developer";
 export const defaultSeoDescription =
   "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and the web, like LofiHood, WakeArc and CommentVia.";
 
-export const homeImageAlt = "Khanh Duy's 3D desk at night, with his Mac and iPhone apps";
+export const homeImageAlt = "Hẻm KD: a miniature Saigon alley at night where each lit house is one of Khanh Duy's apps";
 
 export interface PageSeo {
   title: string;
@@ -25,7 +25,7 @@ export interface PageSeo {
 /** Tags every page carries (the Next.js root layout's metadata). Canonical and robots are per page. */
 export function siteMeta(): MetaDescriptor[] {
   return [
-    { name: "theme-color", content: "#1d2430" },
+    { name: "theme-color", content: "#0b1020" },
     { name: "color-scheme", content: "dark light" },
     { name: "application-name", content: siteName },
     { tagName: "link", rel: "author", href: siteUrl },

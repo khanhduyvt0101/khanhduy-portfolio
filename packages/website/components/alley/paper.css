@@ -1,0 +1,465 @@
+/* Hẻm KD paper goods: the stamp dialog, the ship log and the envelope footer (alley.css has the street). */
+
+/* ---------- the stamp (dialog) ---------- */
+.sheet-root {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px max(24px, env(safe-area-inset-right)) 24px max(24px, env(safe-area-inset-left));
+}
+.sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(5 7 14 / 0.76);
+}
+.sheet {
+  position: relative;
+  width: min(940px, 100%);
+  max-height: calc(var(--vh, 1vh) * 100 - 48px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-top: 56px;
+  scrollbar-width: thin;
+}
+.sheet-grip {
+  display: none;
+}
+.sheet-close {
+  all: unset;
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  color: var(--night);
+  background: var(--paper);
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.4);
+}
+.stamp {
+  filter: drop-shadow(0 28px 50px rgb(0 0 0 / 0.55));
+}
+.stamp-paper {
+  --r: 7px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 28px;
+  padding: calc(var(--r) * 2 + 18px);
+  color: var(--indigo);
+  background: #f3ead7 url("/alley/paper.webp") 0 0 / 512px repeat;
+  -webkit-mask:
+    radial-gradient(var(--r), #0000 97%, #000) round calc(var(--r) * -1.5) calc(var(--r) * -1.5) / calc(var(--r) * 3)
+    calc(var(--r) * 3),
+    linear-gradient(#000 0 0) no-repeat 50% / calc(100% - var(--r) * 3) calc(100% - var(--r) * 3);
+  mask:
+    radial-gradient(var(--r), #0000 97%, #000) round calc(var(--r) * -1.5) calc(var(--r) * -1.5) / calc(var(--r) * 3)
+    calc(var(--r) * 3),
+    linear-gradient(#000 0 0) no-repeat 50% / calc(100% - var(--r) * 3) calc(100% - var(--r) * 3);
+}
+.stamp:not([data-portrait]) .stamp-paper {
+  grid-template-columns: minmax(0, 1fr);
+}
+.stamp-shot {
+  display: grid;
+  place-items: center;
+  padding: 14px;
+  border-radius: 6px;
+  background: radial-gradient(120% 90% at 50% 0%, #26315a, #0b1020);
+  box-shadow: inset 0 0 0 1px rgb(27 37 71 / 0.4);
+}
+.stamp[data-portrait] .stamp-shot {
+  align-self: start;
+  max-height: 600px;
+}
+.stamp-shot img {
+  max-width: 100%;
+  max-height: 560px;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
+}
+.stamp:not([data-portrait]) .stamp-shot img {
+  max-height: 420px;
+}
+.stamp-body {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+.stamp-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stamp-model {
+  margin: 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.8rem;
+  letter-spacing: 0.22em;
+  color: #5b6378;
+}
+.stamp-denom {
+  display: grid;
+  justify-items: end;
+  margin: 0;
+  font-family: Bungee, sans-serif;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--post);
+}
+.stamp-denom[data-price="PAID"] {
+  color: #c0263f;
+}
+.stamp-denom[data-price="FREE"] {
+  color: #1f6f5c;
+}
+.stamp-denom[data-price="BETA"] {
+  color: #7c2d92;
+}
+.stamp-denom small {
+  margin-top: 4px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.stamp-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.stamp-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 13px;
+  box-shadow: 0 4px 12px rgb(27 37 71 / 0.3);
+}
+.stamp-title h2 {
+  margin: 0;
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.stamp-title p {
+  margin: 2px 0 0;
+  font-size: 0.9rem;
+  color: #4b5470;
+}
+.stamp-desc {
+  margin: 0;
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+.spec {
+  margin: 4px 0 0;
+  border-top: 2px solid var(--indigo);
+}
+.spec div {
+  display: grid;
+  grid-template-columns: 8.5em minmax(0, 1fr);
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid rgb(27 37 71 / 0.18);
+}
+.spec dt {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #5b6378;
+  align-self: center;
+}
+.spec dd {
+  margin: 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.88rem;
+}
+.spec .live i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #9ca3af;
+  vertical-align: 1px;
+}
+.spec .live[data-tone="up"] i {
+  background: #12a77b;
+  box-shadow: 0 0 0 3px rgb(47 214 163 / 0.3);
+}
+.spec .live[data-tone="down"] i {
+  background: #e11d48;
+}
+.stamp-cta {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 22px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--indigo);
+  color: var(--paper);
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s;
+}
+.stamp-cta:hover {
+  background: var(--post);
+}
+.stamp-cancel {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  color: var(--post);
+  opacity: 0.5;
+  transform: rotate(-12deg);
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+@media (max-width: 700px), (max-height: 520px) {
+  .sheet-root {
+    place-items: end center;
+    padding: 0;
+  }
+  .sheet {
+    width: 100%;
+    max-height: calc(var(--vh, 1vh) * 94);
+    padding-top: 40px;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sheet-grip {
+    display: block;
+    position: absolute;
+    top: 14px;
+    left: 50%;
+    width: 44px;
+    height: 5px;
+    margin-left: -22px;
+    border-radius: 3px;
+    background: rgb(243 234 215 / 0.6);
+  }
+  .sheet-close {
+    top: -4px;
+    right: max(10px, env(safe-area-inset-right));
+  }
+  .stamp-paper {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    padding: calc(var(--r) * 2 + 10px);
+  }
+  .stamp-shot img,
+  .stamp:not([data-portrait]) .stamp-shot img {
+    max-height: 38vh;
+  }
+}
+@media (max-height: 520px) and (min-width: 600px) {
+  .stamp[data-portrait] .stamp-paper {
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+  }
+  .stamp-shot img,
+  .stamp:not([data-portrait]) .stamp-shot img {
+    max-height: 70vh;
+  }
+}
+
+/* ---------- ship log ---------- */
+.log {
+  position: relative;
+  z-index: 1;
+  overflow-x: clip;
+  padding: clamp(64px, 9vw, 130px) var(--safe-r) clamp(64px, 9vw, 120px) var(--safe-l);
+  color: var(--indigo);
+  background: #f3ead7 url("/alley/paper.webp") 0 0 / 512px repeat;
+  box-shadow: 0 -30px 60px rgb(0 0 0 / 0.45);
+}
+.log-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.log-head .eyebrow {
+  color: #c0263f;
+}
+.log-head h2 {
+  margin: 0.2em 0 0;
+  font-size: clamp(2.2rem, 6vw, 4.5rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.log-head p:last-child {
+  margin: 0.8em 0 0;
+  max-width: 34em;
+  font-size: 1.05rem;
+  color: #3b4566;
+}
+.log-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 36px 28px;
+  margin: clamp(36px, 5vw, 64px) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.log-grid li {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+}
+/* The mark never grows past its cell; 92% leaves room for the seeded rotation's corners. */
+.log-mark {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  max-width: 100%;
+  color: var(--post);
+  mix-blend-mode: multiply;
+  opacity: 0.9;
+}
+.postmark-svg {
+  display: block;
+  max-width: 92%;
+  height: auto;
+}
+.postmark-svg text {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+.log-caption {
+  margin: 10px 0 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: #5b6378;
+  text-align: center;
+}
+.log-empty {
+  margin: 40px 0 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  color: #5b6378;
+}
+@media (max-width: 599px) {
+  .log-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 26px 12px;
+  }
+}
+
+/* ---------- the envelope ---------- */
+.envelope {
+  position: relative;
+  overflow: hidden;
+  padding: 0 var(--safe-r) calc(56px + env(safe-area-inset-bottom)) var(--safe-l);
+  color: var(--indigo);
+  background: #e9dbbd url("/alley/paper.webp") 0 0 / 512px repeat;
+  border-top: 10px solid transparent;
+  border-image: repeating-linear-gradient(
+      -45deg,
+      #c0263f 0 16px,
+      #f3ead7 16px 28px,
+      #2a3a8c 28px 44px,
+      #f3ead7 44px 56px
+    )
+    10;
+}
+.envelope-flap {
+  position: absolute;
+  inset: 0 0 auto;
+  height: clamp(90px, 14vw, 210px);
+  background:
+    linear-gradient(to top right, transparent calc(50% - 1px), rgb(42 58 140 / 0.22) 50%, transparent calc(50% + 1px)) 0
+    0 / 50% 100% no-repeat,
+    linear-gradient(to top left, transparent calc(50% - 1px), rgb(42 58 140 / 0.22) 50%, transparent calc(50% + 1px))
+    100% 0 / 50% 100% no-repeat;
+  transform: scaleY(-1);
+}
+.envelope-body {
+  position: relative;
+  max-width: 900px;
+  margin: 0 auto;
+  padding-top: clamp(110px, 16vw, 230px);
+  text-align: center;
+}
+.envelope-body .eyebrow {
+  color: #c0263f;
+}
+.envelope-title {
+  margin: 0.3em 0 0;
+  font-size: clamp(2rem, 5vw, 3.6rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.envelope-email {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 14px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: clamp(1.05rem, 4.2vw, 2.1rem);
+  font-weight: 500;
+  color: var(--post);
+  text-decoration: underline;
+  text-decoration-color: #ffb454;
+  text-decoration-thickness: 3px;
+  text-underline-offset: 6px;
+  overflow-wrap: anywhere;
+}
+.envelope-socials {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.envelope-socials a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgb(42 58 140 / 0.3);
+  border-radius: 999px;
+  color: var(--indigo);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.9rem;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+.envelope-socials a:hover {
+  background: var(--indigo);
+  color: var(--paper);
+}
+.envelope-sign {
+  margin-top: 48px;
+}
+.envelope-sign img {
+  width: min(220px, 60vw);
+  height: auto;
+  transform: rotate(-4deg);
+}
+.envelope-sign p {
+  margin: 6px 0 0;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: #5b6378;
+}
+.envelope-privacy {
+  max-width: 760px;
+  margin: 44px auto 0;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: #4b5470;
+  text-align: left;
+}

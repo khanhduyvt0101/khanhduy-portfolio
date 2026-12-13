@@ -6,16 +6,15 @@
 
 @custom-variant dark (&:is(.dark *, html:has(.wow) *));
 
-/* Fonts: Next.js loaded Geist and Unbounded with next/font; here they are self-hosted @fontsource files with the same
-   CSS variables (Geist in app/root.tsx, Unbounded 800 on the landing page). */
+/* Fonts: self-hosted @fontsource Be Vietnam Pro (UI, imported in app/root.tsx); the alley adds Bungee and JetBrains
+   Mono (components/alley/hem.tsx). */
 :root {
-  --font-geist: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Unbounded";
+  --font-ui: "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif;
 }
 
 @theme inline {
-  --font-sans: var(--font-geist);
-  --font-heading: var(--font-geist);
+  --font-sans: var(--font-ui);
+  --font-heading: var(--font-ui);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
