@@ -24,10 +24,7 @@ export default defineConfig(({ command }) => ({
     cloudflare({
       viteEnvironment: { name: "ssr" },
       // `vite dev` (CLOUDFLARE_ENV=preview): the preview vars, but APP_ENV=development and the local API.
-      config:
-        command === "serve"
-          ? (config) => ({ vars: { ...config.vars, APP_ENV: "development", API_URL: "http://localhost:8787" } })
-          : undefined,
+      config: command === "serve" ? (config) => ({ vars: { ...config.vars, APP_ENV: "development" } }) : undefined,
     }),
     tailwindcss(),
     reactRouter(),

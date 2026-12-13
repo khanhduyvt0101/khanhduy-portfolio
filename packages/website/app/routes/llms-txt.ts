@@ -1,13 +1,28 @@
-import { product } from "@khanhduy-portfolio/util/product";
-import { sitemapPaths, siteUrl } from "~/lib/seo.ts";
+import { appLinks, developerProjects, profileSameAs, voiceProducts } from "~/lib/profile.ts";
+import { defaultSeoDescription, siteName, siteUrl } from "~/lib/seo.ts";
 
-/** `/llms.txt`: a short plain-text map of the public pages for AI assistants (same pages as the sitemap). */
+/** Plain-text summary for AI assistants and answer engines (llmstxt.org), ported from the Next.js route. */
 export function loader() {
-  const pages = sitemapPaths.map(
-    (path) => `- [${path === "/" ? "Home" : path.slice(1)}](${siteUrl}${path === "/" ? "" : path})`,
-  );
-  const body = `# ${product.name}\n\n> ${product.name} on ${product.domain}.\n\n## Pages\n\n${pages.join("\n")}\n`;
-  return new Response(body, {
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600" },
+  const lines = [
+    `# ${siteName}`,
+    "",
+    `> ${defaultSeoDescription}`,
+    "",
+    "## Apps and bots I own",
+    ...[...appLinks, ...voiceProducts].map(
+      (app) => `- [${app.label}](${app.href}) (${app.platform}): ${app.description}`,
+    ),
+    "",
+    "## Products I help build as a developer",
+    ...developerProjects.map((project) => `- [${project.label}](${project.href}): ${project.description}`),
+    "",
+    "## Contact and profiles",
+    "- Email: khanhduyvt0101@gmail.com",
+    `- Website: ${siteUrl}`,
+    ...profileSameAs.map((url) => `- ${url}`),
+    "",
+  ];
+  return new Response(lines.join("\n"), {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=0, must-revalidate" },
   });
 }

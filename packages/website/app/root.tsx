@@ -1,8 +1,6 @@
-import { apiPaths } from "@khanhduy-portfolio/util/api";
 import { env } from "cloudflare:workers";
-import { SupportChat } from "@kit/support-chat/react";
 import { proxyHost } from "@kit/watch/kit/proxy";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import {
   isRouteErrorResponse,
   Link,
@@ -13,20 +11,33 @@ import {
   ScrollRestoration,
   useRouteLoaderData,
 } from "react-router";
+import { AnalyticsChoices } from "~/components/analytics-choices.tsx";
+import { SiteFooter } from "~/components/site-footer.tsx";
+import { SiteHeader } from "~/components/site-header.tsx";
+import { ThemeProvider } from "~/components/theme-provider.tsx";
+import { Button } from "~/components/ui/button.tsx";
 import { WatchInit } from "~/components/watch-init.tsx";
+import { portfolioAnalytics } from "~/lib/analytics-config.ts";
 import type { PublicConfig } from "~/lib/public-config.ts";
-import { captureException, isTrackingAllowed } from "~/lib/telemetry.ts";
+import { notFoundMeta } from "~/lib/seo.ts";
+import { captureException } from "~/lib/telemetry.ts";
 import type { Route } from "./+types/root";
+import "@fontsource-variable/geist";
 import "./app.css";
 
-export const links: Route.LinksFunction = () => [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }];
+export const links: Route.LinksFunction = () => [
+  { rel: "icon", href: "/brand/kd-signature-icon.svg", type: "image/svg+xml" },
+  { rel: "icon", href: "/icon.png", sizes: "512x512", type: "image/png" },
+  { rel: "icon", href: "/favicon.ico", sizes: "any" },
+];
 
-/** Public config for the browser: API origin, release, and the watch ingest (present in production only). */
+/** Public config for the browser: release, GA4 (production vars only) and the watch ingest (production only). */
 export function loader(): PublicConfig {
   return {
-    apiUrl: env.API_URL,
     environment: env.APP_ENV,
     release: env.APP_RELEASE,
+    siteUrl: env.WEBSITE_URL,
+    gaMeasurementId: env.GA_MEASUREMENT_ID ?? "",
     watch:
       env.APP_ENV === "production" && env.WATCH_KEY && env.WATCH_HOST
         ? {
@@ -44,8 +55,12 @@ export function shouldRevalidate() {
 
 export function Layout({ children }: { children: ReactNode }) {
   const config = useRouteLoaderData<PublicConfig>("root");
+  const analytics = useMemo(
+    () => (config ? portfolioAnalytics(config.gaMeasurementId, config.siteUrl) : null),
+    [config],
+  );
   return (
-    <html lang="en">
+    <html suppressHydrationWarning className="scroll-pt-28 md:scroll-pt-24" dir="ltr" lang="en-US">
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -53,14 +68,12 @@ export function Layout({ children }: { children: ReactNode }) {
         <Meta />
         <Links />
       </head>
-      <body className="flex min-h-dvh flex-col">
-        {children}
+      <body className="font-sans antialiased min-h-screen flex flex-col bg-background text-foreground">
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+          <main className="w-full max-w-full flex-1 overflow-x-clip">{children}</main>
+        </ThemeProvider>
+        {analytics ? <AnalyticsChoices config={analytics} /> : null}
         {config ? <WatchInit config={config} /> : null}
-        {/* Live chat (kit/core/support-chat): loads after idle, its launcher never covers the page; the API
-            answers no config outside production. Routes without launcher: `launcher={{ hideOn: ["/checkout"] }}`. */}
-        {config ? (
-          <SupportChat endpoint={`${config.apiUrl}${apiPaths.supportChat}`} consent={isTrackingAllowed} />
-        ) : null}
         <ScrollRestoration />
         <Scripts />
       </body>
@@ -72,18 +85,46 @@ export default function App() {
   return <Outlet />;
 }
 
+/** 404 (glass page with header and footer, as before) and the error page. */
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const notFound = isRouteErrorResponse(error) && error.status === 404;
   if (!notFound && typeof window !== "undefined") captureException(error);
+  if (notFound)
+    return (
+      <>
+        {notFoundMeta().map((tag) => {
+          const key = Object.values(tag).join(":");
+          if ("title" in tag) return <title key={key}>{String(tag.title)}</title>;
+          const { tagName, ...attrs } = tag as Record<string, string>;
+          return tagName === "link" ? <link key={key} {...attrs} /> : <meta key={key} {...attrs} />;
+        })}
+        <SiteHeader />
+        <section className="container mx-auto grid min-h-[70svh] max-w-2xl place-content-center px-4 py-16 text-center">
+          <div className="glass-frosted rounded-2xl p-8 sm:p-12">
+            <h1 className="text-5xl font-semibold">404</h1>
+            <p className="mt-4 text-muted-foreground">The page you are looking for does not exist or has moved.</p>
+            <Button asChild className="mt-8" size="lg">
+              <Link to="/">Return home</Link>
+            </Button>
+          </div>
+        </section>
+        <SiteFooter />
+      </>
+    );
   return (
-    <main className="mx-auto flex max-w-md flex-1 flex-col items-start justify-center gap-4 px-4 py-24">
-      <h1 className="text-2xl font-semibold">{notFound ? "Page not found" : "Something went wrong"}</h1>
-      <p className="text-muted-foreground">
-        {notFound ? "The page you asked for does not exist." : "The error was reported. Please try again."}
-      </p>
-      <Link to="/" className="underline underline-offset-4">
-        Back to the home page
-      </Link>
-    </main>
+    <section className="container mx-auto grid min-h-[70svh] max-w-2xl place-content-center px-4 py-16 text-center">
+      <div className="glass-frosted rounded-2xl p-8 sm:p-12">
+        <h1 className="text-4xl font-semibold">Something went wrong</h1>
+        <p className="mt-4 text-muted-foreground">The page could not load. Reload it or return to the homepage.</p>
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
+          <Button onClick={() => window.location.reload()} type="button">
+            Reload page
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/">Go home</Link>
+          </Button>
+        </div>
+      </div>
+    </section>
   );
 }

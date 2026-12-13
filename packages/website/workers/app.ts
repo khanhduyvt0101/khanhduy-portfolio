@@ -1,10 +1,48 @@
 import { carryResponse } from "@khanhduy-portfolio/util/attribution";
+import { hostsFor } from "@khanhduy-portfolio/util/hosts";
 import { product } from "@khanhduy-portfolio/util/product";
 import { ingestProxyResponse } from "@kit/watch/kit/proxy";
 import { withKitWatch } from "@kit/watch/kit/worker";
 import { createRequestHandler } from "react-router";
 
 const render = createRequestHandler(() => import("virtual:react-router/server-build"), import.meta.env.MODE);
+
+/** The headers `public/_headers` gives static files, on the Worker's own responses too (pages, SEO files, 404). */
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "strict-transport-security": "max-age=31536000",
+};
+
+/**
+ * The canonical origin is `https://www.khanhduy.com` (as on the Next.js site). The apex answers 308 to the same path
+ * and query on www: this replaces the separate `khanhduy-redirect` Pages project.
+ */
+export function apexRedirect(request: Request): Response | null {
+  const url = new URL(request.url);
+  // The static export's `/index.html` answered 308 to `/`; keep that for old links.
+  if (url.pathname === "/index.html") {
+    url.pathname = "/";
+    return new Response(null, { status: 308, headers: { location: url.toString(), ...SECURITY_HEADERS } });
+  }
+  if (url.hostname !== product.domain) return null;
+  const www = new URL(hostsFor({ kind: "production" }).website);
+  url.protocol = www.protocol;
+  url.hostname = www.hostname;
+  url.port = "";
+  return new Response(null, { status: 308, headers: { location: url.toString(), ...SECURITY_HEADERS } });
+}
+
+export function withSecurityHeaders(response: Response, env: { APP_ENV?: string }): Response {
+  // Redirects from `Response.redirect` and some platform responses have immutable headers: copy first.
+  const out = new Response(response.body, response);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS))
+    if (!out.headers.has(name)) out.headers.set(name, value);
+  if (env.APP_ENV !== "production") out.headers.set("x-robots-tag", "noindex, nofollow");
+  if (!out.headers.has("cache-control") && out.headers.get("content-type")?.startsWith("text/html"))
+    out.headers.set("cache-control", "public, max-age=0, must-revalidate");
+  return out;
+}
 
 /**
  * Worker `khanhduy-portfolio-web`: server-renders the React Router app. Wrapped by watch (service `website-worker`) so
@@ -27,11 +65,15 @@ export default withKitWatch(
   }),
   {
     fetch: async (request: Request, env: Env) =>
-      (await ingestProxyResponse(request, {
-        upstream: env.WATCH_HOST,
-        secret: (env as { WATCH_PROXY_SECRET?: string }).WATCH_PROXY_SECRET,
-      })) ??
-      carryResponse(request, { ownDomain: product.domain }) ??
-      render(request),
+      apexRedirect(request) ??
+      withSecurityHeaders(
+        (await ingestProxyResponse(request, {
+          upstream: env.WATCH_HOST,
+          secret: (env as { WATCH_PROXY_SECRET?: string }).WATCH_PROXY_SECRET,
+        })) ??
+          carryResponse(request, { ownDomain: product.domain }) ??
+          (await render(request)),
+        env,
+      ),
   },
 );

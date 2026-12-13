@@ -1,17 +1,64 @@
-import { product } from "@khanhduy-portfolio/util/product";
-import { Link } from "react-router";
+import type { ReactNode } from "react";
+import { Button } from "~/components/ui/button";
+import { Separator } from "~/components/ui/separator";
+import { appLinks } from "~/lib/profile";
 
-export function SiteFooter() {
+const footerGroups = [
+  {
+    label: "Apps",
+    links: appLinks,
+  },
+  {
+    label: "Connect",
+    links: [
+      { label: "Email", href: "mailto:khanhduyvt0101@gmail.com" },
+      { label: "GitHub", href: "https://github.com/khanhduyvt0101" },
+      {
+        label: "LinkedIn",
+        href: "https://www.linkedin.com/in/buitrongkhanhduy/",
+      },
+    ],
+  },
+];
+
+export function SiteFooter(): ReactNode {
   return (
-    <footer className="border-t">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-6 text-sm text-muted-foreground">
-        <p>
-          &copy; {new Date().getFullYear()} {product.company}
-        </p>
-        <nav aria-label="Legal" className="flex gap-4">
-          <Link to="/privacy">Privacy</Link>
-          <Link to="/terms">Terms</Link>
-        </nav>
+    <footer className="mt-auto px-2 pb-2 sm:px-4 sm:pb-4">
+      <div className="glass-frosted container mx-auto grid max-w-7xl gap-8 rounded-2xl px-5 py-9 sm:px-7 md:grid-cols-[1.2fr_repeat(2,minmax(0,1fr))]">
+        <div>
+          <p className="text-sm font-bold text-foreground">Khanh Duy</p>
+          <p className="mt-3 max-w-sm text-muted-foreground text-sm leading-6">
+            Product builder in Ho Chi Minh City shipping practical apps for focus, fitness, family logistics, sleep, and
+            public Wi-Fi.
+          </p>
+        </div>
+        {footerGroups.map((group) => (
+          <nav aria-label={group.label} key={group.label}>
+            <h2 className="text-sm font-bold text-foreground">{group.label}</h2>
+            <ul className="mt-3 grid gap-2 text-muted-foreground text-sm">
+              {group.links.map((link) => (
+                <li key={link.href}>
+                  <Button asChild className="h-auto p-0" variant="link">
+                    <a
+                      href={link.href}
+                      data-analytics-cta={link.label === "GitHub" ? undefined : `footer:${link.label}`}
+                      rel={link.href.startsWith("http") ? "noreferrer" : undefined}
+                      target={link.href.startsWith("http") ? "_blank" : undefined}
+                    >
+                      {link.label}
+                    </a>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        ))}
+        <div className="md:col-span-3">
+          <Separator />
+          <p className="pt-5 text-center text-muted-foreground text-xs">
+            Made by Khanh Duy. Ho Chi Minh City, Vietnam.
+          </p>
+        </div>
       </div>
     </footer>
   );

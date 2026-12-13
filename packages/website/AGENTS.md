@@ -1,28 +1,27 @@
 # packages/website
 
-Website Worker `khanhduy-portfolio-web`: React Router 8 with SSR on Cloudflare Workers, Tailwind 4, shadcn components.
-It has no database and no secrets: data comes from the API (`API_URL`, session cookie on the parent domain).
+Worker `khanhduy-portfolio-web`: Khanh Duy's portfolio, a 3D desk at night (three.js, Kenney CC0 models) toured by
+scrolling. React Router 8 SSR on Cloudflare Workers, Tailwind 4, shadcn. No database, API or secrets.
 
 | Need | Where |
 |---|---|
-| Routes | `app/routes.ts`, one file per route in `app/routes/` |
-| Shell, head, error boundary | `app/root.tsx` (loader passes public config to the browser) |
-| SEO | `lib/seo.ts` (`pageMeta` in every route's `meta`), `app/routes/robots-txt.ts`, `app/routes/sitemap-xml.ts`, `app/routes/indexnow-txt.ts` |
-| Tracked links | `/go/<channel>/<campaign>` (`app/routes/go.ts`, also sets the HttpOnly touch cookies); first and last touch: `rememberFirstTouch` in `lib/telemetry.ts` (set by `POST /touch`, `app/routes/touch.ts`, HttpOnly so Safari keeps them); post links: `goLink` in `util/lib/attribution.ts`; app download links: `handoffLink` in `lib/api.ts` |
-| UI primitives | `components/ui/` (shadcn; add with `bunx shadcn@latest add <name>`) |
-| API calls, auth | `lib/api.ts`, `lib/auth-client.ts` |
-| Telemetry | `lib/telemetry.ts` (browser seam), `workers/app.ts` + `app/entry.server.tsx` (SSR errors); events: `@khanhduy-portfolio/util/events` |
-| Feedback | `components/feedback.tsx` (widget from `kit/core/feedback`) |
+| Routes, shell, 404 | `app/routes.ts`, `app/routes/`, `app/root.tsx` (error boundary = glass 404) |
+| The desk | `components/room/` (scene is client-only, lazy after mount) |
+| Products, copy | `lib/profile.ts` |
+| SEO | `lib/seo.ts`, routes `robots-txt`, `sitemap-xml`, `llms-txt`; OG PNGs in `public/` |
+| GA4 | `lib/analytics.ts`, `lib/analytics-config.ts`, `public/analytics-frame.html` (`../../docs/analytics.md`) |
+| Apex -> www, headers | `workers/app.ts`, `public/_headers` |
+| Deploy | `scripts/` (`preview`, `deploy:production`, `smoke`) |
 
 Rules
 
-- Every public page exports `meta` built with `pageMeta` and is listed in `sitemap-xml.ts`.
-- Prices and plan names come from `@khanhduy-portfolio/util/plans`; legal pages state the company from `@khanhduy-portfolio/util/product`.
-- Loaders run on the Worker: read config from `cloudflare:workers` `env`, never ship a secret to the browser.
-- Track with `track` from `lib/telemetry.ts` (production only; skill `kit-tracking`); no other analytics script.
+- Canonical origin `https://www.khanhduy.com`; keep copy in server-rendered HTML (crawlable without WebGL).
+- Design: `../../docs/DESIGN.md`; product rules: `../../docs/PRODUCT.md`. Never invent products or claims.
+- Static files go in `public/`; product logos in `assets/products/`.
 
-Essential flows: none yet (the flows are tested in the server). Add a test only under
+Essential flows (tests in `test/`): SEO surface (`seo.test.ts`), old URLs and headers (`worker.test.ts`), GA4
+fails closed (`analytics.test.ts`), deploy routing (`worker-config.test.ts`). Add a test only under
 `.agents/skills/kit-testing/SKILL.md`.
 
-Commands: `bun run dev` (port 5173, API on 8787), `bun run typecheck`, `bun run build`.
-Gates: `bun run gate:fast|full|deploy|extended` from the repo root.
+Commands: `bun run dev`, `bun run typecheck`, `bun run test`, `bun run build`; preview without DNS:
+`bun run preview <slot> --workers-dev khanhduyvt0101`.

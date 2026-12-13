@@ -1,38 +1,47 @@
-import { product } from "@khanhduy-portfolio/util/product";
-import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { Button } from "~/components/ui/button.tsx";
-import { fetchSession } from "~/lib/api.ts";
-import { usePublicConfig } from "~/lib/use-public-config.ts";
 
-/** The session lives on the API, so the header learns it in the browser: "Sign in" until a session is found. */
-export function SiteHeader() {
-  const { apiUrl } = usePublicConfig();
-  const [signedIn, setSignedIn] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void fetchSession(apiUrl).then((session) => {
-      if (!cancelled) setSignedIn(Boolean(session?.user));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [apiUrl]);
+import { ThemeSwitch } from "~/components/theme-switch";
+import { Button } from "~/components/ui/button";
+
+export function SiteHeader(): ReactNode {
   return (
-    <header className="border-b">
-      <nav aria-label="Main" className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
-        <Link to="/" className="font-semibold">
-          {product.name}
-        </Link>
-        <div className="flex items-center gap-2">
-          <Button asChild variant="ghost" size="sm">
-            <Link to="/pricing">Pricing</Link>
-          </Button>
-          <Button asChild size="sm">
-            {signedIn ? <Link to="/account">Account</Link> : <Link to="/sign-in">Sign in</Link>}
-          </Button>
+    <div className="sticky top-0 z-30 px-2 pt-2 sm:px-4 sm:pt-3">
+      <header className="glass-frosted mx-auto grid w-full max-w-7xl grid-cols-[auto_1fr_auto] items-center rounded-2xl px-2 py-1 sm:h-14 sm:gap-2 sm:px-3 sm:py-0">
+        <Button asChild className="h-10 px-1.5 sm:px-2" variant="ghost">
+          <Link aria-label="Khanh Duy home" to="/">
+            <img
+              alt=""
+              aria-hidden="true"
+              className="h-auto w-14 dark:invert sm:w-20"
+              fetchPriority="high"
+              height={56}
+              src="/brand/kd-signature.svg"
+              width={176}
+            />
+          </Link>
+        </Button>
+        <nav
+          aria-label="Product showcases"
+          className="col-span-3 row-start-2 flex min-w-0 items-center justify-between sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:justify-center"
+        >
+          {(
+            [
+              ["Discord Bot", "/#owner-products"],
+              ["macOS Apps", "/#macos-apps"],
+              ["iOS Apps", "/#ios-apps"],
+              ["Developer", "/#developer-products"],
+            ] as const
+          ).map(([label, href]) => (
+            <Button asChild className="h-9 px-1 text-xs sm:px-2 sm:text-sm" key={href} variant="link">
+              <Link to={href}>{label}</Link>
+            </Button>
+          ))}
+        </nav>
+        <div className="col-start-3 row-start-1">
+          <ThemeSwitch />
         </div>
-      </nav>
-    </header>
+      </header>
+    </div>
   );
 }

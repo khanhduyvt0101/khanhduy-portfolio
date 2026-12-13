@@ -1,0 +1,12 @@
+{
+  "extends": "../../kit/core/config/tsconfig.base.json",
+  "include": ["scripts", "test", "vitest.config.ts", "worker-configuration.d.ts", "env.d.ts"],
+  "compilerOptions": {
+    "types": ["bun", "node", "vite/client"],
+    "lib": ["ESNext", "DOM"],
+    "jsx": "react-jsx",
+    "paths": {
+      "~/*": ["./*"]
+    }
+  }
+}
