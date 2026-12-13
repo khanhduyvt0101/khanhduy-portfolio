@@ -190,6 +190,15 @@ html:has(.hem) body {
   opacity: 0.85;
   pointer-events: none;
 }
+/* phones: a half-size skyline (16 KB) so the largest paint lands early on slow links; the layer is hazy anyway */
+@media (max-width: 899px) {
+  .skyline {
+    background-image: image-set(
+      url("/alley/skyline-sm.avif") type("image/avif"),
+      url("/alley/skyline.webp") type("image/webp")
+    );
+  }
+}
 
 .hero-copy {
   position: absolute;

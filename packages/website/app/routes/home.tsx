@@ -18,7 +18,22 @@ import { readStatus, skyAt } from "~/lib/status.ts";
  * priority keeps it ahead of the JS on slow mobile links (LCP).
  */
 export const links = () => [
-  { rel: "preload", as: "image", href: "/alley/skyline.avif", type: "image/avif", fetchPriority: "high" },
+  {
+    rel: "preload",
+    as: "image",
+    href: "/alley/skyline-sm.avif",
+    type: "image/avif",
+    media: "(max-width: 899px)",
+    fetchPriority: "high",
+  },
+  {
+    rel: "preload",
+    as: "image",
+    href: "/alley/skyline.avif",
+    type: "image/avif",
+    media: "(min-width: 900px)",
+    fetchPriority: "high",
+  },
 ];
 
 /** The landing page: Hẻm KD, the miniature Saigon alley (components/alley). */
