@@ -9,20 +9,16 @@ import { ArrowUpRight } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import cafesignalLogo from "~/assets/products/cafesignal.webp";
 import campuscueLogo from "~/assets/products/campuscue.webp";
-import chatacademiaLogo from "~/assets/products/chatacademia.webp";
-import clawdrobeLogo from "~/assets/products/clawdrobe.webp";
+import commentviaLogo from "~/assets/products/commentvia.webp";
 import lofihoodLogo from "~/assets/products/lofihood.webp";
 import movehaloLogo from "~/assets/products/movehalo.webp";
-import orchesteroLogo from "~/assets/products/orchestero.webp";
-import pdfvectorLogo from "~/assets/products/pdfvector.webp";
-import photodayCleanerLogo from "~/assets/products/photoday-cleaner.webp";
 import spotterfuelLogo from "~/assets/products/spotterfuel.webp";
 import wakearcLogo from "~/assets/products/wakearc.webp";
 import { Loader } from "~/components/room/loader";
 import type { ScreenItem } from "~/components/room/room-scene";
 import { type CameraKey, cameraKeys, room } from "~/components/room/room-state";
 import { privacyNote } from "~/lib/privacy.ts";
-import { appLinks, developerProjects, voiceProducts } from "~/lib/profile";
+import { appLinks, developerProjects, webProducts } from "~/lib/profile";
 
 // Client only: rendered after mount (`mounted`), so the server never loads three.js.
 const RoomScene = lazy(() => import("~/components/room/room-scene"));
@@ -33,15 +29,11 @@ const appLogos: Record<(typeof appLinks)[number]["label"], string> = {
   CampusCue: campuscueLogo,
   WakeArc: wakearcLogo,
   CafeSignal: cafesignalLogo,
-  Clawdrobe: clawdrobeLogo,
-  "PhotoDay Cleaner": photodayCleanerLogo,
   MoveHalo: movehaloLogo,
 };
 
-const projectLogos: Record<(typeof developerProjects)[number]["label"], string> = {
-  ChatAcademia: chatacademiaLogo,
-  "PDF Vector": pdfvectorLogo,
-  Orchestero: orchesteroLogo,
+const webLogos: Record<(typeof webProducts)[number]["label"], string> = {
+  CommentVia: commentviaLogo,
 };
 
 const macApps = appLinks.filter((app) => app.platform === "macOS");
@@ -55,15 +47,13 @@ const toScreen = (app: (typeof appLinks)[number]): ScreenItem => ({
 });
 const macScreens = macApps.map(toScreen);
 const iosScreens = iosApps.map(toScreen);
-const workScreens: ScreenItem[] = developerProjects.map((project) => ({
-  label: project.label,
-  description: project.description,
-  host: project.domain,
-  logo: projectLogos[project.label],
+/** Cards pinned to the cork board, one per web app. */
+const webScreens: ScreenItem[] = webProducts.map((app) => ({
+  label: app.label,
+  description: app.description,
+  host: new URL(app.href).hostname,
+  logo: webLogos[app.label],
 }));
-
-/** Badges that float over the desk speaker, in voiceProducts order. */
-const voiceLogos = ["/voxy-brand.webp", "/heartongue-brand.webp"];
 
 const socials = [
   ["GitHub", "https://github.com/khanhduyvt0101"],
@@ -94,15 +84,14 @@ function Nav(): ReactNode {
       <nav aria-label="Sections" className="room-nav-links">
         <a href="#macos-apps">Mac</a>
         <a href="#ios-apps">iPhone</a>
-        <a href="#owner-products">Voice</a>
-        <a href="#developer-products">Work</a>
+        <a href="#web-apps">Web</a>
         <a href="#contact">Contact</a>
       </nav>
     </header>
   );
 }
 
-type Stage = "mac" | "ios" | "voice" | "work";
+type Stage = "mac" | "ios" | "web";
 
 /** A tall section whose copy panel sticks while the camera works the room. */
 function Stage({
@@ -248,8 +237,7 @@ export function RoomExperience(): ReactNode {
       const beats: [string, keyof typeof cameraKeys][] = [
         ["#macos-apps", "mac"],
         ["#ios-apps", "ios"],
-        ["#owner-products", "voxy"],
-        ["#developer-products", "work"],
+        ["#web-apps", "web"],
         ["#contact", "contact"],
       ];
       let previous: CameraKey = cameraKeys.hero as CameraKey;
@@ -300,9 +288,6 @@ export function RoomExperience(): ReactNode {
         });
       toggle("#ios-apps", (a) => {
         room.phoneLift = a ? 1 : 0;
-      });
-      toggle("#owner-products", (a) => {
-        room.voxy = a ? 1 : 0;
       });
       toggle("#contact", (a) => {
         room.wave = a;
@@ -355,20 +340,13 @@ export function RoomExperience(): ReactNode {
     tag: app.platform === "iPhone" ? undefined : app.platform,
     cta: `owner_showcase:${app.label}`,
   }));
-  const voiceItems: ListItem[] = voiceProducts.map((product) => ({
-    label: product.label,
-    description: product.description,
-    href: product.href,
-    host: new URL(product.href).hostname,
-    tag: product.platform,
-    cta: `owner_showcase:${product.label}`,
-  }));
-  const workItems: ListItem[] = developerProjects.map((project) => ({
-    label: project.label,
-    description: project.description,
-    href: project.href,
-    host: project.domain,
-    cta: `developer_showcase:${project.label}`,
+  const webItems: ListItem[] = webProducts.map((app) => ({
+    label: app.label,
+    description: app.description,
+    href: app.href,
+    host: new URL(app.href).hostname,
+    tag: app.tag,
+    cta: `owner_showcase:${app.label}`,
   }));
 
   return (
@@ -390,7 +368,7 @@ export function RoomExperience(): ReactNode {
         ) : null}
         {mounted && !software ? (
           <Suspense fallback={null}>
-            <RoomScene ios={iosScreens} lite={lite} mac={macScreens} voiceLogos={voiceLogos} work={workScreens} />
+            <RoomScene ios={iosScreens} lite={lite} mac={macScreens} web={webScreens} />
           </Suspense>
         ) : null}
       </div>
@@ -400,7 +378,7 @@ export function RoomExperience(): ReactNode {
         <div className="room-hero-copy">
           <h1 className="room-hero-title">Khanh Duy</h1>
           <p className="room-hero-lede">
-            I build small, calm apps for Mac, iPhone, Discord and the web from my desk in Ho Chi Minh City.
+            I build small, calm apps for Mac, iPhone and the web from my desk in Ho Chi Minh City.
           </p>
           <a className="room-hero-cue" href="#macos-apps">
             Come in and look around
@@ -408,12 +386,10 @@ export function RoomExperience(): ReactNode {
         </div>
       </section>
 
-      <Stage id="macos-apps" items={macItems} kicker="On the Mac" stage="mac" title="Three Mac apps" />
-      <Stage id="ios-apps" items={iosItems} kicker="On iPhone and Apple Watch" stage="ios" title="Five pocket apps" />
+      <Stage id="macos-apps" items={macItems} kicker="On the Mac" stage="mac" title="Two Mac apps" />
+      <Stage id="ios-apps" items={iosItems} kicker="On iPhone and Apple Watch" stage="ios" title="Four pocket apps" />
 
-      <Stage id="owner-products" items={voiceItems} kicker="Live voice" stage="voice" title="Spoken out loud" />
-
-      <Stage id="developer-products" items={workItems} kicker="As a developer" stage="work" title="I help build" />
+      <Stage id="web-apps" items={webItems} kicker="On the web" stage="web" title="One web app" />
 
       <section className="room-contact" id="contact">
         <div className="room-panel room-reveal">
@@ -435,6 +411,22 @@ export function RoomExperience(): ReactNode {
               </a>
             ))}
           </nav>
+          <p className="room-foot room-also" id="developer-products">
+            I also work on{" "}
+            {developerProjects.map((project, i) => (
+              <span key={project.href}>
+                {i > 0 ? ", " : null}
+                <a
+                  data-analytics-cta={`developer_showcase:${project.label}`}
+                  href={project.href}
+                  rel="noopener"
+                  target="_blank"
+                >
+                  {project.label}
+                </a>
+              </span>
+            ))}
+          </p>
           <p className="room-foot">Khanh Duy, Ho Chi Minh City. 3D models by Kenney (CC0).</p>
           <p className="room-foot room-privacy" id="privacy">
             <strong>Privacy.</strong> {privacyNote}

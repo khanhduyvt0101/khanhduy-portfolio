@@ -1,6 +1,6 @@
 import "@fontsource/unbounded/800.css";
 import { RoomExperience } from "~/components/room/experience.tsx";
-import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, voiceProducts } from "~/lib/profile.ts";
+import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
   homeImageAlt,
@@ -74,8 +74,8 @@ const homeJsonLd = {
     },
     {
       "@type": "ItemList",
-      name: "Apps and bots by Khanh Duy",
-      itemListElement: [...appLinks, ...voiceProducts].map(({ href, label }, index) => ({
+      name: "Apps by Khanh Duy",
+      itemListElement: [...appLinks, ...webProducts].map(({ href, label }, index) => ({
         "@type": "ListItem",
         position: index + 1,
         name: label,

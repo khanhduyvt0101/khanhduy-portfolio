@@ -1,26 +1,9 @@
 "use client";
 
-import {
-  Billboard,
-  ContactShadows,
-  PerformanceMonitor,
-  RoundedBox,
-  useAnimations,
-  useGLTF,
-  useTexture,
-} from "@react-three/drei";
+import { ContactShadows, PerformanceMonitor, RoundedBox, useAnimations, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import {
-  DefaultLoadingManager,
-  type Group,
-  type Mesh,
-  type MeshBasicMaterial,
-  type MeshStandardMaterial,
-  type Object3D,
-  SRGBColorSpace,
-  Vector3,
-} from "three";
+import { DefaultLoadingManager, type Group, type Mesh, type Object3D, Vector3 } from "three";
 import { NightWindow, palette, Signature } from "~/components/room/room-decor";
 import { room } from "~/components/room/room-state";
 import { drawCard, drawMac, drawPhone, type ScreenItem, useScreen } from "~/components/room/screen-canvas";
@@ -31,9 +14,8 @@ export interface RoomSceneProps {
   lite: boolean;
   mac: ScreenItem[];
   ios: ScreenItem[];
-  work: ScreenItem[];
-  /** Speaker badge per voice product, in the voice stage's order. */
-  voiceLogos: string[];
+  /** Web apps, pinned to the cork board. */
+  web: ScreenItem[];
 }
 
 // Report asset progress to the (three-free) loader in the main bundle.
@@ -116,21 +98,23 @@ function Phone({ items }: { items: ScreenItem[] }): ReactNode {
 }
 
 function BoardCard({ items, index }: { items: ScreenItem[]; index: number }): ReactNode {
+  /** Offset from the board's centre in card slots, so any number of cards stays centred. */
+  const slot = index - (items.length - 1) / 2;
   const group = useRef<Group>(null);
   const texture = useScreen(512, 420, items, () => index, drawCard);
   useFrame((state, delta) => {
     const card = group.current;
     if (!card) return;
     const k = Math.min(1, delta * 5);
-    const active = room.work === index;
+    const active = room.web === index;
     card.position.z += ((active ? 0.08 : 0.035) - card.position.z) * k;
     const s = active ? 1.08 : 1;
     card.scale.x += (s - card.scale.x) * k;
     card.scale.y += (s - card.scale.y) * k;
-    card.rotation.z = (index - 1) * 0.06 + Math.sin(state.clock.elapsedTime * 0.7 + index) * 0.01;
+    card.rotation.z = slot * 0.06 + Math.sin(state.clock.elapsedTime * 0.7 + index) * 0.01;
   });
   return (
-    <group position={[(index - 1) * 0.56, index === 1 ? 0.04 : -0.03, 0.035]} ref={group}>
+    <group position={[slot * 0.56, slot === 0 ? 0.04 : -0.03, 0.035]} ref={group}>
       <mesh castShadow>
         <planeGeometry args={[0.46, 0.38]} />
         <meshStandardMaterial map={texture} />
@@ -153,70 +137,6 @@ function ProjectBoard({ items }: { items: ScreenItem[] }): ReactNode {
       {items.map((item, i) => (
         <BoardCard index={i} items={items} key={item.label} />
       ))}
-    </group>
-  );
-}
-
-function VoiceSpeaker({ logos }: { logos: string[] }): ReactNode {
-  const rings = useRef<(Mesh | null)[]>([]);
-  const badge = useRef<Group>(null);
-  const face = useRef<MeshBasicMaterial>(null);
-  const maps = useTexture(logos);
-  for (const map of maps) map.colorSpace = SRGBColorSpace;
-  useFrame((state, delta) => {
-    const map = maps[Math.min(maps.length - 1, Math.max(0, room.voice))];
-    if (face.current && map && face.current.map !== map) {
-      face.current.map = map;
-      face.current.needsUpdate = true;
-    }
-    const t = state.clock.elapsedTime;
-    rings.current.forEach((ring, i) => {
-      if (!ring) return;
-      const phase = (t * 0.6 + i / 3) % 1;
-      const s = 0.4 + phase * 1.6;
-      ring.scale.set(s, s, s);
-      (ring.material as MeshStandardMaterial).opacity = (1 - phase) * 0.9 * room.voxy;
-    });
-    if (badge.current) {
-      const target = 0.001 + room.voxy;
-      badge.current.scale.setScalar(badge.current.scale.x + (target - badge.current.scale.x) * Math.min(1, delta * 4));
-      badge.current.position.y = DESK_TOP + 0.78 + Math.sin(t * 1.6) * 0.025;
-    }
-  });
-  return (
-    <group>
-      <Model name="speakerSmall" position={[1.22, DESK_TOP, -2.08]} rotation={-0.25} />
-      <Billboard position={[1.37, DESK_TOP + 0.3, -2.0]}>
-        {[0, 1, 2].map((i) => (
-          <mesh
-            key={i}
-            ref={(m) => {
-              rings.current[i] = m;
-            }}
-          >
-            <ringGeometry args={[0.15, 0.158, 64]} />
-            <meshStandardMaterial
-              color="#7de3ff"
-              emissive="#7de3ff"
-              emissiveIntensity={2}
-              toneMapped={false}
-              transparent
-            />
-          </mesh>
-        ))}
-      </Billboard>
-      <group position={[1.12, DESK_TOP + 0.78, -1.95]} ref={badge} scale={0.001}>
-        <Billboard>
-          <mesh>
-            <circleGeometry args={[0.1, 48]} />
-            <meshBasicMaterial map={maps[0]} ref={face} toneMapped={false} />
-          </mesh>
-          <mesh position={[0, 0, -0.002]}>
-            <circleGeometry args={[0.112, 48]} />
-            <meshBasicMaterial color="#f6f1e9" toneMapped={false} />
-          </mesh>
-        </Billboard>
-      </group>
     </group>
   );
 }
@@ -249,7 +169,7 @@ function Character(): ReactNode {
   );
 }
 
-function Room({ mac, ios, work, voiceLogos }: Omit<RoomSceneProps, "lite">): ReactNode {
+function Room({ mac, ios, web }: Omit<RoomSceneProps, "lite">): ReactNode {
   return (
     <group>
       {/* Shell: floor and two walls, a cut-away diorama */}
@@ -291,10 +211,10 @@ function Room({ mac, ios, work, voiceLogos }: Omit<RoomSceneProps, "lite">): Rea
       <Character />
 
       <Model name="sideTable" position={[0.85, 0, -2.08]} />
-      <VoiceSpeaker logos={voiceLogos} />
+      <Model name="speakerSmall" position={[1.22, DESK_TOP, -2.08]} rotation={-0.25} />
       <Model name="books" position={[1.62, DESK_TOP, -2.2]} rotation={-0.2} />
 
-      <ProjectBoard items={work} />
+      <ProjectBoard items={web} />
 
       <Model name="bookcaseOpenLow" position={[-2.45, 0, 0.45]} rotation={Math.PI / 2} />
       <Model name="books" position={[-2.3, 0.8, 0.0]} rotation={Math.PI / 2} />

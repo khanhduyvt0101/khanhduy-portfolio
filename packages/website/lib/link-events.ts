@@ -1,5 +1,5 @@
 import type { Events } from "@khanhduy-portfolio/util/events";
-import { appLinks, developerProjects, voiceProducts } from "./profile";
+import { appLinks, developerProjects, webProducts } from "./profile";
 import { track } from "./telemetry.ts";
 
 type LinkEvent =
@@ -16,7 +16,9 @@ const slug = (label: string) => label.toLowerCase().replaceAll(" ", "-");
 export const linkEvents: Record<string, { href: string; event: LinkEvent }> = Object.fromEntries([
   ...[
     ...appLinks.flatMap((app) => (["owner_showcase", "footer"] as const).map((placement) => [app, placement] as const)),
-    ...voiceProducts.map((app) => [app, "owner_showcase"] as const),
+    ...webProducts.flatMap((app) =>
+      (["owner_showcase", "footer"] as const).map((placement) => [app, placement] as const),
+    ),
   ].map(([app, placement]) => [
     `${placement}:${app.label}`,
     {

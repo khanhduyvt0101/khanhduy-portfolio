@@ -1,4 +1,4 @@
-import { appLinks, developerProjects, profileSameAs, voiceProducts } from "~/lib/profile.ts";
+import { appLinks, developerProjects, profileSameAs, webProducts } from "~/lib/profile.ts";
 import { defaultSeoDescription, siteName, siteUrl } from "~/lib/seo.ts";
 
 /** Plain-text summary for AI assistants and answer engines (llmstxt.org), ported from the Next.js route. */
@@ -8,13 +8,12 @@ export function loader() {
     "",
     `> ${defaultSeoDescription}`,
     "",
-    "## Apps and bots I own",
-    ...[...appLinks, ...voiceProducts].map(
-      (app) => `- [${app.label}](${app.href}) (${app.platform}): ${app.description}`,
-    ),
+    "## Apps I own",
+    ...appLinks.map((app) => `- [${app.label}](${app.href}) (${app.platform}): ${app.description}`),
+    ...webProducts.map((app) => `- [${app.label}](${app.href}) (${app.platform}, ${app.tag}): ${app.description}`),
     "",
-    "## Products I help build as a developer",
-    ...developerProjects.map((project) => `- [${project.label}](${project.href}): ${project.description}`),
+    "## I also work on",
+    ...developerProjects.map((project) => `- [${project.label}](${project.href})`),
     "",
     "## Contact and profiles",
     "- Email: khanhduyvt0101@gmail.com",
