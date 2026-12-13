@@ -385,7 +385,6 @@ export function RoomExperience(): ReactNode {
       />
       <div aria-hidden="true" className="room-canvas">
         {mounted && software ? (
-          // biome-ignore lint/performance/noImgElement: a plain still for devices without a GPU; an image component adds nothing here.
           <img alt="" className="room-still" decoding="async" height={630} src="/room-still.webp" width={1200} />
         ) : null}
         {mounted && !software ? (
