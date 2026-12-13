@@ -1,0 +1,354 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { readFollowup, readResult } from "./src/agent.ts";
+import { askOf, environmental, handoffOf, ownerTag, tagAction, waitsForOwner } from "./src/asks.ts";
+import { finishRun } from "./src/completion.ts";
+import { FOLLOWUP_JOB, resolveSettings } from "./src/config.ts";
+import { HANDOFF_LIMIT, handOff, markUnsettled, openTasks, rerunProves } from "./src/followup.ts";
+import { Ledger } from "./src/ledger.ts";
+import { closeDecision, openAsk, openAsks, runResult } from "./src/outbox.ts";
+import { buildPrompt } from "./src/prompt.ts";
+import { classify } from "./src/report.ts";
+import type { RunRecord, Settings } from "./src/types.ts";
+
+// Self-handling (owner rule): only money, identity, legal and destructive steps wait for the owner; every other ask
+// and every failure goes to the follow-up job first, and the hub shows `failing` only when that did not help.
+
+let seq = 0;
+const T0 = Date.now() - 3600_000;
+const rec = (over: Partial<RunRecord>): RunRecord => ({
+  run_id: `R${String(++seq).padStart(4, "0")}`,
+  product: "demo",
+  job: "bugfix",
+  kind: "bugfix",
+  host: "h",
+  model: null,
+  status: "ok",
+  outcome: "no_change",
+  detail: "",
+  started_at: T0 + seq * 1000,
+  ended_at: T0 + seq * 1000 + 500,
+  timeout_s: 60,
+  sessions: 1,
+  turns: 1,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  cost_usd: 0,
+  pr_url: null,
+  issues: [],
+  phases: {},
+  summary: "",
+  action: "",
+  ...over,
+});
+
+function settings(followup = true): Settings {
+  const dir = mkdtempSync(join(tmpdir(), "kit-selfhandle-"));
+  const autopilot = { product: "demo", stateDir: join(dir, "state"), followup, jobs: ["bugfix" as const] };
+  return resolveSettings({ autopilot }, dir, {});
+}
+
+describe("classify an ask", () => {
+  test("only a tagged owner category is the owner's; everything else is an operator task", () => {
+    expect(ownerTag("needs: owner(money) raise the Cloudflare plan")).toBe("money");
+    expect(ownerTag("Enter the SMS code. needs: owner(identity)")).toBe("identity");
+    expect(ownerTag("needs: owner(Legal) accept the new DPA")).toBe("legal");
+    expect(ownerTag("needs: owner(destructive) drop table events_2024")).toBe("destructive");
+    expect(ownerTag("needs: owner(convenience) restore the read token")).toBeNull();
+    expect(ownerTag("Operator: grant read-only prod-postgres MCP to Kit")).toBeNull();
+    const at = (action: string, outcome = "released") => askOf({ outcome, action });
+    expect(at("Người vận hành khôi phục quyền đọc Watch cho runner")).toBe("operator");
+    expect(at("Hand APP-104 to the Kit team: shared SQLite lock")).toBe("operator");
+    expect(at("needs: owner(money) approve 49.000đ")).toBe("owner");
+    expect(at("")).toBeNull();
+    expect(at("Close the leftover Chrome tab", "no_change")).toBeNull(); // housekeeping
+  });
+
+  test("result.json `needs` puts the tag on the action; `done` / `rerun` are read for follow-up runs", () => {
+    expect(tagAction("raise the plan", "owner(money)")).toBe("needs: owner(money) raise the plan");
+    expect(tagAction("raise the plan", "owner:identity")).toBe("needs: owner(identity) raise the plan");
+    expect(tagAction("restore the token", "operator")).toBe("restore the token");
+    const dir = mkdtempSync(join(tmpdir(), "kit-result-"));
+    mkdirSync(join(dir, ".autopilot"));
+    const body = { summary: "s", action: "pay the invoice", needs: "owner(money)", done: ["R1", 5], rerun: ["bugfix"] };
+    writeFileSync(join(dir, ".autopilot", "result.json"), JSON.stringify(body));
+    expect(readResult(dir).action).toBe("needs: owner(money) pay the invoice");
+    expect(readFollowup(dir)).toEqual({ done: ["R1"], rerun: ["bugfix"] });
+  });
+});
+
+describe("handoff of a finished run", () => {
+  const ok = rec({ status: "ok", outcome: "released" });
+  test("environmental failures are retried, real ones go to an agent fix, owner asks and repeats are shown", () => {
+    for (const r of [
+      rec({ status: "failed", outcome: "deploy_failed", detail: "scripts/release.sh exit 75" }),
+      rec({ status: "failed", outcome: "precheck_failed", detail: "precheck exit 76: heavy queue full" }),
+      rec({ status: "failed", outcome: "runner_error", detail: "database is locked" }),
+      rec({ status: "failed", outcome: "deploy_failed", detail: "another release of this product is still going" }),
+      rec({ status: "timeout", outcome: "timeout" }),
+      rec({ status: "abandoned", outcome: "abandoned" }),
+      rec({ status: "failed", outcome: "agent_error", detail: "agent command exit 1 (agent host lost the session)" }),
+      rec({ status: "failed", outcome: "runner_error", detail: "fetch failed: ECONNRESET" }),
+    ]) {
+      expect(environmental(r)).toBe(true);
+      expect(handoffOf(r, ok)).toBe("retry");
+    }
+    const real = rec({ status: "failed", outcome: "deploy_failed", detail: "ops/ship.sh exit 4" });
+    expect(environmental(real)).toBe(false);
+    expect(handoffOf(real, ok)).toBe("followup");
+    expect(handoffOf(rec({ status: "failed", outcome: "gate_failed" }), null)).toBe("followup");
+    // the retry or the fix did not help: the second failure in a row is shown
+    expect(handoffOf(real, rec({ status: "failed", outcome: "deploy_failed", handoff: "retry" }))).toBe("");
+    expect(handoffOf(rec({ status: "timeout", outcome: "timeout" }), rec({ status: "timeout" }))).toBe("");
+    // asks
+    expect(handoffOf(rec({ outcome: "released", action: "restore WATCH_READ_TOKEN" }), ok)).toBe("followup");
+    expect(handoffOf(rec({ outcome: "released", action: "needs: owner(money) top up" }), ok)).toBe("");
+    expect(handoffOf(rec({ status: "failed", outcome: "x", action: "needs: owner(identity) 2FA" }), ok)).toBe("");
+    // the follow-up job's own runs, skipped runs and plain successes are never handed off
+    expect(handoffOf(rec({ kind: "followup", status: "failed", outcome: "gate_failed" }), ok)).toBe("");
+    expect(handoffOf(rec({ status: "skipped", outcome: "busy" }), ok)).toBe("");
+    expect(handoffOf(ok, ok)).toBe("");
+  });
+
+  test("hub word and chat severity: only an owner-tagged ask is needs you, with or without self-handling", () => {
+    const op = rec({ outcome: "released", action: "restore the token", handoff: "followup" });
+    expect([runResult(op), classify(op)]).toEqual(["ok", null]);
+    const owner = rec({ outcome: "released", action: "needs: owner(legal) sign the DPA" });
+    expect([runResult(owner), classify(owner)]).toEqual(["needs_you", "needs you"]);
+    const failedOwner = rec({ status: "failed", outcome: "deploy_failed", action: "needs: owner(identity) 2FA" });
+    expect([runResult(failedOwner), classify(failedOwner)]).toEqual(["needs_you", "needs you"]);
+    for (const handoff of ["retry", "followup"]) {
+      const hidden = rec({ status: "failed", outcome: "deploy_failed", handoff });
+      expect([runResult(hidden), classify(hidden)]).toEqual(["skipped", null]);
+    }
+    // a follow-up run that merged its work but left an ask is ok: the leftover is handed to the task's job
+    const left = rec({ kind: "followup", outcome: "merged", action: "403 with the token", handoff: "left" });
+    expect([runResult(left), classify(left)]).toEqual(["ok", null]);
+    expect(runResult({ ...left, status: "failed", outcome: "gate_failed" })).toBe("failed");
+    expect(runResult(rec({ status: "failed", outcome: "deploy_failed" }))).toBe("failed");
+    // self-handling off (handed to the job's next run) or recorded without a handoff: an untagged ask never waits
+    for (const handoff of ["next_run", ""]) {
+      const untagged = rec({ outcome: "released", action: "restore the token", handoff });
+      expect([runResult(untagged), classify(untagged)]).toEqual(["ok", null]);
+    }
+    // job proposals of a growth review (merge none): handed off, never the owner's decision
+    const proposals = rec({
+      kind: "growth",
+      outcome: "no_merge",
+      action: "1. Propose bugfix: check signup keeps first-touch tags. 2. Propose social-post: one Short a week.",
+    });
+    expect([runResult(proposals), classify(proposals)]).toEqual(["ok", null]);
+    const ownerLine = { ...proposals, action: `${proposals.action} 3. needs: owner(money) raise the ads budget` };
+    expect([runResult(ownerLine), classify(ownerLine)]).toEqual(["needs_you", "needs you"]);
+    expect(waitsForOwner({ ...ownerLine, status: "skipped" })).toBe(false);
+  });
+
+  test("finishRun decides the handoff once from the job's previous run, only with self-handling on", () => {
+    const s = settings();
+    expect(s.followup).toBe(true);
+    expect(s.jobs.map((j) => j.id)).toEqual(["bugfix", FOLLOWUP_JOB]);
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const first = rec({ status: "failed", outcome: "deploy_failed", detail: "release.sh exit 75" });
+      finishRun(ledger, s, first);
+      expect(ledger.getRun(first.run_id)?.handoff).toBe("retry");
+      const second = rec({ status: "failed", outcome: "deploy_failed", detail: "release.sh exit 75" });
+      finishRun(ledger, s, second);
+      expect(ledger.getRun(second.run_id)?.handoff).toBe("");
+      expect(runResult(second)).toBe("failed");
+      const ask = rec({ outcome: "released", action: "grant read-only DB access to the runner" });
+      finishRun(ledger, s, ask);
+      expect(runResult(ask)).toBe("ok");
+      // the host runner's switch: a FOLLOWUP file in the state dir, unless the env says otherwise
+      const byFile = join(dirname(s.stateDir), "byfile");
+      mkdirSync(join(byFile, "state"), { recursive: true });
+      writeFileSync(join(byFile, "state", "FOLLOWUP"), "on\n");
+      const raw = { autopilot: { product: "demo", stateDir: join(byFile, "state"), jobs: ["bugfix" as const] } };
+      expect(resolveSettings(raw, byFile, {}).followup).toBe(true);
+      expect(resolveSettings(raw, byFile, { KIT_AUTOPILOT_FOLLOWUP: "0" }).followup).toBe(false);
+      const off = settings(false);
+      expect(off.jobs.map((j) => j.id)).toEqual(["bugfix"]);
+      const l2 = Ledger.open(off.stateDir);
+      const plain = rec({ outcome: "released", action: "grant access" });
+      finishRun(l2, off, plain);
+      // self-handling off: the untagged ask is the job's next run's (`openAsk`), not a wait for the owner
+      expect([plain.handoff ?? "", runResult(plain)]).toEqual(["next_run", "ok"]);
+      expect(openAsk(l2, "demo", plain.job, 0)?.run_id).toBe(plain.run_id);
+      const tagged = rec({ outcome: "released", action: "needs: owner(identity) pass the store 2FA" });
+      finishRun(l2, off, tagged);
+      expect([
+        tagged.handoff ?? "",
+        runResult(tagged),
+        l2.reports("demo", 0, true).some((x) => x.id === tagged.run_id),
+      ]).toEqual(["", "needs_you", true]);
+      l2.close();
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+describe("follow-up work list", () => {
+  test("open tasks: handed-off runs, legacy asks re-classified, owner asks and settled runs left out", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const legacy = rec({ job: "insights", kind: "insights", action: "Operator restores the Watch read token" });
+      const legacyOwner = rec({ job: "support", kind: "support", action: "needs: owner(money) refund R-1?" });
+      const retry = rec({
+        job: "release",
+        kind: "release",
+        status: "failed",
+        outcome: "deploy_failed",
+        handoff: "retry",
+      });
+      const fix = rec({ job: "blog", kind: "blog", status: "failed", outcome: "deploy_failed", handoff: "followup" });
+      const op = rec({ job: "triage", kind: "custom", outcome: "released", action: "grant MCP", handoff: "followup" });
+      const old = rec({ job: "web", kind: "custom", status: "failed", outcome: "gate_failed", handoff: "followup" });
+      const newer = rec({ job: "web", kind: "custom", status: "ok", outcome: "merged" });
+      const closed = rec({ job: "x", kind: "custom", outcome: "released", action: "do y", handoff: "followup" });
+      for (const r of [legacy, legacyOwner, retry, fix, op, old, newer, closed]) ledger.upsertRun(r);
+      expect(closeDecision(ledger, s, closed.run_id, "done by hand")).toHaveProperty("record");
+      const { tasks, superseded } = openTasks(ledger, s);
+      expect(tasks.map((t) => [t.run.job, t.type])).toEqual([
+        ["insights", "operator"],
+        ["release", "retry"],
+        ["blog", "fix"],
+        ["triage", "operator"],
+      ]);
+      expect(superseded.map((r) => r.run_id)).toEqual([old.run_id]);
+      // a task the follow-up job could not settle: shown as a failure of its own job, and off the list
+      const row = markUnsettled(ledger, s, tasks[0]!, "403 with the documented token");
+      expect([row.job, row.status, runResult(row)]).toEqual(["insights", "failed", "failed"]);
+      expect(openTasks(ledger, s).tasks.map((t) => t.run.job)).toEqual(["release", "blog", "triage"]);
+      // a legacy ask replaced by a newer ok run of its job is no longer waiting on the hub
+      ledger.upsertRun(rec({ job: "triage2", kind: "custom", action: "do z" }));
+      ledger.upsertRun(rec({ job: "triage2", kind: "custom", outcome: "released" }));
+      expect(openTasks(ledger, s).tasks.some((t) => t.run.job === "triage2")).toBe(false);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("a leftover the follow-up could not finish is handed to its job's next run, failing only when it repeats", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const ask = rec({
+        job: "bugfix",
+        outcome: "released",
+        action: "verify the blog after the stable release",
+        handoff: "followup",
+      });
+      ledger.upsertRun(ask);
+      const [task] = openTasks(ledger, s).tasks;
+      const row = handOff(
+        ledger,
+        s,
+        task!,
+        "verify the blog once website-live has 3c6d064",
+        "still open after follow-up",
+      );
+      // the job is not failing on a wait: ok, handed to its next run, off the follow-up's list
+      expect([row.status, row.outcome, row.handoff, runResult(row)]).toEqual(["ok", "handed_off", "next_run", "ok"]);
+      expect(openTasks(ledger, s).tasks).toEqual([]);
+      // the job's next run gets the leftover in its prompt, also with self-handling on
+      expect(openAsk(ledger, "demo", "bugfix", 0, true)?.action).toBe("verify the blog once website-live has 3c6d064");
+      expect(openAsk(ledger, "demo", "bugfix", 0, true)?.run_id).toBe(row.run_id);
+      // a later ok run of the job carries it out: nothing open any more
+      ledger.upsertRun(rec({ job: "bugfix", outcome: "released", started_at: Date.now() + 1000 }));
+      expect(openAsk(ledger, "demo", "bugfix", 0, true)).toBeNull();
+      // a leftover handed on HANDOFF_LIMIT times in three days is a real failure of the job again
+      for (let i = 0; i < HANDOFF_LIMIT - 1; i++) {
+        const again = rec({
+          job: "bugfix",
+          outcome: "released",
+          action: "x",
+          handoff: "followup",
+          started_at: Date.now() + 2000 + i,
+        });
+        ledger.upsertRun(again);
+        handOff(ledger, s, { run: again, type: "operator" }, "x", "still open");
+      }
+      const last = rec({
+        job: "bugfix",
+        outcome: "released",
+        action: "x",
+        handoff: "followup",
+        started_at: Date.now() + 9000,
+      });
+      ledger.upsertRun(last);
+      const failed = handOff(ledger, s, { run: last, type: "operator" }, "x", "still open");
+      expect([failed.status, failed.outcome, runResult(failed)]).toEqual(["failed", "followup_stuck", "failed"]);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("an empty precheck on the re-run proves only a failure that stopped before its deploy", () => {
+    const skipped = { code: 0, tail: "", runId: "R", status: "skipped", outcome: "nothing_to_do" };
+    // push failed after a green gate (urgent issue since fixed by the follow-up): nothing left to fail on
+    const push = rec({ status: "failed", outcome: "runner_error", phases: { worktree: 3, agent: 533, gate: 577 } });
+    expect(rerunProves(skipped, push)).toBe(true);
+    // merged, then the deploy failed: an empty precheck says nothing about the unshipped fix
+    const deploy = rec({ status: "failed", outcome: "deploy_failed", phases: { gate: 176, deploy: 0 } });
+    expect(rerunProves(skipped, deploy)).toBe(false);
+    expect(rerunProves(skipped)).toBe(false); // a release job re-run for another job's failure
+    expect(rerunProves({ ...skipped, outcome: "busy" }, push)).toBe(false);
+    expect(rerunProves({ ...skipped, status: "ok", outcome: "released" }, deploy)).toBe(true);
+    expect(rerunProves({ ...skipped, code: 1 }, push)).toBe(false);
+  });
+});
+
+describe("several hand-offs to one job", () => {
+  test("the job's next run sees every open handed task, oldest first, until a later run or a close settles it", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const hand = (action: string) => {
+        // a task recorded for the job (`record --ask`): a row, not an agent run of the job
+        const src = rec({
+          job: "bugfix",
+          kind: "adhoc",
+          sessions: 0,
+          outcome: "handed_off",
+          action,
+          handoff: "followup",
+        });
+        ledger.upsertRun(src);
+        const row = handOff(
+          ledger,
+          s,
+          { run: src, type: "operator" },
+          `${action} (left)`,
+          "still open",
+          src.started_at + 100,
+        );
+        return row;
+      };
+      const first = hand("check the store listing");
+      const second = hand("re-run the sitemap ping");
+      const open = openAsks(ledger, "demo", "bugfix", 0, true);
+      expect(open.map((r) => r.run_id)).toEqual([first.run_id, second.run_id]);
+      const job = s.jobs.find((j) => j.id === "bugfix")!;
+      const asks = open.map((r) => ({ runId: r.run_id, action: r.action }));
+      const prompt = buildPrompt(s, job, { runId: "R9", briefing: "", deadline: Date.now(), asks });
+      expect(prompt).toContain("open asks (2, oldest first)");
+      expect(prompt.indexOf("check the store listing (left)")).toBeLessThan(
+        prompt.indexOf("re-run the sitemap ping (left)"),
+      );
+      // closing one leaves the other open
+      expect(closeDecision(ledger, s, first.run_id, "done by hand", second.started_at + 10)).toHaveProperty("record");
+      expect(openAsks(ledger, "demo", "bugfix", 0, true).map((r) => r.run_id)).toEqual([second.run_id]);
+      // a later real ok run of the job had them in its prompt: nothing open any more
+      ledger.upsertRun(rec({ job: "bugfix", outcome: "released", started_at: second.started_at + 5000 }));
+      expect(openAsks(ledger, "demo", "bugfix", 0, true)).toEqual([]);
+    } finally {
+      ledger.close();
+    }
+  });
+});

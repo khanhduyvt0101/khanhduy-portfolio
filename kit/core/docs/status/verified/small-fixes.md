@@ -1,0 +1,3 @@
+# Small fixes (2026-12-02, one Mac): Android report `kind`, watch sign-in confirm page, watch survey and vendor mask leftovers
+
+Android `testDebugUnitTest` (JDK 21, Robolectric, nice 10): 174 tests, 0 failures, `EngineTest.metaCarriesFactsAndHostIdsWithinCaps` asserts kind bug by default, on the wire, IDEA kept and an old queued job loading as bug. `services/watch/server/test/ui-security.test.ts`: opening the link twice shows the page and sets no cookie, cross-site POST 403, the POST signs in once, a second POST and an expired link go to `/sign-in?error=expired`; a local curl run of the server did the same. `core.test.ts` asserts a `survey sent` event is not listed as feedback

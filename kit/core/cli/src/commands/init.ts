@@ -1,0 +1,220 @@
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pairs, str } from "../args.ts";
+import type { Ctx } from "../ctx.ts";
+import { kitFeedback } from "../feedback.ts";
+import { copyFile, isEmptyDir, tryReadJson, writeText } from "../fsx.ts";
+import { git, isRepo } from "../git.ts";
+import { installModule, installPack } from "../install.ts";
+import { type Kit, loadPack, moduleFiles, resolveKit, SOURCE_NOTE, serviceModule } from "../kitsource.ts";
+import { kitLatestReleaseUrl, kitUpstream } from "../latest-release.ts";
+import { kitLicense, LICENSE_FILE, requireLicense } from "../license.ts";
+import { syncManaged } from "../managed.ts";
+import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
+import { KitError, ok, type Result } from "../result.ts";
+import { copyTemplate, tokensFor } from "../tokens.ts";
+
+/** Where updates come from: `--upstream`, else kit.json `upstream`, else the kit checkout's origin, else the checkout. */
+export function upstreamOf(ctx: Ctx, kit: Kit): string {
+  const named = str(ctx.args, "upstream") ?? kitUpstream(kit.root);
+  if (named) return named;
+  const origin = git(["remote", "get-url", "origin"], kit.root);
+  return origin.ok && origin.out ? origin.out : kit.root;
+}
+
+/**
+ * `--company` may be the display name ("Acme Labs"): ids (fleet.json `company`, kit.company.ts `id`, the platform
+ * repo id) take its slug, which the fleet schema requires; the name stays in `--name` (default: the given text).
+ */
+export const companySlug = (value: string | undefined) =>
+  value
+    ?.toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || undefined;
+
+export function productFromFlags(ctx: Ctx, id: string): ProductInfo {
+  const product: ProductInfo = { id, name: str(ctx.args, "name") ?? id };
+  const domain = str(ctx.args, "domain");
+  const bundlePrefix = str(ctx.args, "bundle-prefix");
+  const company = companySlug(str(ctx.args, "company"));
+  if (domain) product.domain = domain;
+  if (bundlePrefix) product.bundlePrefix = bundlePrefix;
+  if (company) product.company = company;
+  return product;
+}
+
+export function newManifest(ctx: Ctx, kit: Kit, product: ProductInfo, kind: "product" | "platform"): Manifest {
+  const license = kitLicense(kit.root);
+  const latestReleaseUrl = kitLatestReleaseUrl(kit.root);
+  const feedback = kitFeedback(kit.root);
+  return {
+    schema: 1,
+    kind,
+    kit: {
+      version: kit.version,
+      upstream: upstreamOf(ctx, kit),
+      // An address chosen by the owner is kept when a later kit names another default (update.ts, apply).
+      ...(str(ctx.args, "upstream") ? { upstreamChosen: true as const } : {}),
+      tagPrefix: kit.tagPrefix,
+      commit: kit.commit,
+      ...(license ? { license } : {}),
+      ...(latestReleaseUrl ? { latestReleaseUrl } : {}),
+      ...(feedback ? { feedback } : {}),
+    },
+    product,
+    modules: {},
+    platforms: {},
+    changes: { applied: [], skipped: {} },
+  };
+}
+
+export async function init(ctx: Ctx): Promise<Result> {
+  const kind = ctx.args.positionals[0];
+  if (kind !== "product" && kind !== "platform")
+    throw new KitError("usage: kit init product|platform --id <id> --dir <dir>");
+  // A target given as a positional was silently ignored and the repo landed in ./<id> of the current directory.
+  if (ctx.args.positionals.length > 1)
+    throw new KitError(`unexpected argument "${ctx.args.positionals[1]}": pass the target as --dir <dir>`);
+  const company = companySlug(str(ctx.args, "company"));
+  const id = str(ctx.args, "id") ?? (kind === "platform" && company ? `${company}-platform` : undefined);
+  if (!id || !ID_PATTERN.test(id)) throw new KitError("--id is required: lowercase letters, digits and dashes");
+  const root = resolve(str(ctx.args, "dir") ?? id);
+  if (!isEmptyDir(root))
+    throw new KitError(`${root} is not empty; adopt an existing repo instead`, 1, {}, [
+      `kit adopt --dir ${root} --json`,
+    ]);
+
+  const kit = resolveKit(ctx.args, root, null);
+  // Only a kit that configures a licence checks one; the licence file travels with the kit checkout.
+  const license = kitLicense(kit.root);
+  await requireLicense(kit.root, license, ctx.offline);
+  const product = productFromFlags(ctx, id);
+  if (kind === "platform" && !str(ctx.args, "name") && str(ctx.args, "company"))
+    product.name = str(ctx.args, "company") ?? id;
+  const manifest = newManifest(ctx, kit, product, kind);
+  const copied = copyTemplate(join(kit.root, "templates", kind), root, tokensFor(manifest.product), ctx.dryRun);
+  const modules = kind === "platform" ? kit.platformModules : kit.baseModules;
+  let coreFiles = 0;
+  for (const moduleId of modules) coreFiles += installModule(kit, moduleId, root, manifest, ctx.dryRun);
+
+  // A product gets the full skeleton (kit.json `productPlatforms`) unless `--platforms` names a list; `none` = bare.
+  const asked = str(ctx.args, "platforms");
+  const defaults = kind === "product" ? kit.productPlatforms.join(",") : "";
+  const platforms = (asked ?? defaults).split(",").filter((id) => id && id !== "none");
+  const human: unknown[] = [];
+  for (const platform of platforms) {
+    const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
+    human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
+  }
+  if (!ctx.dryRun) {
+    saveManifest(root, manifest);
+    writeText(join(root, SOURCE_NOTE), `${kit.root}\n`);
+    if (license) {
+      if (existsSync(join(kit.root, LICENSE_FILE))) copyFile(join(kit.root, LICENSE_FILE), join(root, LICENSE_FILE));
+      syncManaged(kit, root, manifest, true);
+    }
+    if (ctx.args.flags["no-git"] !== true && !isRepo(root)) git(["init", "--quiet", "-b", "main"], root);
+  }
+
+  const next = [`cd ${root}`, "bun install", "bun run kit doctor --json"];
+  if (kind === "product" && platforms.length === 0)
+    next.push(`bun run kit add platform ${kit.packs[0] ?? "<id>"} --json`);
+  return ok(
+    {
+      kind,
+      dir: root,
+      kit: manifest.kit.version,
+      product: manifest.product,
+      files: copied.written.length,
+      coreFiles,
+      modules: Object.keys(manifest.modules),
+      platforms: manifest.platforms,
+      human,
+      dryRun: ctx.dryRun,
+    },
+    `created ${kind} ${id} in ${root} (kit ${kit.version}, ${modules.length} core modules, ${platforms.length} platforms)`,
+    next,
+  );
+}
+
+/**
+ * `kit add modules [<id>...]`: copy core modules into a repo that has a manifest but not the code (an adopted repo).
+ * Default: the base modules plus those the recorded packs require. A module whose files are already there is left
+ * alone. Writes new files only (kit/core, .agents/skills, .kit): the root wiring (workspaces, scripts) and the root
+ * template files to copy or merge by hand are returned as lists.
+ */
+function addModules(ctx: Ctx, root: string, manifest: Manifest, kit: Kit, ids: string[]): Result {
+  const required = Object.keys(manifest.platforms).flatMap((id) => loadPack(kit, id).requires?.modules ?? []);
+  const asked = ids.length
+    ? ids
+    : [...(manifest.kind === "platform" ? kit.platformModules : kit.baseModules), ...required];
+  // A service module brings the core modules its code imports (`module.json` `requires`), installed first.
+  const wanted = asked.flatMap((id) => [...(serviceModule(kit, id)?.requires?.modules ?? []), id]);
+  const added: string[] = [];
+  const present: string[] = [];
+  let files = 0;
+  for (const id of [...new Set(wanted)]) {
+    if (manifest.modules[id]) continue;
+    if (moduleFiles(kit, id).some((file) => existsSync(join(root, file.rel)))) present.push(id);
+    else {
+      files += installModule(kit, id, root, manifest, ctx.dryRun);
+      added.push(id);
+    }
+  }
+  const template = join(kit.root, "templates", manifest.kind === "platform" ? "platform" : "product");
+  if (!ctx.dryRun) {
+    saveManifest(root, manifest);
+    writeText(join(root, SOURCE_NOTE), `${kit.root}\n`);
+    const managed = join(root, ".kit", "managed.json");
+    if (!existsSync(managed) && existsSync(join(template, ".kit", "managed.json")))
+      copyFile(join(template, ".kit", "managed.json"), managed);
+  }
+  const rootFiles = copyTemplate(template, root, tokensFor(manifest.product), true);
+  const outsideKit = (file: string) => !file.startsWith(".kit/");
+  const pkg = tryReadJson<{ workspaces?: string[]; scripts?: Record<string, string> }>(join(template, "package.json"));
+  const scripts = Object.fromEntries(
+    Object.entries(pkg?.scripts ?? {}).filter(([name]) => /^(kit|autopilot|gate:)/.test(name)),
+  );
+  return ok(
+    {
+      added,
+      files,
+      present,
+      wiring: { workspaces: (pkg?.workspaces ?? []).filter((w) => w.startsWith("kit/")), scripts },
+      template,
+      rootFiles: { missing: rootFiles.written.filter(outsideKit), merge: rootFiles.kept.filter(outsideKit) },
+      dryRun: ctx.dryRun,
+    },
+    `added ${added.length} core modules (${files} files)${present.length ? `; already there, run kit adopt platform <id> to record: ${present.join(", ")}` : ""}; by hand: add data.wiring to the root package.json, copy data.rootFiles.missing and merge data.rootFiles.merge from data.template`,
+    ["bun install", "bun run kit doctor --json"],
+  );
+}
+
+export async function add(ctx: Ctx): Promise<Result> {
+  const [what, id] = ctx.args.positionals;
+  if ((what !== "platform" || !id) && what !== "modules")
+    throw new KitError("usage: kit add platform <id> [--path key=dir] | kit add modules [<id>...]");
+  const root = findRoot(ctx.args);
+  const manifest = loadManifest(root);
+  const kit = resolveKit(ctx.args, root, manifest, manifest.kit.version);
+  if (what === "modules" || !id) return addModules(ctx, root, manifest, kit, ctx.args.positionals.slice(1));
+  const installed = installPack(kit, id, root, manifest, pairs(str(ctx.args, "path")), ctx.dryRun);
+  if (!ctx.dryRun) saveManifest(root, manifest);
+  const { pack } = installed;
+  return ok(
+    {
+      platform: id,
+      version: pack.version,
+      paths: installed.paths,
+      files: installed.written.length,
+      modulesAdded: installed.modulesAdded,
+      env: pack.wire?.env ?? [],
+      checks: pack.wire?.checks ?? [],
+      human: pack.human ?? [],
+      autopilot: pack.autopilot?.jobs ?? [],
+      dryRun: ctx.dryRun,
+    },
+    `added platform ${id} ${pack.version}: ${Object.values(installed.paths).join(", ")} (${installed.written.length} files)`,
+    ["bun install", "bun run kit map", "bun run kit gate fast --json"],
+  );
+}

@@ -1,0 +1,95 @@
+/**
+ * Wrangler configuration of the API Worker `khanhduy-portfolio-api` (https://api.khanhduy.com).
+ * Environments are named (`kit/core/docs/standards/environments.md`): `env.production` and `env.preview`. The top
+ * level holds shared settings only and has no `main`, so a command without `--env` has nothing to deploy.
+ * `bun run preview <slot>` derives a slot's name, URLs and custom domain from `env.preview`
+ * (scripts/lib/worker-config.ts). Local dev uses `env.preview` with localhost URLs passed as `--var`.
+ * Secrets (`wrangler secret put --env <name>`, typed in secrets.d.ts): BETTER_AUTH_SECRET, POLAR_ACCESS_TOKEN,
+ * POLAR_WEBHOOK_SECRET, CASHBOOK_URL, CASHBOOK_CLIENT, CASHBOOK_SECRET, optional GOOGLE_CLIENT_ID/SECRET, and in
+ * production only FEEDBACK_SERVER_KEY (reports; FEEDBACK_URL and FEEDBACK_APP_ID are production vars) and
+ * LIBREDESK_INBOX_SECRET (live chat identity; LIBREDESK_URL and LIBREDESK_INBOX_ID are production vars).
+ * WATCH_KEY (public, write-only ingest key) and WATCH_HOST exist in the production vars only: telemetry is sent
+ * from production alone, so `env.preview` must never carry them (`kit doctor` reports a key there).
+ * WATCH_PROXY `1` = the app's telemetry goes to this API's `/k` path (first-party ingest, tracking.md rule 13; read by
+ * scripts/deploy.ts at the app build); needs the secret WATCH_PROXY_SECRET here and on watch.
+ * Email: the `EMAIL` binding (the host's email sending service); the domain of EMAIL_FROM is onboarded for sending
+ * once. Only production sends; every other environment captures.
+ * Replace every database_id after `wrangler d1 create`. Preview never binds a production database or store
+ * (`kit doctor` reports a shared id).
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "khanhduy-portfolio-api",
+  "compatibility_date": "2026-10-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "observability": { "enabled": true, "logs": { "enabled": true, "head_sampling_rate": 1 } },
+  "upload_source_maps": true,
+  "env": {
+    "production": {
+      "name": "khanhduy-portfolio-api",
+      "main": "./lib/worker.ts",
+      "routes": [{ "pattern": "api.khanhduy.com", "custom_domain": true }],
+      "vars": {
+        "APP_ENV": "production",
+        "APP_RELEASE": "dev",
+        "WEBSITE_URL": "https://khanhduy.com",
+        "APP_URL": "https://app.khanhduy.com",
+        "API_URL": "https://api.khanhduy.com",
+        "COOKIE_DOMAIN": "khanhduy.com",
+        "AUTH_COOKIE_PREFIX": "khanhduy-portfolio",
+        "EMAIL_FROM": "Khanh Duy <team@khanhduy.com>",
+        "POLAR_SERVER": "production",
+        "POLAR_PRODUCT_PRO": "",
+        "POLAR_ORGANIZATION_ID": "",
+        "WATCH_HOST": "",
+        "WATCH_KEY": "",
+        "WATCH_PROXY": "",
+        "FEEDBACK_URL": "",
+        "FEEDBACK_APP_ID": "",
+        "LIBREDESK_URL": "",
+        "LIBREDESK_INBOX_ID": ""
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "khanhduy-portfolio-prod",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "drizzle"
+        }
+      ],
+      "send_email": [{ "name": "EMAIL" }],
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "triggers": { "crons": ["17 * * * *"] }
+    },
+    "preview": {
+      "name": "khanhduy-portfolio-api-staging",
+      "main": "./lib/worker.ts",
+      "routes": [{ "pattern": "staging-api.khanhduy.com", "custom_domain": true }],
+      "vars": {
+        "APP_ENV": "preview",
+        "APP_RELEASE": "dev",
+        "WEBSITE_URL": "https://staging.khanhduy.com",
+        "APP_URL": "https://staging-app.khanhduy.com",
+        "API_URL": "https://staging-api.khanhduy.com",
+        "COOKIE_DOMAIN": "khanhduy.com",
+        "AUTH_COOKIE_PREFIX": "khanhduy-portfolio-staging",
+        "EMAIL_FROM": "Khanh Duy <team@khanhduy.com>",
+        "POLAR_SERVER": "sandbox",
+        "POLAR_PRODUCT_PRO": "",
+        "POLAR_ORGANIZATION_ID": ""
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "khanhduy-portfolio-preview",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "drizzle"
+        }
+      ],
+      "send_email": [{ "name": "EMAIL" }],
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "triggers": { "crons": ["17 * * * *"] }
+    }
+  }
+}

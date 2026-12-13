@@ -1,0 +1,131 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveJob } from "./src/config.ts";
+import { channelFunnel, type FunnelRow, funnelSql, LINK_CHECK_MS, REAL_USERS_SQL } from "./src/growth.ts";
+
+const here = import.meta.dir;
+
+test("growth job: weekly, no gate, no merge; prompt under 6 kB and never posts or sends", () => {
+  const job = resolveJob("growth");
+  expect(job).toMatchObject({ kind: "growth", merge: "none", gate: "none", schedule: "weekly mon 06:00" });
+  const prompt = readFileSync(join(here, "prompts", "growth.md"), "utf8");
+  expect(prompt.length).toBeLessThan(6 * 1024);
+  for (const part of ["Never post", "at most three", "28 days", "56 days", "docs/growth.md"])
+    expect(prompt).toContain(part);
+});
+
+// Weekly research (growth.md rule 11): requested every run, read-only, paid data only from the guarded briefing.
+test("growth prompt: research section with competitors, keywords, communities; providers opt-in; no paid call", () => {
+  const prompt = readFileSync(join(here, "prompts", "growth.md"), "utf8");
+  for (const part of [
+    "0. Research",
+    "Competitors:",
+    "Keywords:",
+    "Communities:",
+    "docs/market.md",
+    "Nothing behind a login",
+    "1-3 pages for the blog",
+    "Never reply; a reply is a draft the owner approves (rule 7)",
+    "Never call a paid data vendor yourself: paid data comes only from `research`",
+    "`skipped:` line",
+  ])
+    expect(prompt).toContain(part);
+  expect(prompt).toMatch(/the number it should move, a\s+review date/);
+  // still never posts, replies, votes or spends
+  expect(prompt).toMatch(/Never post, comment,\s+reply, vote/);
+  expect(prompt).toContain("spend money");
+});
+
+test("growth funnel: first touch per person; test, bot, link-checker and own-domain traffic do not count", () => {
+  const t = 1_800_000_000_000;
+  const row = (d: string, ts: number, event: string, extra: Partial<FunnelRow> = {}): FunnelRow => ({
+    d,
+    ts,
+    event,
+    ...extra,
+  });
+  const rows: FunnelRow[] = [
+    // tagged visit, later a signup with no tag: counted under the first touch
+    row("a", t, "$pageview", { url: "https://demo.example/?utm_source=YouTube&utm_campaign=launch" }),
+    row("a", t + 9e5, "signed_up"),
+    // the /go route and the stored first touch on a purchase
+    row("b", t, "$pageview", { url: "https://demo.example/go/reddit/launch" }),
+    row("b", t + 1e6, "purchase_completed", { ftc: "reddit" }),
+    // referrer only; own domain is no channel
+    row("c", t, "$pageview", { ref: "www.google.com" }),
+    row("c", t + 5e3, "$pageview", { ref: "demo.example" }),
+    row("e", t, "$pageview", { ref: "demo.example" }),
+    // came direct, paid on a hosted checkout, came back: still direct, never the payment host
+    row("pay", t, "$pageview", { ref: "demo.example" }),
+    row("pay", t + 6e5, "$pageview", { ref: "sandbox.polar.sh" }),
+    row("pay", t + 6e5 + 1, "purchase_completed"),
+    row("sso", t, "$pageview", { ref: "accounts.google.com" }),
+    // our QA link and a declared bot
+    row("q", t, "$pageview", { url: "https://demo.example/?utm_source=qa-test" }),
+    row("bot", t, "$pageview", { us: "x", ua: "Mozilla/5.0 (compatible; SomeBot/1.0)" }),
+    // a post link: a real reader, then a checker hitting it once inside the burst window
+    row("p1", t, "$pageview", { us: "x", uc: "posts", ucont: "1201-1" }),
+    row("p1", t + LINK_CHECK_MS * 3, "$pageview", { us: "x" }),
+    row("chk", t + 1000, "$pageview", { us: "x", uc: "posts", ucont: "1201-1" }),
+  ];
+  const f = channelFunnel(rows, { site: "https://demo.example" });
+  const by = Object.fromEntries(f.channels.map((c) => [c.channel, c]));
+  expect(f.steps).toEqual(["visit", "engaged", "signup", "checkout", "purchase"]);
+  expect(by.youtube).toMatchObject({ visit: 1, engaged: 1, signup: 1 });
+  expect(by.reddit).toMatchObject({ visit: 1, purchase: 1 });
+  expect(by.google).toMatchObject({ visit: 1, engaged: 1 });
+  expect(by["direct/unknown"]).toMatchObject({ visit: 3, engaged: 1, purchase: 1 });
+  expect(Object.keys(by).filter((c) => /polar|google\.com|accounts/.test(c))).toEqual([]);
+  expect(by.x).toMatchObject({ visit: 1, engaged: 1 });
+  expect(f.excluded).toEqual({ total: 3, test_or_bot: 2, link_checkers: 1 });
+  expect(f.campaigns[0]?.campaign).toMatch(/^(youtube\/launch|reddit\/launch|x\/posts)$/);
+  // real users only, in the window, only the configured events
+  const sql = funnelSql({ days: 14, stages: [["intent", ["cta_clicked"]]] }, t);
+  expect(sql).toContain("events.non_user is null");
+  expect(sql).toContain(`events.ts > ${t - 14 * 86_400_000}`);
+  expect(sql).toContain("in ('$pageview','cta_clicked')");
+});
+
+// The real-users filter must not re-read an id's whole history per row (a correlated `not exists` over events took
+// 5-10 s on 14 days of a fleet project and timed out Watch SQL): same rows as the per-row form, uncorrelated lists.
+test("real-users filter: bot/internal exclusions are uncorrelated lists with the per-row form's exact rows", () => {
+  const db = new Database(":memory:");
+  db.exec(`create table events (uuid text, ts integer, event text, distinct_id text, person_id text, props text,
+             environment text, non_user text);
+           create table persons (id text primary key, props text);
+           create table person_distinct_ids (distinct_id text, person_id text);`);
+  const ins = db.prepare("insert into events values (?, ?, ?, ?, ?, ?, 'production', null)");
+  const ids = ["real-1", "real-2", "bot-1", "int-dev", "anon-int", null, "real-3"];
+  let n = 0;
+  for (const d of ids)
+    for (let i = 0; i < 3; i++)
+      ins.run(`u${n++}`, 1000 + n, "$pageview", d, d === "int-dev" ? "p-int" : d === "real-3" ? "p-real" : null, "{}");
+  ins.run("bot-flag", 5000, "x", "bot-1", null, JSON.stringify({ bot_reasons: ["burst"] })); // flags the whole id
+  ins.run("auto", 5001, "y", "real-2", null, JSON.stringify({ automated: false })); // false flag keeps it
+  db.exec(`insert into persons values ('p-int', '{"is_internal": true}'), ('p-real', '{}');
+           insert into person_distinct_ids values ('anon-int', 'p-int'), ('real-1', 'p-real'), (null, 'p-int');`);
+  const perRow =
+    REAL_USERS_SQL.split(" and (events.distinct_id is null or events.distinct_id not in")[0] +
+    ` and not exists (select 1 from events bx where bx.distinct_id=events.distinct_id
+   and (json_extract(bx.props,'$."automated"') in (1,'true') or json_extract(bx.props,'$."is_bot_suspected"') in (1,'true')
+     or json_extract(bx.props,'$."bot_reasons"') is not null))
+ and not exists (select 1 from persons pi where pi.id=events.person_id
+   and coalesce(json_extract(pi.props,'$."is_internal"'),json_extract(pi.props,'$."internal"')) in (1,'true'))
+ and not exists (select 1 from person_distinct_ids mi join persons pi on pi.id=mi.person_id
+   where mi.distinct_id=events.distinct_id
+   and coalesce(json_extract(pi.props,'$."is_internal"'),json_extract(pi.props,'$."internal"')) in (1,'true')))`;
+  const rows = (where: string) =>
+    db
+      .query(`select uuid from events where ${where} order by uuid`)
+      .all()
+      .map((r) => (r as { uuid: string }).uuid);
+  const kept = rows(REAL_USERS_SQL);
+  expect(kept).toEqual(rows(perRow));
+  // real-1, real-2 (incl. its automated:false event), real-3 and the null id stay; bot-1, int-dev, anon-int go
+  expect(kept.length).toBe(3 * 4 + 1);
+  expect(REAL_USERS_SQL).not.toMatch(/bx\.distinct_id\s*=\s*events\.distinct_id/);
+  expect(REAL_USERS_SQL).not.toMatch(/mi\.distinct_id\s*=\s*events\.distinct_id/);
+  expect(REAL_USERS_SQL).not.toMatch(/pi\.id\s*=\s*events\.person_id/);
+});

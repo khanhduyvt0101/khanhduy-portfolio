@@ -1,0 +1,3 @@
+# Hooks come from the kit preset; add product-specific commands below it.
+extends:
+  - kit/core/config/lefthook.base.yml

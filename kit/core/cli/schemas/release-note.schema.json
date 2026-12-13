@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kit.example/schemas/release-note.schema.json",
+  "title": "Release note (releases/<version>/notes/<id>.json)",
+  "type": "object",
+  "required": ["id", "title", "class", "modules", "platforms", "intent", "why", "verify", "risk", "touches", "optIn"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+-(?:\\d{3}|[a-z][a-z0-9]*(?:-[a-z0-9]+)*)$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "class": {
+      "enum": ["core", "scaffold", "platform", "agents"]
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "intent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "why": {
+      "type": "string"
+    },
+    "verify": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "risk": {
+      "enum": ["low", "medium", "high"]
+    },
+    "touches": {
+      "type": "object",
+      "required": ["db", "env", "secrets"],
+      "additionalProperties": false,
+      "properties": {
+        "db": {
+          "type": "boolean"
+        },
+        "env": {
+          "type": "boolean"
+        },
+        "secrets": {
+          "type": "boolean"
+        }
+      }
+    },
+    "optIn": {
+      "type": "boolean"
+    },
+    "audience": {
+      "description": "Who the note is for: the authors' own fleet, a distributed edition of the kit, or both (the default).",
+      "enum": ["fleet", "edition", "both"]
+    },
+    "breaking": {
+      "description": "True when an installed repo stops working or changes behaviour until someone acts; needs `migration`.",
+      "type": "boolean"
+    },
+    "migration": {
+      "description": "What an installed repo must do, step by step. Required and non-empty when `breaking` is true.",
+      "type": "string"
+    }
+  }
+}

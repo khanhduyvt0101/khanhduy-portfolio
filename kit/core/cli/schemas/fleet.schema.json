@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kit.example/schemas/fleet.schema.json",
+  "title": "Company fleet catalogue (fleet.json)",
+  "type": "object",
+  "required": ["schema", "company", "products"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1
+    },
+    "company": {
+      "$ref": "#/$defs/id"
+    },
+    "products": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "repo", "platforms"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repo": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "platforms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true
+          },
+          "services": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "autopilot": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "provides": {
+            "description": "The ONE production interface other products may use. Non-production endpoints are never listed here.",
+            "type": "object",
+            "required": ["kind", "entry", "credential"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": ["mcp", "cli", "http"]
+              },
+              "entry": {
+                "description": "How a consumer reaches production: a URL (http, mcp) or a command name (cli, mcp).",
+                "type": "string",
+                "minLength": 1
+              },
+              "identity": {
+                "description": "What a consumer calls first to read { product, env, release }: a URL, a command or a tool name.",
+                "type": "string",
+                "minLength": 1
+              },
+              "credential": {
+                "description": "NAME of the consumer-scoped credential (an environment variable name), never a value.",
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]*$"
+              }
+            }
+          },
+          "uses": {
+            "description": "Ids of the provider products this product uses through their `provides` entry.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    }
+  }
+}

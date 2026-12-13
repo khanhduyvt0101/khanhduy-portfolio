@@ -1,0 +1,12 @@
+{
+  "root": false,
+  "extends": "//",
+  "files": {
+    "includes": [
+      "**",
+      "!**/*.md",
+      "!dist",
+      "!.wrangler"
+    ]
+  }
+}

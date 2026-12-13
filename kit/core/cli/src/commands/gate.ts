@@ -1,0 +1,722 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpus, tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import type { GateStep } from "../../../config/src/index.ts";
+import { GLOBAL_INPUTS } from "../../../gates/src/cache.ts";
+import {
+  changedFiles,
+  declaredOnly,
+  fileHash,
+  formatResults,
+  type GateName,
+  type GateOutcome,
+  hasPass,
+  hostCaps,
+  listFiles,
+  matchesAny,
+  type ResolvedStep,
+  recordPass,
+  runGate,
+  sha256,
+  unproven,
+  verdict,
+} from "../../../gates/src/index.ts";
+import { quoteArg, shellArgv } from "../../../gates/src/shell.ts";
+import { agentsOverBudget } from "../agents-budget.ts";
+import { str } from "../args.ts";
+import { loadConfig } from "../config.ts";
+import type { Ctx } from "../ctx.ts";
+import {
+  cleanHead,
+  dirtyPaths,
+  gateContext,
+  recordGateWrites,
+  reportGate,
+  statusUrl,
+  wantsStatus,
+} from "../forge/gate-status.ts";
+import type { StatusState } from "../forge/index.ts";
+import { tryReadJson } from "../fsx.ts";
+import { git } from "../git.ts";
+import { installedPacks } from "../install.ts";
+import { installedServiceModule, moduleDir } from "../kitsource.ts";
+import { lockfileDrift } from "../lockfile.ts";
+import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
+import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
+
+const GATES: GateName[] = ["fast", "full", "deploy", "extended"];
+
+/** True when `dir/package.json` declares the script. */
+export function hasScript(dir: string, script: string): boolean {
+  return Boolean(tryReadJson<{ scripts?: Record<string, string> }>(join(dir, "package.json"))?.scripts?.[script]);
+}
+
+/**
+ * True when a pack step runs in (or with) a package the pack declares but the product does not have: an unmapped
+ * optional package such as `{util}`. Such a step has nothing to check, so it is dropped instead of failing the gate;
+ * a key the pack does not declare still fails the step as unknown.
+ */
+export function inAbsentPackage(
+  step: GateStep,
+  packages: Record<string, unknown>,
+  paths: Record<string, string>,
+): boolean {
+  const keys = [...`${step.run} ${step.cwd ?? ""}`.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].map(([, key]) => key as string);
+  return keys.some((key) => key in packages && !paths[key]);
+}
+
+/** Replaces `{key}` with the package path from the manifest. `{changed}` is left for the runner. */
+function resolveStep(
+  root: string,
+  step: GateStep,
+  from: GateName,
+  paths: Record<string, string>,
+  pack?: string,
+): ResolvedStep {
+  const prefix = pack ? `${pack}:` : "";
+  const unknown = new Set<string>();
+  const fill = (text: string) =>
+    text.replace(/\{([A-Za-z0-9_-]+)\}/g, (whole, key: string) => {
+      if (key === "changed") return whole;
+      if (!paths[key]) unknown.add(key);
+      return paths[key] ?? whole;
+    });
+  const resolved: ResolvedStep = {
+    id: `${prefix}${step.id}`,
+    run: fill(step.run),
+    cwd: fill(step.cwd ?? ".").replace(/\/+$/, "") || ".",
+    from,
+  };
+  if (pack) resolved.pack = pack;
+  // A glob naming a package the product does not have (an unmapped optional pack package such as `{util}`) has no
+  // files: drop it instead of failing the step. A step whose own `run`/`cwd` names such a package never gets here
+  // (`inAbsentPackage`); any other unmapped key in `run`/`cwd` marks the step invalid.
+  const mapped = (glob: string) =>
+    [...glob.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].every(([, key]) => key === "changed" || Boolean(paths[key as string]));
+  const globs = (list: string[]) =>
+    list.filter(mapped).map((glob) => glob.replace(/\{([A-Za-z0-9_-]+)\}/g, (w, k: string) => paths[k] ?? w));
+  if (step.inputs?.length) resolved.inputs = globs(step.inputs);
+  if (step.outputs?.length) resolved.outputs = globs(step.outputs);
+  if (step.host) resolved.host = step.host;
+  if (step.timeoutSec) resolved.timeoutSec = step.timeoutSec;
+  if (step.after?.length) resolved.after = step.after.map((id) => `${prefix}${id}`);
+  // `fallback`: the package has no script of the name `run` calls (e.g. no per-package `typecheck`).
+  const script = /^bun run ([\w:.-]+)$/.exec(resolved.run)?.[1];
+  if (step.fallback && script && !hasScript(join(root, resolved.cwd), script)) resolved.run = fill(step.fallback);
+  if (unknown.size)
+    resolved.invalid = `unknown package {${[...unknown].join("}, {")}}: not mapped in .kit/manifest.json`;
+  return resolved;
+}
+
+/**
+ * Steps of a gate: every installed pack's, then every installed service module's (`kit/services/<name>/module.json`,
+ * `{dir}` = its directory, ids `<module>:<step>`), then the product's own from kit.config.ts. `deploy` includes `full`.
+ */
+export async function collectSteps(root: string, manifest: Manifest, gate: GateName) {
+  const { config, error } = await loadConfig(root);
+  if (error) throw new KitError(error);
+  const allPaths: Record<string, string> = {};
+  for (const platform of Object.values(manifest.platforms)) Object.assign(allPaths, { ...platform.paths, ...allPaths });
+  const services = Object.keys(manifest.modules)
+    .sort()
+    .flatMap((id) => {
+      const spec = installedServiceModule(root, manifest, id);
+      return spec?.gates ? [{ id, gates: spec.gates, dir: moduleDir(id, manifest) }] : [];
+    });
+  const own = new Set<ResolvedStep>();
+  const gather = (sources: GateName[]) => {
+    const steps: ResolvedStep[] = [];
+    for (const from of sources) {
+      for (const pack of installedPacks(root, manifest)) {
+        const paths = manifest.platforms[pack.id]?.paths ?? {};
+        for (const step of pack.gates[from] ?? [])
+          if (!inAbsentPackage(step, pack.packages ?? {}, paths))
+            steps.push(resolveStep(root, step, from, paths, pack.id));
+      }
+      for (const service of services)
+        for (const step of service.gates[from] ?? [])
+          steps.push(resolveStep(root, step, from, { dir: service.dir }, service.id));
+      for (const step of config.gates?.[from] ?? []) {
+        const resolved = resolveStep(root, step, from, allPaths);
+        // `local`: an offloaded gate runs it on the calling machine (callerSteps), like a product-placed remote job.
+        if (step.local) resolved.dispatch = true;
+        own.add(resolved);
+        steps.push(resolved);
+      }
+    }
+    return steps;
+  };
+  const steps = gather(gate === "deploy" ? ["full", "deploy"] : [gate]);
+  // An entry is a step id, or a prefix ending in `*` (`web:*` drops every step of the web pack). It drops pack
+  // steps only: a product that replaces `ios:*` may name its own steps `ios:test` without disabling them too.
+  const disable = config.gates?.disable ?? [];
+  const disabled = (id: string) => disable.some((d) => (d.endsWith("*") ? id.startsWith(d.slice(0, -1)) : d === id));
+  const seen = new Set<string>();
+  const unique = steps.filter(
+    (step) => (own.has(step) || !disabled(step.id)) && !seen.has(step.id) && seen.add(step.id),
+  );
+  // `gates.steps.<id>.after` adds ordering to a pack step without redeclaring it: merged, deduped, never replaced.
+  // It is ordering only: an id that is a step of another gate (e.g. a full-only codegen step) is dropped where that
+  // step does not run; an id that is a step of no gate stays and fails the step (a typo).
+  const overrides = config.gates?.steps ?? {};
+  const here = new Set(unique.map((step) => step.id));
+  const anyGate = Object.keys(overrides).length ? new Set(gather(GATES).map((step) => step.id)) : here;
+  for (const step of unique) {
+    const override = overrides[step.id];
+    const extra = (override?.after ?? []).filter((id) => here.has(id) || !anyGate.has(id));
+    if (extra.length) step.after = [...new Set([...(step.after ?? []), ...extra])];
+    // `run` replaces a pack step's command with the product's own lane (same id, same gate): never on own steps.
+    if (override?.run && !own.has(step)) {
+      step.run = override.run;
+      step.cwd = override.cwd ?? ".";
+      if (override.inputs) step.inputs = override.inputs;
+      if (override.timeoutSec) step.timeoutSec = override.timeoutSec;
+      delete step.outputs;
+      delete step.invalid;
+      step.replaced = true;
+    } else if (override?.inputs?.length && !own.has(step))
+      // Without `run`, `inputs` is add-only like `after`: files the pack's own command also reads (a shared content
+      // package), so a product never disables a pack step to redeclare it.
+      step.inputs = [...new Set([...(step.inputs ?? []), ...override.inputs])];
+    // `outputs` names where the product's framework really writes (a static export in `out/`, not the pack's
+    // `build/`): run.ts serves a cache hit only when every output exists, so wrong outputs re-run the step every time.
+    if (override?.outputs && !own.has(step)) step.outputs = override.outputs;
+    if (override && "host" in override && !own.has(step)) {
+      if (override.host === null) {
+        delete step.host;
+        step.dispatch = true;
+      } else if (override.host !== undefined) step.host = override.host;
+    }
+  }
+  const unknownOverrides = Object.keys(overrides).filter((id) => !steps.some((step) => step.id === id));
+  const remoteWaitSec = config.gates?.remoteWaitSec;
+  return { steps: unique, jobs: config.gates?.jobs, remote: config.gates?.remote, remoteWaitSec, unknownOverrides };
+}
+
+/**
+ * Files a gate may pass for without running a step: docs and repo meta only. Kept strict on purpose: a content
+ * file a site builds (`.mdx`, JSON, images) is not here; when no step's inputs cover it, the gate fails instead of
+ * posting a pass nobody checked.
+ */
+export const DOCS_ONLY = [
+  "**/*.md",
+  "docs/**",
+  "LICENSE",
+  "LICENSE.*",
+  "**/.gitignore",
+  ".gitattributes",
+  ".editorconfig",
+  "CODEOWNERS",
+  ".github/CODEOWNERS",
+];
+
+/** True when every changed file is docs or repo meta (`DOCS_ONLY`); false for no files or an unknown change. */
+export function docsOnly(changed: string[] | null): boolean {
+  return Boolean(changed?.length) && (changed ?? []).every((f) => matchesAny(f, DOCS_ONLY));
+}
+
+/**
+ * Steps an `--affected` run selects: those without `inputs` (always run) and those whose inputs or the global inputs
+ * match a changed file. `changed` null = everything (no usable base).
+ */
+export function selectedSteps(steps: ResolvedStep[], changed: string[] | null): ResolvedStep[] {
+  if (!changed) return steps;
+  return steps.filter(
+    (step) =>
+      !step.inputs?.length || changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS)),
+  );
+}
+
+export type Coverage =
+  | { state: "success"; docsOnly: boolean }
+  | { state: "failure"; why: "incomplete" | "no-steps"; detail: string };
+
+/**
+ * May this gate's pass be posted as `kit/gate-<gate>` success? A pass that checked nothing (no step ran or hit the
+ * cache) is one only for a docs-only change; a pass with steps skipped for a capability this machine lacks
+ * ("passed, incomplete") never is. Both were posted as success once and merged a native change unchecked.
+ */
+export function coverage(outcome: GateOutcome, changed: string[] | null, delegated = false): Coverage {
+  if (outcome.incomplete) {
+    const ids = outcome.results.filter((r) => r.needs?.length).map((r) => r.id);
+    return {
+      state: "failure",
+      why: "incomplete",
+      detail: `not run (needs ${outcome.needs.join(", ")}): ${ids.join(", ")}`,
+    };
+  }
+  const proven = outcome.results.filter((r) => r.status === "ok" || r.status === "cached").length;
+  if (proven > 0 || delegated) return { state: "success", docsOnly: false };
+  if (docsOnly(changed)) return { state: "success", docsOnly: true };
+  return { state: "failure", why: "no-steps", detail: noStepsDetail(changed) };
+}
+
+function noStepsDetail(changed: string[] | null): string {
+  if (!changed?.length) return "0 steps ran and no change to judge against the default branch; run without --affected";
+  const code = changed.filter((f) => !matchesAny(f, DOCS_ONLY));
+  return `0 steps ran for a change outside docs (${code.slice(0, 3).join(", ")}${code.length > 3 ? ", ..." : ""})`;
+}
+
+/** Gate offload settings: the environment, else the host file `KIT_HOST_ENV` (default /etc/kit/host.env, KEY=VALUE
+ * lines), so git hooks and agent shells that never saw a profile get the same host policy. */
+export function offloadEnv(env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
+  const host: Record<string, string> = {};
+  if (existsSync(file))
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      const m = /^\s*(KIT_GATE_OFFLOAD(?:_CHECK)?)\s*=\s*(.*?)\s*$/.exec(line);
+      if (m?.[1] && m[2] !== undefined) host[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+    }
+  return { ...host, ...Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)) };
+}
+
+/** Fingerprint of the whole working tree (every non-ignored file, committed or not) for gate proofs. */
+export function treeKey(root: string, gate: string, tree = treeHash(root)): string {
+  return sha256(`gate-proof\n${gate}\n${tree}`);
+}
+
+function treeHash(root: string): string {
+  const files = listFiles(root).sort();
+  return sha256(files.map((f) => `${f} ${fileHash(root, f)}`).join("\n"));
+}
+
+/**
+ * Host-load offload (host option, off unless set): `KIT_GATE_OFFLOAD_CHECK` = a command that exits 0 when this
+ * machine has room for a gate; when it exits non-zero, the whole gate runs through `KIT_GATE_OFFLOAD` instead, a
+ * template where `{root}` is the repo root and `{cmd}` the same `kit gate ...` call (plus a frozen install) as one
+ * quoted shell argument, e.g. `run-heavy --cap linux --dir {root} -- bash -c {cmd}` (a build queue, with this host as
+ * fallback). An offloaded pass is recorded for the exact tree, so the next run of the same gate on the same tree
+ * (the pre-push hook after an agent's gate) reuses it instead of running again: nobody needs `--no-verify` on a busy
+ * host. Never nested: KIT_GATE_OFFLOADED, RUN_HEAVY or BUILDQ_JOB set = run here.
+ * `callerSteps` (see `callerSteps()`) are build-queue clients that only work from this machine: the offloaded job
+ * leaves them out (KIT_GATE_CALLER_STEPS) and, once it passed, the caller runs exactly those here.
+ * Returns a terminal result (an exit code for a human-mode dispatch), null to run here, or the caller steps still
+ * to run here plus the proof key to record when they pass.
+ */
+export function offloadGate(
+  root: string,
+  gate = "full",
+  given: Record<string, string | undefined> = process.env,
+  callerSteps: string[] = [],
+  json = false,
+  opts: { complete?: boolean; noCache?: boolean } = {},
+): number | Result | null | { callerSteps: string[]; key: string; counts?: GateCounts } {
+  const env = offloadEnv(given);
+  const template = env.KIT_GATE_OFFLOAD;
+  const check = env.KIT_GATE_OFFLOAD_CHECK;
+  if (!template || !check || env.KIT_GATE_OFFLOADED || env.RUN_HEAVY || env.BUILDQ_JOB) return null;
+  // The deploy gate always runs here: its outputs (the website build, bundles, generated configs) are what the
+  // release ships from this checkout right after. Offloaded, they stay on the build machine and the release ships
+  // whatever older build sits here under the new release id (seen in production: a stale website bundle went out as
+  // the new release). A recorded offloaded pass is never reused for it either, for the same reason.
+  if (gate === "deploy") return null;
+  const tree = treeHash(root);
+  // `complete`: the verdict will be posted, so the job must fail an incomplete or step-less pass (the child gets
+  // KIT_GATE_REQUIRE_COMPLETE) and only a pass recorded under that rule is reused: a plain pass of the same tree (a
+  // pre-push on a machine without the native lanes) once became a posted success.
+  const proofOf = (g: string, complete: boolean) => treeKey(root, complete ? `${g}+complete` : g, tree);
+  const key = proofOf(gate, Boolean(opts.complete));
+  const proven = (g: string) => hasPass(root, proofOf(g, true)) || (!opts.complete && hasPass(root, proofOf(g, false)));
+  // A full gate's pass also proves the fast gate (pre-push runs fast after an agent's full gate).
+  if (!opts.noCache && (proven(gate) || (gate === "fast" && proven("full")))) {
+    const line = `kit gate ${gate}: reusing the offloaded pass of this exact tree`;
+    // stdout carries only the result object under --json: the note goes to stderr there (people see `human`).
+    if (json) console.error(line);
+    return ok({ gate, ok: true, reused: true }, line);
+  }
+  const room = Bun.spawnSync(shellArgv(check), { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  if (room.exitCode === 0) return null;
+  const main = relative(root, process.argv[1] ?? "");
+  if (!main || main.startsWith("..")) return null; // a kit outside the repo cannot be called on another machine
+  const kitCall = ["bun", main, ...forwardedArgs(process.argv.slice(2), gate)].map((a) => quoteArg(a)).join(" ");
+  const leave = callerSteps.length ? `KIT_GATE_CALLER_STEPS=${quoteArg(callerSteps.join(","))} ` : "";
+  const strict = opts.complete ? "KIT_GATE_REQUIRE_COMPLETE=1 " : "";
+  const cmd = `bun install --frozen-lockfile >/dev/null 2>&1; KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
+  let line = template.replaceAll("{root}", quoteArg(root)).replaceAll("{cmd}", quoteArg(cmd));
+  // A split gate's verdict is posted by the caller after its own steps: it needs the job's counts too, or the status
+  // reads "0 ran" for a change the job did check (people stream the job's output, so it is copied, not held back).
+  const copyDir =
+    callerSteps.length && !json && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "kit-offload-")) : "";
+  const copy = copyDir ? join(copyDir, "out") : "";
+  if (copy) {
+    line = `{ (${line}); echo $? > ${quoteArg(`${copy}.code`)}; } | tee ${quoteArg(copy)}; exit "$(cat ${quoteArg(`${copy}.code`)} 2>/dev/null || echo 1)"`;
+  }
+  const run = Bun.spawnSync(shellArgv(line), {
+    cwd: root,
+    stdin: "ignore",
+    stdout: json ? "pipe" : "inherit",
+    stderr: "inherit",
+    env: { ...process.env, KIT_GATE_OFFLOADED: "1" },
+  });
+  const code = run.exitCode ?? 1;
+  const result = json ? offloadedResult(gate, code, run.stdout?.toString() ?? "") : undefined;
+  let copied = "";
+  if (copy) {
+    copied = existsSync(copy) ? readFileSync(copy, "utf8") : "";
+    rmSync(copyDir, { recursive: true, force: true });
+  }
+  if (result?.status === "error") return result;
+  if (code === 0 && callerSteps.length) {
+    const counts = countsOf(result?.data.counts) ?? countsInText(copied);
+    return counts ? { callerSteps, key, counts } : { callerSteps, key };
+  }
+  if (code === 0) recordGateProof(root, key, gate);
+  return result ?? code;
+}
+
+/**
+ * The `kit gate` call the build-queue job repeats: this process's gate arguments without `--dir` (the job runs at its
+ * own copy of the root; a caller path such as `kit forge pr merge`'s `gate full --dir /home/...` does not exist
+ * there and the job failed "no .kit/manifest.json"). A process that is not `kit gate` sends a plain `gate <name>`.
+ */
+export function forwardedArgs(argv: string[], gate: string): string[] {
+  if (argv[0] !== "gate") return ["gate", gate];
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === "--dir") i++;
+    else if (!a.startsWith("--dir=")) out.push(a);
+  }
+  return out;
+}
+
+export type GateCounts = { ok: number; cached: number; skipped: number };
+
+function countsOf(v: unknown): GateCounts | undefined {
+  const c = v as Partial<GateCounts> | undefined;
+  return c && [c.ok, c.cached, c.skipped].every((n) => typeof n === "number") ? (c as GateCounts) : undefined;
+}
+
+/** The counts of the last gate summary line in a job's human output (`gate full: passed; 9 ran, 2 cached, 0 skipped`). */
+export function countsInText(text: string): GateCounts | undefined {
+  const all = [...text.matchAll(/^gate \w+: [^\n]*?; (\d+) ran, (\d+) cached, (\d+) skipped/gm)];
+  const m = all.at(-1);
+  return m ? { ok: Number(m[1]), cached: Number(m[2]), skipped: Number(m[3]) } : undefined;
+}
+
+function offloadedResult(gate: string, code: number, stdout: string): Result {
+  const expected = code === 0 ? "ok" : "error";
+  const lines = stdout.trimEnd().split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim();
+    if (!line?.startsWith("{")) continue;
+    try {
+      const { status, reason, data, next } = JSON.parse(line) as Partial<Result>;
+      if (
+        status !== expected ||
+        typeof reason !== "string" ||
+        !data ||
+        typeof data !== "object" ||
+        !Array.isArray(next)
+      )
+        continue;
+      lines.splice(i, 1);
+      if (lines.some(Boolean)) console.error(lines.join("\n"));
+      return { status, reason, data, next, code };
+    } catch {}
+  }
+  if (stdout.trim()) console.error(stdout.trimEnd());
+  return fail(`gate ${gate}: build queue returned no gate JSON (exit ${code})`, code || EXIT.internal, { gate });
+}
+
+function recordGateProof(root: string, key: string, gate: string): void {
+  recordPass(root, key, { step: `gate-proof:${gate}`, gate, seconds: 0 });
+}
+
+/**
+ * Steps an offloaded gate runs on the calling machine: build-queue clients (a step sent through `gates.remote` here
+ * because this machine lacks a capability, or a pack step whose product override dropped `host` to place its own
+ * remote job) cannot dispatch from inside a build-queue job (no nested client). Steps ordered after one of them
+ * follow it. Ids in gate order.
+ */
+export function callerSteps(steps: ResolvedStep[], caps: string[], remote: boolean): string[] {
+  const has = new Set(caps);
+  const ids = new Set(
+    steps
+      .filter((step) => {
+        const needs = step.host === undefined ? [] : Array.isArray(step.host) ? step.host : [step.host];
+        // A capability only a declaring machine has (`buildq`: a build-queue client) is not in the job: the caller
+        // that declares it runs the step, else the job skipped it and the gate passed "incomplete".
+        const mine = needs.length > 0 && needs.some(declaredOnly) && needs.every((cap) => has.has(cap));
+        return step.dispatch === true || mine || (remote && needs.some((cap) => !has.has(cap)));
+      })
+      .map((step) => step.id),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const step of steps)
+      if (!ids.has(step.id) && (step.after ?? []).some((id) => ids.has(id))) {
+        ids.add(step.id);
+        grew = true;
+      }
+  }
+  return steps.filter((step) => ids.has(step.id)).map((step) => step.id);
+}
+
+/**
+ * Steps a gate left un-offloaded inside a build-queue job cannot run (a caller wrapped the whole gate in its own job,
+ * e.g. `run-heavy -- bun run gate:full`): the calling machine's steps (`callerSteps`). They are left out with a note;
+ * the pre-push hook or a plain `kit gate` on the calling machine runs them (no pass is recorded for them here).
+ */
+export function notInThisJob(
+  steps: ResolvedStep[],
+  caps: string[],
+  remote: boolean,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  return env.BUILDQ_JOB && !env.KIT_GATE_OFFLOADED ? callerSteps(steps, caps, remote) : [];
+}
+
+/** `steps` narrowed to `ids`; ordering on steps outside them is dropped (those ran and passed elsewhere). */
+export function onlySteps(steps: ResolvedStep[], ids: string[]): ResolvedStep[] {
+  const keep = new Set(ids);
+  return steps
+    .filter((step) => keep.has(step.id))
+    .map((step) => (step.after ? { ...step, after: step.after.filter((id) => keep.has(id)) } : step));
+}
+
+/** `kit gate fast|full|deploy|extended`. */
+export async function gate(ctx: Ctx): Promise<Result> {
+  const name = ctx.args.positionals[0] as GateName;
+  if (!GATES.includes(name)) throw new KitError("usage: kit gate fast|full|deploy|extended");
+  const root = findRoot(ctx.args);
+  const manifest = loadManifest(root);
+  const collected = await collectSteps(root, manifest, name);
+  const { jobs, remote, remoteWaitSec, unknownOverrides } = collected;
+  let steps = collected.steps;
+  // --platform a,b: the packs being released. It narrows --strict only; every step still runs.
+  const platforms = (str(ctx.args, "platform") ?? "").split(",").filter(Boolean);
+  const unknown = platforms.filter((id) => !manifest.platforms[id]);
+  if (unknown.length) throw new KitError(`--platform ${unknown.join(", ")}: not a platform of this product`);
+  // Declared (KIT_HOST_CAPS) or detected: only what the steps ask for is probed.
+  const host = hostCaps(steps.flatMap((step) => step.host ?? []));
+  if (ctx.args.flags.plan === true || ctx.dryRun)
+    return ok(
+      { gate: name, host, steps, ...(unknownOverrides.length ? { unknownOverrides } : {}) },
+      `gate ${name}: ${steps.map((s) => s.id).join(", ") || "no steps"}`,
+    );
+
+  // Every gate (pre-commit, pre-push, fleet sync) refuses an AGENTS.md over its budget: products landed prose that
+  // pushed it past 4096 B and only the next kit sync noticed (4502 B and 4376 B).
+  const agents = agentsOverBudget(root);
+  if (agents) throw new KitError(`gate ${name}: ${agents}`, EXIT.checks, { step: "agents-budget" });
+  // Every gate but the pre-commit one refuses a bun.lock that no longer matches package.json: a frozen install (the
+  // runner's warm step, a build-queue job, a deploy) fails on it, and a gate that installed without --frozen passed it.
+  if (name !== "fast" && !process.env.KIT_GATE_OFFLOADED) {
+    const drift = lockfileDrift(root);
+    if (drift) throw new KitError(`gate ${name}: ${drift}`, EXIT.checks, { step: "lockfile" });
+  }
+
+  // Commit status `kit/gate-<name>` (full by default): only for a clean committed tree, taken before any step runs.
+  const statusOn = wantsStatus(name, ctx.args.flags);
+  // A caller wrapped the whole gate in its own build-queue job (`run-heavy -- bun run gate:full`): nobody posts the
+  // verdict from there (no forge login, no caller waiting for it). Say so: the merge of that head is refused later.
+  if (
+    !statusOn &&
+    !process.env.KIT_GATE_OFFLOADED &&
+    wantsStatus(name, ctx.args.flags, { ...process.env, BUILDQ_JOB: "" })
+  )
+    console.error(
+      `kit gate ${name}: inside a build-queue job: no ${gateContext(name)} status from here; run \`kit gate ${name}\` ` +
+        "on the calling machine without an outer job (it offloads itself and posts the status)",
+    );
+  const statusSha = statusOn ? cleanHead(root) : null;
+  const dirtyBefore = dirtyPaths(root) ?? [];
+  if (statusOn && !statusSha)
+    console.error(
+      `kit gate ${name}: uncommitted changes or no commit: no ${gateContext(name)} status for this run` +
+        (dirtyBefore.length
+          ? ` (changed: ${dirtyBefore.slice(0, 5).join(", ")}${dirtyBefore.length > 5 ? ", ..." : ""})`
+          : ""),
+    );
+  const gateStarted = performance.now();
+  // Files the steps rewrite (generated types, ...) are remembered for this head, so the next run of the same head is
+  // still clean for the status (`cleanHead`); a changed generated file is named once: it belongs in a commit.
+  let writesNoted = false;
+  const noteWrites = () => {
+    if (writesNoted) return;
+    writesNoted = true;
+    const head = git(["rev-parse", "HEAD"], root);
+    if (!head.ok) return;
+    const changed = recordGateWrites(root, head.out, dirtyBefore);
+    if (changed.length)
+      console.error(
+        `kit gate ${name}: steps changed tracked files: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""} ` +
+          "(generated output differs from the commit: commit it, or the product's generator is out of date)",
+      );
+  };
+  const publish = async (state: StatusState, description: string) => {
+    noteWrites();
+    if (!statusSha) return undefined;
+    const targetUrl = statusUrl();
+    const out = await reportGate(root, {
+      sha: statusSha,
+      gate: name,
+      state,
+      description,
+      ...(targetUrl ? { targetUrl } : {}),
+    });
+    return { sha: statusSha, context: gateContext(name), state, ...out };
+  };
+  const took = () => `${Math.round((performance.now() - gateStarted) / 100) / 10}s`;
+
+  // Inside an offloaded job: the caller runs its build-queue clients itself once this part passed.
+  const leftToCaller = (process.env.KIT_GATE_OFFLOADED && process.env.KIT_GATE_CALLER_STEPS?.split(",")) || [];
+  if (leftToCaller.length) {
+    const ids = new Set(leftToCaller);
+    steps = steps.filter((step) => !ids.has(step.id));
+    console.error(`kit gate ${name}: left to the calling machine: ${leftToCaller.join(", ")}`);
+  }
+  const foreign = notInThisJob(steps, host.caps, Boolean(remote));
+  if (foreign.length) {
+    const ids = new Set(foreign);
+    steps = steps.filter((step) => !ids.has(step.id));
+    console.error(
+      `kit gate ${name}: inside a build-queue job, left to the calling machine: ${foreign.join(", ")} ` +
+        `(run \`kit gate ${name}\` there without an outer job: it offloads the rest itself)`,
+    );
+  }
+  // A posted verdict (or the build-queue job of one) must cover the change: no "passed" with no step run for a code
+  // change, no "passed, incomplete" (see `coverage`).
+  const requireComplete = Boolean(statusSha) || process.env.KIT_GATE_REQUIRE_COMPLETE === "1";
+  const affectedOnly = (name === "fast" || ctx.args.flags.affected === true) && ctx.args.flags.all !== true;
+  const base = str(ctx.args, "base");
+  const changed = affectedOnly ? changedFiles(root, base) : null;
+  // Decided before anything runs or offloads: an --affected run whose change no step's inputs cover.
+  if (requireComplete && !leftToCaller.length && selectedSteps(steps, changed).length === 0) {
+    const files = changed ?? changedFiles(root, base);
+    const data = {
+      gate: name,
+      ok: docsOnly(files),
+      docsOnly: docsOnly(files),
+      counts: { ok: 0, cached: 0, skipped: steps.length, failed: 0 },
+      steps: [],
+    };
+    if (docsOnly(files)) {
+      const status = await publish(
+        "success",
+        `gate ${name} passed, docs-only: 0 steps for ${files?.length} docs file(s)`,
+      );
+      return ok({ ...data, ...(status ? { status } : {}) }, `gate ${name}: docs-only change, no step to run`);
+    }
+    const detail = noStepsDetail(files);
+    const status = await publish("failure", `gate ${name} checked nothing: ${detail}`);
+    return fail(`gate ${name} checked nothing: ${detail}`, EXIT.checks, { ...data, ...(status ? { status } : {}) }, [
+      `kit gate ${name} --all`,
+    ]);
+  }
+  const offloaded = offloadGate(root, name, process.env, callerSteps(steps, host.caps, Boolean(remote)), ctx.json, {
+    complete: requireComplete,
+    noCache: ctx.args.flags["no-cache"] === true,
+  });
+  if (offloaded !== null && (typeof offloaded === "number" || "code" in offloaded)) {
+    const code = typeof offloaded === "number" ? offloaded : offloaded.code;
+    const child = typeof offloaded === "number" ? undefined : offloaded;
+    const c = child?.data.counts as { ok: number; cached: number; skipped: number } | undefined;
+    const counted = c ? `; ${c.ok} ran, ${c.cached} cached, ${c.skipped} skipped` : "";
+    const status = await publish(
+      code === 0 ? "success" : "failure",
+      code === 0
+        ? `gate ${name} passed${child?.data.docsOnly ? ", docs-only" : ""} (build queue, or its recorded complete pass of this tree)${counted}, ${took()}`
+        : `gate ${name} failed on the build queue (exit ${code})${child?.reason ? `: ${child.reason}` : ""}, ${took()}`,
+    );
+    if (typeof offloaded === "number") process.exit(code);
+    return status ? { ...offloaded, data: { ...offloaded.data, status } } : offloaded;
+  }
+  let proof: string | undefined;
+  let queued: GateCounts | undefined;
+  if (offloaded) {
+    console.error(`kit gate ${name}: offloaded part passed; running here: ${offloaded.callerSteps.join(", ")}`);
+    steps = onlySteps(steps, offloaded.callerSteps);
+    proof = offloaded.key;
+    queued = offloaded.counts;
+  }
+
+  const started = performance.now();
+  const outcome = await runGate({
+    root,
+    gate: name,
+    steps,
+    files: listFiles(root),
+    changed,
+    useCache: ctx.args.flags["no-cache"] !== true,
+    jobs: Number(str(ctx.args, "jobs") ?? jobs ?? Math.min(4, cpus().length)),
+    hosts: host.caps,
+    ...(remote ? { remote } : {}),
+    ...(remoteWaitSec !== undefined ? { remoteWaitSec } : {}),
+  });
+  const seconds = Math.round((performance.now() - started) / 100) / 10;
+  for (const line of formatResults(outcome.results)) ctx.print(line);
+
+  const count = (status: string) => outcome.results.filter((r) => r.status === status).length;
+  const counts = { ok: count("ok"), cached: count("cached"), skipped: count("skipped"), failed: count("failed") };
+  // Steps this machine cannot run: the capability each one needs, so the caller knows what was not checked here.
+  const needsHost = outcome.results
+    .filter((r) => r.reason?.startsWith("needs host"))
+    .map((r) => `${r.id} (${r.reason})`);
+  const { incomplete, needs } = outcome;
+  const data = {
+    gate: name,
+    ok: outcome.ok,
+    incomplete,
+    needs,
+    seconds,
+    counts,
+    host,
+    needsHost,
+    steps: outcome.results,
+  };
+  const failed = outcome.results.filter((r) => r.status === "failed").map((r) => r.id);
+  if (!outcome.ok) {
+    const status = await publish("failure", `gate ${name} failed: ${failed.join(", ")}; ${took()}`);
+    return fail(`gate ${name} failed: ${failed.join(", ")}`, EXIT.checks, { ...data, ...(status ? { status } : {}) }, [
+      `kit gate ${name} --json`,
+    ]);
+  }
+  // A split gate: the build-queue job's counts first, then this machine's (its steps are often unaffected native
+  // lanes, and a bare "0 ran" read like a pass that checked nothing).
+  const here = `${counts.ok} ran, ${counts.cached} cached, ${counts.skipped} skipped`;
+  const summary = queued
+    ? `gate ${name}: ${verdict(outcome)}; build queue: ${queued.ok} ran, ${queued.cached} cached, ${queued.skipped} skipped; here: ${here}, ${seconds}s`
+    : `gate ${name}: ${verdict(outcome)}; ${here}, ${seconds}s`;
+  // The steps passed; may that be posted (or reported to the caller that posts it) as the gate's pass?
+  const judged = requireComplete
+    ? coverage(
+        outcome,
+        counts.ok + counts.cached ? changed : (changed ?? changedFiles(root, base)),
+        // the job's part counts only when it proved a step (or its counts are unknown): two halves that each left the
+        // work to the other are no pass
+        (Boolean(proof) && (!queued || queued.ok + queued.cached > 0)) || leftToCaller.length > 0,
+      )
+    : undefined;
+  if (judged?.state === "failure") {
+    const head = judged.why === "incomplete" ? `gate ${name} incomplete` : `gate ${name} checked nothing`;
+    const status = await publish("failure", `${head}: ${judged.detail}`);
+    return fail(`${head}: ${judged.detail}`, EXIT.checks, { ...data, ...(status ? { status } : {}) }, [], summary);
+  }
+  const docs = judged?.state === "success" && judged.docsOnly;
+  // The offloaded part passed and the caller's own steps too: the whole tree is proven (pre-push reuses it).
+  if (proof) recordGateProof(root, proof, name);
+  // --strict (releases): steps this machine could not run are a failed check, not a pass. With --platform only the
+  // released packs' steps and the product's own count; the other packs' skipped steps stay reported as incomplete.
+  const blocking = ctx.args.flags.strict === true ? unproven(steps, outcome.results, platforms) : [];
+  if (blocking.length) {
+    const list = blocking.map((r) => `${r.id} (${r.reason})`).join(", ");
+    const status = await publish("failure", `gate ${name} incomplete: not run: ${list}`);
+    return fail(
+      `gate ${name} incomplete: not run here: ${list}`,
+      EXIT.checks,
+      { ...data, ...(status ? { status } : {}) },
+      [],
+      summary,
+    );
+  }
+  const said = summary
+    .replace(/^gate \w+: /, `gate ${name} `)
+    .replace(/^(gate \w+ passed)/, docs ? "$1, docs-only" : "$1");
+  const status = await publish("success", `${said} (total ${took()})`);
+  return ok(
+    { ...data, ...(docs ? { docsOnly: true } : {}), ...(status ? { status } : {}) },
+    incomplete ? `${summary}; not run on this machine: ${needsHost.join(", ")}` : summary,
+  );
+}

@@ -1,0 +1,3 @@
+# Mobile report clients (`core/feedback-native/ios`, `/android`: FeedbackKit, 2026-12-02, product `kitdemo`)
+
+iOS, ONE job on a Mac with Xcode (277 s, Xcode 27.2): build-for-testing of the package, 144 package tests on an iOS Simulator the job created and deleted (0 failures), the rendered ios app built unsigned for the Simulator, the template's 7 package tests. Android (JDK 21, local SDK, no device): library unit tests on Robolectric, `feedbackkit` 168, `feedbackkit-voice` 3, `feedbackkit-fcm` 3, 0 failures; rendered android product `assembleDebug`, app unit tests (5) and `assembleRelease` with R8 build

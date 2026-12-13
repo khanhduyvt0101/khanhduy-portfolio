@@ -1,0 +1,38 @@
+{
+  "comment": "Core events every platform emits: friendly name -> name on the wire. Single source for the TS, Swift, Kotlin and Python mirrors (asserted by each contract test).",
+  "events": {
+    "app_opened": "Application Opened",
+    "page_viewed": "$pageview",
+    "signed_up": "signed_up",
+    "signed_in": "signed_in",
+    "checkout_started": "checkout_started",
+    "purchase_completed": "purchase_completed",
+    "subscription_cancelled": "subscription_cancelled",
+    "feedback_sent": "$feedback"
+  },
+  "blockedProps": [
+    "email",
+    "e_mail",
+    "mail",
+    "name",
+    "first_name",
+    "last_name",
+    "full_name",
+    "username",
+    "phone",
+    "address",
+    "ip",
+    "password",
+    "token",
+    "secret",
+    "text",
+    "message",
+    "query",
+    "prompt",
+    "content",
+    "body",
+    "comment",
+    "note",
+    "input"
+  ]
+}

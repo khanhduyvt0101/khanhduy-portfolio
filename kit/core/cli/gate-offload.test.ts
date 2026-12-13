@@ -1,0 +1,325 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gitEnv } from "../gates/src/git-env.ts";
+import type { ResolvedStep } from "../gates/src/index.ts";
+import { callerSteps, offloadEnv, offloadGate, onlySteps } from "./src/commands/gate.ts";
+
+// Host-load offload of `kit gate` (KIT_GATE_OFFLOAD_CHECK / KIT_GATE_OFFLOAD, note 0.1.0-gate-host-offload).
+const NO_HOST = { KIT_HOST_ENV: "/nonexistent/kit-host.env" };
+
+function repo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "kit-offload-"));
+  Bun.spawnSync(["git", "init", "-q"], { cwd: dir, env: gitEnv() });
+  writeFileSync(join(dir, "a.txt"), "one\n");
+  return dir;
+}
+
+function asKit<T>(root: string, fn: () => T): T {
+  const argv1 = process.argv[1];
+  process.argv[1] = join(root, "core/cli/src/main.ts");
+  try {
+    return fn();
+  } finally {
+    process.argv[1] = argv1 ?? "";
+  }
+}
+
+test("the JSON CLI contract holds for fresh, reused and failed offloads", () => {
+  const dir = repo();
+  try {
+    mkdirSync(join(dir, ".kit"));
+    writeFileSync(
+      join(dir, ".kit/manifest.json"),
+      JSON.stringify({
+        schema: 1,
+        kit: { version: "0.2.0", upstream: "", tagPrefix: "kit@", commit: "" },
+        product: { id: "fixture", name: "Fixture" },
+        platforms: {},
+        modules: {},
+        changes: { applied: [], skipped: {} },
+      }),
+    );
+    writeFileSync(join(dir, "kit.ts"), `import ${JSON.stringify(join(import.meta.dir, "src/main.ts"))};\n`);
+    writeFileSync(join(dir, "kit.config.ts"), 'export default { gates: { full: [{ id: "verify", run: "true" }] } };\n');
+    const invoke = (template: string) =>
+      Bun.spawnSync([process.execPath, "kit.ts", "gate", "full", "--json", "--no-status"], {
+        cwd: dir,
+        env: {
+          ...gitEnv(),
+          ...NO_HOST,
+          KIT_GATE_OFFLOADED: "",
+          RUN_HEAVY: "",
+          BUILDQ_JOB: "",
+          KIT_GATE_OFFLOAD_CHECK: "false",
+          KIT_GATE_OFFLOAD: template,
+        },
+      });
+    const template = "printf 'queue progress\\n'; sh -c {cmd}; code=$?; printf 'queue finished\\n'; exit $code";
+    const fresh = invoke(template);
+    expect({ code: fresh.exitCode, err: fresh.stderr.toString() }).toMatchObject({ code: 0 });
+    expect(JSON.parse(fresh.stdout.toString())).toMatchObject({
+      status: "ok",
+      data: { steps: [{ id: "verify", status: "ok" }] },
+    });
+    const reused = invoke("exit 7");
+    expect(reused.exitCode).toBe(0);
+    expect(JSON.parse(reused.stdout.toString())).toMatchObject({ status: "ok", data: { gate: "full", reused: true } });
+    writeFileSync(
+      join(dir, "kit.config.ts"),
+      'export default { gates: { full: [{ id: "verify", run: "false" }] } };\n',
+    );
+    const failed = invoke(template);
+    expect(failed.exitCode).toBe(5);
+    expect(JSON.parse(failed.stdout.toString())).toMatchObject({
+      status: "error",
+      data: { steps: [{ id: "verify", status: "failed" }] },
+    });
+    const unavailable = invoke("exit 75");
+    expect(unavailable.exitCode).toBe(75);
+    expect(JSON.parse(unavailable.stdout.toString())).toMatchObject({
+      status: "error",
+      reason: expect.stringContaining("75"),
+    });
+    expect(invoke("exit 0").exitCode).toBe(1);
+    expect(invoke(template).exitCode).toBe(5); // a zero exit without JSON did not record a pass
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A committed fixture product whose full gate is one step, its commit on `origin` (remote-tracking ref). */
+function product(dir: string, origin: string): string {
+  const g = (...args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv() });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+    return r.stdout.toString().trim();
+  };
+  mkdirSync(join(dir, ".kit"));
+  writeFileSync(
+    join(dir, ".kit/manifest.json"),
+    JSON.stringify({
+      schema: 1,
+      kit: { version: "0.2.0", upstream: "", tagPrefix: "kit@", commit: "" },
+      product: { id: "fixture", name: "Fixture" },
+      platforms: {},
+      modules: {},
+      changes: { applied: [], skipped: {} },
+    }),
+  );
+  writeFileSync(join(dir, "kit.ts"), `import ${JSON.stringify(join(import.meta.dir, "src/main.ts"))};\n`);
+  writeFileSync(join(dir, "kit.config.ts"), 'export default { gates: { full: [{ id: "verify", run: "true" }] } };\n');
+  g("remote", "add", "origin", origin);
+  g("add", "-A");
+  g("-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "one");
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  return g("rev-parse", "HEAD");
+}
+
+test("posting kit/gate-full (or failing to) never puts a line on --json stdout: fresh, reused, no forge", async () => {
+  const statuses: Record<string, unknown>[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (req.method === "POST" && path.startsWith("/api/v1/repos/acme/app/statuses/")) {
+        statuses.push({ sha: path.split("/").pop(), ...((await req.json()) as Record<string, unknown>) });
+        return Response.json({}, { status: 201 });
+      }
+      return Response.json({ message: "not found" }, { status: 404 });
+    },
+  });
+  const dir = repo();
+  try {
+    const sha = product(dir, `http://127.0.0.1:${server.port}/acme/app.git`);
+    const invoke = async (template: string) => {
+      const p = Bun.spawn([process.execPath, "kit.ts", "gate", "full", "--json"], {
+        cwd: dir,
+        env: {
+          ...gitEnv(),
+          ...NO_HOST,
+          KIT_GATE_OFFLOADED: "",
+          KIT_GATE_STATUS: "",
+          KIT_GATE_STATUS_URL: "",
+          RUN_HEAVY: "",
+          BUILDQ_JOB: "",
+          KIT_FORGE_TOKEN: "tk",
+          KIT_GATE_OFFLOAD_CHECK: "false",
+          KIT_GATE_OFFLOAD: template,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([
+        new Response(p.stdout).text(),
+        new Response(p.stderr).text(),
+        p.exited,
+      ]);
+      // Exactly one line on stdout, and it is the result object.
+      expect({ code, lines: out.trim().split("\n").length, err }).toMatchObject({ code: 0, lines: 1 });
+      return { json: JSON.parse(out) as Record<string, unknown>, err };
+    };
+    // Offloaded pass: the queue's chatter and the child's JSON stay off stdout; the caller posts the status.
+    const fresh = await invoke("printf 'queue progress\\n'; sh -c {cmd}");
+    expect(fresh.json).toMatchObject({
+      status: "ok",
+      data: { steps: [{ id: "verify", status: "ok" }], status: { sha, context: "kit/gate-full", posted: true } },
+    });
+    expect(fresh.err).toContain(`posted kit/gate-full success on ${sha.slice(0, 12)}`);
+    // Reused pass of the same tree (the runner's gate after the agent's): JSON, and the status posted again.
+    const reused = await invoke("exit 7");
+    expect(reused.json).toMatchObject({ status: "ok", data: { reused: true, status: { posted: true } } });
+    expect(reused.err).toContain("reusing the offloaded pass of this exact tree");
+    expect(statuses.map((x) => [x.sha, x.state, x.context])).toEqual([
+      [sha, "success", "kit/gate-full"],
+      [sha, "success", "kit/gate-full"],
+    ]);
+    // No forge behind origin: a warning on stderr, the gate still passes with its JSON.
+    Bun.spawnSync(["git", "remote", "set-url", "origin", join(dir, "no-such-forge.git")], { cwd: dir, env: gitEnv() });
+    const noForge = await invoke("exit 7");
+    expect(noForge.json).toMatchObject({ status: "ok", data: { reused: true, status: { posted: false } } });
+    expect(noForge.err).toContain("warning: status kit/gate-full not posted");
+    expect(statuses).toHaveLength(2);
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("offloadGate", () => {
+  const root = repo();
+  test("off unless both settings are set", () => {
+    expect(offloadGate(root, "full", { ...NO_HOST })).toBeNull();
+    expect(offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7" })).toBeNull();
+  });
+  test("room here: runs here", () => {
+    expect(
+      offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7", KIT_GATE_OFFLOAD_CHECK: "true" }),
+    ).toBeNull();
+  });
+  test("busy: the template runs the same kit call and its exit code is the gate's", () => {
+    const dir = repo();
+    try {
+      asKit(dir, () => {
+        const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 7" })).toBe(7);
+        const template = 'case {cmd} in *"KIT_GATE_OFFLOADED=1"*"core/cli/src/main.ts"*) exit 0;; esac; exit 9';
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template })).toBe(0);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("an offloaded pass is reused for the same tree (pre-push after the agent's gate), not after a change", () => {
+    const dir = repo();
+    try {
+      asKit(dir, () => {
+        const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0);
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
+          code: 0,
+          data: { reused: true },
+        });
+        expect(offloadGate(dir, "fast", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
+          code: 0,
+          data: { reused: true },
+        });
+        expect(offloadGate(dir, "extended", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // other gate: runs
+        writeFileSync(join(dir, "a.txt"), "two\n");
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // changed tree: runs
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the deploy gate always runs here: the release ships the builds it makes in this checkout", () => {
+    const dir = repo();
+    try {
+      asKit(dir, () => {
+        const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
+        expect(offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBeNull(); // busy host: here
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0); // full still offloads
+        expect(offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBeNull(); // no reused pass either
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("never nested", () => {
+    for (const guard of ["KIT_GATE_OFFLOADED", "RUN_HEAVY", "BUILDQ_JOB"])
+      expect(
+        offloadGate(root, "full", {
+          ...NO_HOST,
+          KIT_GATE_OFFLOAD: "exit 7",
+          KIT_GATE_OFFLOAD_CHECK: "false",
+          [guard]: "1",
+        }),
+      ).toBeNull();
+  });
+  test("host file supplies the settings, the environment wins", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kit-host-"));
+    const file = join(dir, "host.env");
+    writeFileSync(
+      file,
+      "# host policy\nKIT_GATE_OFFLOAD_CHECK=run-heavy --check\nKIT_GATE_OFFLOAD='x {cmd}'\nOTHER=1\n",
+    );
+    try {
+      const env = offloadEnv({ KIT_HOST_ENV: file, KIT_GATE_OFFLOAD: "y {cmd}" });
+      expect(env.KIT_GATE_OFFLOAD_CHECK).toBe("run-heavy --check");
+      expect(env.KIT_GATE_OFFLOAD).toBe("y {cmd}");
+      expect(env.OTHER).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("build-queue clients stay with the caller: left out of the job, run here after it passed", () => {
+    const dir = repo();
+    try {
+      asKit(dir, () => {
+        const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
+        const template = "case {cmd} in *KIT_GATE_CALLER_STEPS=*mac:test,mac:app*) exit 0;; esac; exit 9";
+        const left = offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template }, ["mac:test", "mac:app"]);
+        expect(left).toMatchObject({ callerSteps: ["mac:test", "mac:app"] });
+        // no proof yet: the caller's steps have not run
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, ["mac:test"])).toBe(9);
+        // the job's failure is the gate's, nothing left to run here
+        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 5" }, ["mac:test"])).toBe(5);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("callerSteps", () => {
+  const step = (id: string, extra: Partial<ResolvedStep> = {}): ResolvedStep => ({
+    id,
+    run: "true",
+    cwd: ".",
+    from: "full",
+    ...extra,
+  });
+  const steps = [
+    step("typecheck"),
+    step("mac:test", { host: "xcode" }),
+    step("mac:app", { host: ["xcode"], after: ["mac:test"] }),
+    step("ios:unit", { dispatch: true }),
+    step("report", { after: ["ios:unit", "typecheck"] }),
+    step("docker:it", { host: "docker" }),
+  ];
+  test("remote dispatch for missing caps, product-placed jobs and the steps ordered after them", () => {
+    expect(callerSteps(steps, ["linux", "docker"], true)).toEqual(["mac:test", "mac:app", "ios:unit", "report"]);
+  });
+  test("without gates.remote a missing capability is a skip anywhere: the job keeps it", () => {
+    expect(callerSteps(steps, ["linux"], false)).toEqual(["ios:unit", "report"]);
+  });
+  test("onlySteps drops ordering on steps proven elsewhere", () => {
+    const left = onlySteps(steps, ["ios:unit", "report"]);
+    expect(left.map((s) => [s.id, s.after ?? []])).toEqual([
+      ["ios:unit", []],
+      ["report", ["ios:unit"]],
+    ]);
+    expect(steps[4]?.after).toEqual(["ios:unit", "typecheck"]); // input untouched
+  });
+});

@@ -1,0 +1,169 @@
+#!/usr/bin/env bun
+/**
+ * Stand-in for an agent host in tests: `fake-agent.ts <prompt-file> <usage-file> <max-turns>`. It does what a
+ * real agent would have done in the worktree. `$FAKE_DIR/script` lists one scenario per invocation (the last one
+ * repeats); every invocation is logged to `$FAKE_DIR/calls.jsonl`.
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [promptFile = "", usageFile = "", maxTurns = ""] = process.argv.slice(2);
+const dir = process.env.FAKE_DIR ?? ".";
+const calls = join(dir, "calls.jsonl");
+const n = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).length : 0;
+const script = readFileSync(join(dir, "script"), "utf8").trim().split("\n");
+const scenario = script[Math.min(n, script.length - 1)] ?? "noop";
+const call = { scenario, maxTurns, prompt: readFileSync(promptFile, "utf8"), stdin: await Bun.stdin.text() };
+appendFileSync(calls, `${JSON.stringify({ ...call, cwd: process.cwd(), runId: process.env.KIT_RUN_ID })}\n`);
+
+const sh = (cmd: string[]) => Bun.spawnSync(cmd, { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
+// The shape of a usage report differs per host; the runner reads the common names.
+const usage = { estimated_cost_usd: 0.25, api_calls: 7, input_tokens: 1200, output_tokens: 300, model: "fake-model" };
+if (scenario !== "silent") writeFileSync(usageFile, JSON.stringify(usage));
+
+const git = (...args: string[]) =>
+  Bun.spawnSync(["git", ...args], { env: { ...process.env } })
+    .stdout.toString()
+    .trim();
+const fixes = ["fix", "ask", "race-clean", "race-conflict", "pause"];
+if (fixes.includes(scenario)) {
+  writeFileSync(`fix-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "guard the null plan\n");
+  if (scenario === "race-conflict") writeFileSync("README.md", "agent version\n");
+  sh(["git", "add", "-A"]);
+  sh(["git", "commit", "-q", "-m", "fix: guard the null plan\n\nFixes: DEMO-7"]);
+  mkdirSync(".autopilot", { recursive: true });
+  const result = {
+    summary: "Checkout no longer crashes when the plan is missing.",
+    action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
+  };
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
+  // Concurrent work lands on the base while the agent works: a clean change, or one touching the same line.
+  if (scenario.startsWith("race")) {
+    const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+    git("fetch", "-q", "origin", "main");
+    git("checkout", "-q", "-b", "other", "origin/main");
+    writeFileSync(scenario === "race-conflict" ? "README.md" : "other.txt", "someone else\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "concurrent work");
+    git("push", "-q", "origin", "other:main");
+    git("checkout", "-q", branch);
+    git("branch", "-q", "-D", "other");
+  }
+  // The owner pauses the machine while the run is going.
+  if (scenario === "pause") writeFileSync(process.env.FAKE_PAUSE ?? join(dir, "..", "state", "PAUSED"), "cut-over\n");
+} else if (scenario.startsWith("followup-")) {
+  // The follow-up job's session: settles every task named in its prompt (done), leaves them (left), or finds an
+  // owner-only step (owner). No code change: host-side work.
+  const ids = [...call.prompt.matchAll(/^- task (\S+) /gm)].map((m) => m[1]);
+  const result =
+    scenario === "followup-done"
+      ? { summary: "Wired the read token from the host store.", action: "", done: ids, rerun: [] }
+      : scenario === "followup-rerun"
+        ? { summary: "Fixed the deploy config.", action: "", done: ids, rerun: ["feature"] }
+        : scenario === "followup-left-release"
+          ? {
+              summary: "Fixed the signing config.",
+              action: "Còn bước phát hành: chạy handoff iOS dưới khóa phát hành",
+              done: [],
+            }
+          : scenario === "followup-rerun-loose"
+            ? { summary: "Fixed the build number.", action: "", done: ids, rerun: ["release"] }
+            : scenario === "followup-owner"
+              ? { summary: "Prepared the plan change.", action: "needs: owner(money) raise the plan to Pro", done: [] }
+              : { summary: "Tried.", action: "The service answers 403 with the documented token.", done: [] };
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
+} else if (scenario === "research") {
+  // A live-chat research session: reads, writes the answer file; a stray edit must never leave the worktree.
+  writeFileSync("stray.txt", "should never be committed\n");
+  mkdirSync(".autopilot", { recursive: true });
+  const answer = {
+    answer: "Open Settings, then Export, and pick CSV.",
+    language: "en",
+    confidence: 0.86,
+    citations: ["docs/export.md"],
+    findings: "Export lives in Settings; CSV and JSON are supported.",
+    actions: [],
+    learned: { q: "How do I export my data as CSV?", a: "Settings, then Export, pick CSV." },
+    git_global: process.env.GIT_CONFIG_GLOBAL ?? "",
+  };
+  writeFileSync(join(".autopilot", "answer.json"), JSON.stringify(answer));
+} else if (scenario === "rebase-resolve") {
+  // The runner's rebase session: put the branch on the moved base, keeping both versions of the conflicting line.
+  git("rebase", "origin/main");
+  writeFileSync("README.md", "someone else\nagent version\n");
+  git("add", "README.md");
+  Bun.spawnSync(["git", "-c", "core.editor=true", "rebase", "--continue"], {
+    env: { ...process.env, GIT_EDITOR: "true" },
+  });
+} else if (scenario === "race-lessons") {
+  // Only a lessons line, and main rewrites the same lesson while the agent works.
+  mkdirSync("docs", { recursive: true });
+  writeFileSync(join("docs", "lessons.md"), "- agent lesson\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "docs: lessons");
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "No code change; a lesson noted." }));
+  const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  git("fetch", "-q", "origin", "main");
+  git("checkout", "-q", "-b", "other", "origin/main");
+  mkdirSync("docs", { recursive: true });
+  writeFileSync(join("docs", "lessons.md"), "- the same lesson, rewritten on main\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "docs: lessons (#1010)");
+  git("push", "-q", "origin", "other:main");
+  git("checkout", "-q", branch);
+  git("branch", "-q", "-D", "other");
+} else if (scenario === "resolve") {
+  // A bugfix session that finds an issue was a one-off of an incident fixed earlier: no code change, evidence noted.
+  mkdirSync(".autopilot", { recursive: true });
+  const resolve = [
+    {
+      id: "demo-9",
+      note: "One-off during the fixed startup incident; the job succeeded 4 times since, no events since.",
+    },
+    { id: "DEMO-10", note: "" }, // no evidence: stays open
+    { id: "not an id", note: "x" },
+  ];
+  writeFileSync(
+    join(".autopilot", "result.json"),
+    JSON.stringify({ summary: "DEMO-9 resolved.", action: "", resolve }),
+  );
+} else if (scenario === "break") {
+  // A change that fails the product's own typecheck (end-to-end gate-red runs on a rendered product).
+  writeFileSync(process.env.FAKE_BREAK ?? "broken.ts", 'export const broken: number = "not a number";\n');
+  git("add", "-A");
+  git("commit", "-q", "-m", "feat: half-done change");
+} else if (scenario === "lost" || scenario === "lost-goes-on") {
+  // The driver's link to the agent host drops mid-turn (Hermes gateway stall). `lost-goes-on`: the turn continues
+  // at the host and finishes the fix a moment after the driver exited (a detached child does it).
+  if (scenario === "lost-goes-on") {
+    const later =
+      "await Bun.sleep(1500);" +
+      `require("node:fs").writeFileSync("fix-lost.txt", "guard the null plan\\n");` +
+      `Bun.spawnSync(["git", "add", "-A"]); Bun.spawnSync(["git", "commit", "-q", "-m", "fix: guard the null plan"]);` +
+      `require("node:fs").mkdirSync(".autopilot", { recursive: true });` +
+      `require("node:fs").writeFileSync(".autopilot/result.json", JSON.stringify({ summary: "Fixed after a lost link." }));`;
+    Bun.spawn(["bun", "-e", later], { stdio: ["ignore", "ignore", "ignore"], detached: true }).unref();
+  }
+  console.error(
+    "Error: Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.",
+  );
+  process.exit(1);
+} else if (scenario === "fail") {
+  console.error("provider error: the session crashed (token=sk-ant-api03-abcdefghijklmnop)");
+  process.exit(1);
+} else if (scenario === "quota") {
+  console.error("API Error: 429 rate_limit_error: You've hit your 5-hour limit");
+  process.exit(1);
+} else if (scenario === "hang") {
+  // A child that keeps the output pipe open, and the agent itself never ends.
+  const child = Bun.spawn(["sleep", "600"], { stdout: "inherit", stderr: "inherit" });
+  // Reap the child ourselves; on Linux an orphaned zombie can still answer kill(pid, 0).
+  // Do not forward SIGTERM: the runner must signal the whole process group.
+  process.on("SIGTERM", () => {});
+  const marker = join(dir, "grandchild.pid");
+  writeFileSync(`${marker}.tmp`, String(child.pid));
+  renameSync(`${marker}.tmp`, marker);
+  await child.exited;
+}

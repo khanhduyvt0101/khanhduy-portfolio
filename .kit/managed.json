@@ -1,0 +1,15 @@
+{
+  "blocks": ["AGENTS.md", ".rgignore"],
+  "json": {
+    "package.json": [
+      "packageManager",
+      "scripts.kit",
+      "scripts.autopilot",
+      "scripts.gate:fast",
+      "scripts.gate:full",
+      "scripts.gate:deploy",
+      "scripts.gate:extended"
+    ],
+    ".claude/settings.json": ["hooks"]
+  }
+}

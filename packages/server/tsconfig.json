@@ -1,0 +1,20 @@
+{
+  "extends": "../../kit/core/config/tsconfig.base.json",
+  "include": [
+    "drizzle.config.ts",
+    "vitest.config.ts",
+    "worker-configuration.d.ts",
+    "secrets.d.ts",
+    "lib",
+    "scripts",
+    "test"
+  ],
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "types": ["node", "bun"],
+    "jsx": "react-jsx",
+    "paths": {
+      "~/*": ["./*"]
+    }
+  }
+}

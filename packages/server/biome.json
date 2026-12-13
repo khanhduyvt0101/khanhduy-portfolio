@@ -1,0 +1,15 @@
+{
+  "root": false,
+  "extends": "//",
+  "files": {
+    "includes": [
+      "**",
+      "!**/*.md",
+      "!worker-configuration.d.ts",
+      "!build",
+      "!.wrangler",
+      "!drizzle/meta",
+      "!**/*.gen.json"
+    ]
+  }
+}

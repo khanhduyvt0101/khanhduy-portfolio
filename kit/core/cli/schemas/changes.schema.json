@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kit.example/schemas/changes.schema.json",
+  "title": "Release changes (releases/<version>/changes.json)",
+  "type": "object",
+  "required": ["version", "changes"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "$ref": "#/$defs/version"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "class",
+          "modules",
+          "platforms",
+          "intent",
+          "why",
+          "verify",
+          "risk",
+          "touches",
+          "optIn"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+-\\d{3}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "class": {
+            "enum": ["core", "scaffold", "platform", "agents"]
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "platforms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "intent": {
+            "type": "string",
+            "minLength": 1
+          },
+          "why": {
+            "type": "string"
+          },
+          "verify": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "risk": {
+            "enum": ["low", "medium", "high"]
+          },
+          "touches": {
+            "type": "object",
+            "required": ["db", "env", "secrets"],
+            "additionalProperties": false,
+            "properties": {
+              "db": {
+                "type": "boolean"
+              },
+              "env": {
+                "type": "boolean"
+              },
+              "secrets": {
+                "type": "boolean"
+              }
+            }
+          },
+          "optIn": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    }
+  }
+}

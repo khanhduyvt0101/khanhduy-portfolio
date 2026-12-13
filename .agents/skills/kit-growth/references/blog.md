@@ -1,0 +1,165 @@
+# Blog playbook (standard `blog.md`)
+
+For the `blog` job and any agent writing, refreshing or illustrating a post. Figures from third-party studies are
+correlations, not search-engine rules. Search engines treat AI-assisted text as fine when it is accurate, reviewed
+and adds value; mass pages without added value are scaled-content spam.
+
+## 1. Pick the task (data first)
+
+Order per run, one task:
+1. **Keyword queue** `docs/seo/keywords.json` (the weekly keywords job fills it): the highest-`priority` item with
+   `status: "todo"`, `action: "refresh"` items before `"new"`. A refresh item names its `target_url`. When the post or
+   refresh ships, set the item's `status: "used"`, `used_by: "<slug>"`, `used_at: "<ISO date>"` in the same commit;
+   an item you reject (duplicate intent, no information gain) gets `status: "skipped"` and a `reason`.
+2. **No file or no `todo` item:** the briefing's `search` section: index check (published 28+ days, no
+   impressions), low CTR (many impressions, CTR well below the site), queries at position 8-30 with no page that
+   answers them. Write `keyword queue empty` in the run summary so the keywords job is handed the gap.
+3. **Refresh beats new.** A query that one of our pages already gets impressions for = improve that page.
+   Refresh when clicks fell 30%+ over 90 days, position 5-15 with CTR under the site median (rewrite title,
+   description and intro), new queries the post does not answer (add a section or FAQ), or facts, prices, screens
+   changed. Update in place; never a new slug for the same intent.
+
+Blocking checks before a new post:
+- **Cannibalisation:** the target query + 3 variants against search numbers per page and the blog index. Another
+  URL with impressions at a similar position: update it. Two URLs for one intent: merge, redirect the weaker.
+- **Information gain:** one sentence, in the front matter: "what this post adds that the top 5 results don't"
+  (our data, our screenshots, a tested workflow, a template or tool). Cannot write it: no post.
+- **Budget:** at most ~4 new posts per site per month. Clusters: 1-3 pillar pages (what the product solves), 6-12
+  spoke posts each answering one sub-question; hub before spokes; spokes link up to the hub and to 1-2 siblings.
+- Mix: mostly searchable how-to and problem posts, about a third original data or experience, a few experiments.
+- Sensitive topics (health, money, grief, academic integrity): sources for every claim, a credentialed reviewer
+  where it applies, no advice beyond what the product does.
+
+## 2. Post structure
+
+- H1 matches the query wording, at most 60 characters, one promise. Slug short, lowercase, hyphenated, no year;
+  never changed without a redirect.
+- **Answer first:** the first 40-80 words answer the query (definition, verdict or the short steps).
+- Question-style H2/H3 for the sub-questions; each section opens with a 1-2 sentence answer that stands alone.
+  Short paragraphs. Comparison tables in HTML, never as images.
+- Shapes by intent (lengths are coverage hints, not targets):
+
+| Intent | Shape |
+|---|---|
+| Quick how-to / fix | numbered steps, a real screenshot per key step, troubleshooting |
+| Guide / pillar | contents list, sections, table, checklist or template |
+| Comparison | verdict first, table, how we tested, honest cons, says which product is ours |
+| Template / examples | real examples, fill-in template, tone notes |
+| Original data | method, charts, key numbers as one-line quotable stats |
+
+- Must include one of: own numbers, real screenshots or recordings, a tested procedure, a template, a free tool.
+- FAQ: 3-6 real questions (search numbers, support) at the end, visible.
+- Product mentions only where the product solves the step; at most one product box and one call to action with
+  UTM tags (`utm_source=blog&utm_medium=organic&utm_campaign=<slug>`).
+- Visible author + bio link, Published and Updated dates equal to the JSON-LD, a disclosure line.
+- Internal links: 3-5 per 1,000 words with descriptive anchors (hub, siblings, product page), and edit 2 older posts
+  to link to the new one. Sitemap with `lastmod` and image entries; ping the index-now endpoint on publish.
+
+## 3. Markup
+
+One JSON-LD `@graph` in the server HTML: `BlogPosting` (headline, description, author Person with url, publisher
+Organization with logo, datePublished, dateModified, mainEntityOfPage, `image`: the hero's 16:9, 4:3 and 1:1 crops),
+`ImageObject` for hero and key diagrams (contentUrl, caption, width, height, creditText, copyrightNotice),
+`BreadcrumbList`; `FAQPage` only for a visible FAQ; no `HowTo`; `SoftwareApplication` belongs on product pages.
+Several languages: `/<lang>/blog/<slug>` per language, each page lists every version and itself in `hreflang`
+plus `x-default`, canonical in the same language, each version written natively.
+
+## 4. Images
+
+Per post, 3-6 images, each explaining something (about one per 300-500 words of how-to text):
+
+| Kind | Count | Source | Notes |
+|---|---|---|---|
+| `hero` | 1 | generated, text-free | og:image 1200x630 + the schema crops |
+| `diagram` | 1-2 | generated, text-free; labels drawn in code | flows, comparisons, how it works |
+| `step` | 0-1 per 2 steps | real screenshot first; generated only for an abstract step | arrows and boxes drawn in code |
+| `screenshot` / `real-output` | 1+ whenever the product is shown | real capture | never generated |
+| `illustration` | optional | generated | a concept with no screen |
+
+Hard rules: no generated image passed off as a screenshot, a result, a real person or customer; before/after
+images are real outputs; no trademarked characters, card art or game logos; for grief topics no photoreal people
+(still life, candles, hands, paper); medical diagrams checked or not used; no fake text, UI or badges. Caption
+generated images "Illustration (AI-generated)".
+
+**Brand kit** (`brand/` in the product repo, made once): `logo.png`, `palette.json` (3-5 `{name, hex}`), `style.md`
+(one paragraph: medium, lighting, line weight, mood, what to avoid), `style-ref.png` (one approved hero). Every
+generation gets the same style block and the references, so a product's images look like one set.
+
+**Writing the brief** (the scene only; the image command adds the style block and the no-text rules): hero = one
+concrete metaphor for the post's answer, subject in the middle 60% (it is cropped to four ratios); diagram = the
+process as N distinct stages left to right with empty label areas; step = one focal object with free space for an
+arrow. Generators ignore requested pixel sizes: ask for orientation and a centred composition, crop in code.
+
+**The image command** (standard rule 7): the prompt's "This run" section names it (`blog image command: <cmd>`) or
+says there is none. The contract a host's command offers (run `<cmd> --help` for its options):
+
+| Call | Does |
+|---|---|
+| `<cmd> gen POST_DIR --id ID --kind hero\|diagram\|step\|illustration --prompt SCENE --alt LANG=TEXT ...` | generate, crop, web files, manifest entry (status `draft`) |
+| `<cmd> add POST_DIR --id ID --kind screenshot\|real-output --file PNG --alt LANG=TEXT` | a real capture through the same outputs, never tagged AI |
+| `<cmd> set POST_DIR ID --overlays JSON` (also `--alt`, `--caption`, `--status`, `--focus`) | text, labels, arrows, logo drawn in code; re-render only |
+| `<cmd> edit POST_DIR ID --instruction TEXT` | small change with the current raw as input; same paths, version + 1 |
+| `<cmd> regen POST_DIR ID --reason TEXT [--prompt SCENE]` | full redo; same paths, version + 1, history kept |
+| `<cmd> approve POST_DIR ID --notes TEXT` | after you looked at the image yourself |
+| `<cmd> check POST_DIR --publish` | the image part of the pre-publish gate |
+
+Exit 75 = the generator's plan quota is nearly used (or unknown): stop generating, publish with real images and the
+hero left for a later run only if the post still meets rule 6, else keep the post for the next run; never retry in
+a loop. `POST_DIR` is one folder per post beside the content (for example `content/blog/<slug>/`) holding
+`images.json` and `raw/`; web files go to the site's public folder for the post (`--out-dir` on the first call).
+Look at every generated image before `approve`: subject right, palette on brand, no letters, no artefacts, nothing
+misleading. Wrong: `edit` once or twice, then `regen`.
+
+**Manifest** `POST_DIR/images.json` (committed with the post; the source of truth for later runs):
+
+```json
+{ "post": "<slug>", "lang": "en", "langs": ["en"], "out_dir": "<relative path to the public folder>",
+  "brand_kit": "brand@<commit>", "images": [{
+    "id": "hero", "kind": "hero", "source": "generated|screenshot|real-output", "brief": "<scene>",
+    "prompt": "<full prompt incl. style block>", "refs": ["brand/logo.png"], "model": "<model>", "seed": null,
+    "generator_session": "<session id>", "generated_at": "<ISO>", "raw": "raw/hero-v2.png",
+    "raw_sha256": "<hex>", "c2pa_in_raw": true, "overlays": [{"type": "text", "text": "...", "pos": "bottom-left"}],
+    "outputs": {"og": "...-og.jpg", "x16x9": "...", "x4x3": "...", "x1x1": "...", "w480": "...", "w1600": "..."},
+    "dims": {"og": [1200, 630]}, "src": "<1200w fallback>", "alt": {"en": "..."},
+    "caption": "Illustration (AI-generated)", "digital_source_type": "trainedAlgorithmicMedia", "version": 2,
+    "cache_bust": "v2", "status": "draft|approved|published|needs-regen|retired",
+    "review": {"by": "vision+agent", "notes": "...", "raw_sha256": "<hex>"},
+    "history": [{"version": 1, "raw": "raw/hero-v1.png", "reason": "palette off"}] }]}
+```
+
+Use the outputs as `<picture>`/`<img srcset>` with `width`/`height` from `dims`, append `?v=<cache_bust>` to the URLs, the
+hero eager with `fetchpriority="high"`, the rest `loading="lazy" decoding="async"`. Alt: what the image shows and
+why it matters for the post, 10-125 characters, page language, no "image of"; decorative = `alt=""`.
+
+**Later runs:** set `status: "needs-regen"` + a reason (`set --status needs-regen --reason ...`) when an image is
+wrong or dated; the next run edits or regenerates only that id. Text changes need only `set --overlays`. Re-capture
+screenshots listed in manifests after a release changes those screens.
+
+## 5. Pre-publish checklist (fail = do not publish)
+
+Content
+- [ ] Task source logged: queue item id, or `keyword queue empty` + the search number; cannibalisation evidence.
+- [ ] Information-gain sentence in the front matter; the post has own data, a real screenshot, a template or a tool.
+- [ ] Answer within the first 80 words; one H1; no skipped heading levels.
+- [ ] Every number sourced or "our data, <date>"; external links answer 200.
+- [ ] No filler phrasing, no invisible Unicode; facts checked against the product's docs and changelog.
+- [ ] Byline + bio link; visible dates equal the JSON-LD; disclosure line; at most 3 product mentions + 1 CTA.
+Markup
+- [ ] Title <= 60, description 120-155, unique slug, self canonical (absolute).
+- [ ] hreflang both ways + `x-default` when multilingual; canonical in the same language.
+- [ ] JSON-LD parses; BlogPosting has headline, author, dates, 3 image ratios >= 50,000 px; no HowTo.
+- [ ] >= 3 internal links in and out (hub, product page); sitemap entry with lastmod and image; index-now pinged.
+- [ ] The page renders its main content without JavaScript and is indexable.
+Images
+- [ ] 3-6 images with the kinds above; every generated one in the manifest with prompt, refs, raw + hash, approved
+      after you looked at it.
+- [ ] `<cmd> check POST_DIR --publish` passes (no baked text, sizes, alt per language, metadata, captions); its
+      result line is in the run summary. No image command: real captures + the OG image, alt on each.
+- [ ] og:image 1200x630 + og:image:alt; `twitter:card=summary_large_image`; descriptive hyphenated file names.
+
+## 6. Monthly refresh and prune
+
+For posts older than 60 days, compare 90 days with the 90 before: refresh by the rules in section 1; merge two
+posts on one intent into the stronger (redirect); a post with under 10 impressions in 12 months, no links and no
+product role is improved, merged or removed (or `noindex` if readers still need it). Judge changes after core
+search updates over 1-2 update cycles, not weeks.

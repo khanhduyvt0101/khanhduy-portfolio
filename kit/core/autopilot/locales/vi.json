@@ -1,0 +1,6 @@
+{
+  "about": "Words of agent-written run texts in this language that the runner recognises besides the built-in English ones (src/locale.ts). Lowercase phrases; any language: add `<language>.json` with the same keys.",
+  "housekeeping": ["đóng", "dừng", "tắt", "xóa", "xoá", "dọn"],
+  "housekeepingObject": ["cửa sổ", "phiên", "khóa", "khoá", "ảnh chụp"],
+  "release": ["phát hành", "triển khai", "gửi duyệt", "nộp"]
+}

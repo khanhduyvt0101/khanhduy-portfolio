@@ -1,0 +1,456 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { waitsForOwner } from "./asks.ts";
+import { Ledger, type ReportRow } from "./ledger.ts";
+import type { Exec, RunRecord, Settings } from "./types.ts";
+import { realExec, shell, writeAtomic } from "./util.ts";
+
+/**
+ * Messages to the owner (docs/standards/reporting.md). The runner composes every message from run data, so it
+ * costs no tokens and always has the same shape: `[<product>] <job> · <severity>: <what happened>` plus at most
+ * five short lines. Routine success sends nothing; a repeated failure only counts; the rest waits for the digest.
+ * Issues reach the owner only when URGENT, at most twice per incident: `[<product>] urgent · <title>: <what>`.
+ */
+export type Severity = "ok" | "needs you" | "failed";
+
+/** English phrases. `report.phrases` overrides or translates any of them; the three severity words are fixed. */
+export const PHRASES: Record<string, string> = {
+  released: "released",
+  merged: "merged",
+  scheduled: "release booked for its window",
+  pr_open: "pull request waits for review",
+  merge_queued: "merge queued; the product merges it once its checks pass",
+  no_change: "nothing to do",
+  no_merge: "done",
+  human_needed: "blocked until you act",
+  gate_failed: "checks still fail after 2 fix rounds",
+  deploy_failed: "deploy failed",
+  verify_failed: "deployed, but the health check fails",
+  agent_error: "the agent stopped with an error",
+  timeout: "ran out of time",
+  killed: "the run was interrupted",
+  abandoned: "the run died without finishing",
+  runner_error: "the runner failed",
+  merge_conflict: "the base moved and the change no longer applies",
+  merge_failed: "merge failed; the pull request stays open",
+  preflight_failed: "this machine cannot release yet (release preflight); the pull request stays open",
+  over_budget: "daily spend cap reached; no agent runs until it frees up",
+  quota: "model quota ran out; agent starts paused",
+  paused: "held by the kill switch",
+  rate_limited: "too many urgent starts this hour",
+  busy: "too many agent runs on this machine",
+  failed_runs: "failed",
+  changed: "changed",
+  do: "do",
+  why: "why",
+  details: "details",
+  daily: "daily",
+  runs: "runs",
+  shipped: "shipped",
+  review: "to review",
+  review_do: "review",
+  repeated: "repeated",
+  over_spend: "over budget",
+  quiet: "quiet",
+  products: "products",
+};
+
+const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
+const one = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/** Hard cap: at most `maxLines` lines and `max` characters. The first line (the project) is never shortened. */
+export function cap(text: string, max: number, maxLines = 6): string {
+  const lines = text.split("\n").filter(Boolean).slice(0, maxLines);
+  for (let over = lines.join("\n").length - max; over > 0; over = lines.join("\n").length - max) {
+    const i = lines.reduce((best, l, n) => (n > 0 && l.length > (lines[best]?.length ?? 0) ? n : best), 1);
+    const line = lines[i] ?? "";
+    if (lines.length < 2 || line.length <= 24) break;
+    lines[i] = `${line.slice(0, Math.max(23, line.length - over - 1))}…`;
+  }
+  return lines.join("\n").slice(0, max);
+}
+
+/** Who must hear about this run now. `null` = nobody: it is routine and at most a number in the digest. */
+export function classify(r: RunRecord): Severity | null {
+  // A spend cap stops every run of the product until the window moves on: the owner hears it once a day.
+  if (r.outcome === "over_budget") return "needs you";
+  // The one "needs you" rule (`asks.ts` waitsForOwner, the same word on the hub via `runResult`): an owner ask
+  // (`needs: owner(money|identity|legal|destructive)`) reaches the owner at once, even from a failed run (a deploy that
+  // stopped at a 2FA prompt). Any other ask is handed off (follow-up job or the job's next run): never "needs you".
+  if (waitsForOwner(r)) return "needs you";
+  // Failed and no-change runs wait for the digest. Claimed urgent issues have their own two messages.
+  if (r.status !== "ok" || r.outcome === "no_change") return null;
+  if (r.kind === "bugfix") return null;
+  return r.kind === "release" && r.outcome === "released" ? "ok" : null;
+}
+
+const detailPath = (s: Settings, product: string, name: string) => join(s.stateDir, "runs", product, `${name}.md`);
+
+export function compose(s: Settings, r: RunRecord, severity: Severity): string {
+  const lines = [`[${r.product}] ${r.job} · ${severity}: ${t(s, r.outcome)}`];
+  if (r.summary) lines.push(`${t(s, "changed")}: ${one(r.summary, 240)}`);
+  if (severity === "needs you") lines.push(`${t(s, "do")}: ${one(r.action || r.detail, 200)}`);
+  else if (severity === "failed" && r.detail) lines.push(`${t(s, "why")}: ${one(r.detail, 200)}`);
+  lines.push(`${t(s, "details")}: ${r.pr_url ?? detailPath(s, r.product, r.run_id)}`);
+  return cap(lines.join("\n"), s.report.maxChars);
+}
+
+function inQuietHours(s: Settings, now: number): boolean {
+  const m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(s.report.quietHours ?? "");
+  if (!m) return false;
+  const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: s.report.timezone, hour: "2-digit", minute: "2-digit" });
+  const [h, min] = fmt.format(new Date(now)).split(":").map(Number);
+  const cur = (h ?? 0) * 60 + (min ?? 0);
+  const from = Number(m[1]) * 60 + Number(m[2]);
+  const to = Number(m[3]) * 60 + Number(m[4]);
+  return from <= to ? cur >= from && cur < to : cur >= from || cur < to;
+}
+
+/** The mail body of a report for a `mail` sink: the first line as subject, the text as is and as escaped HTML. */
+export function reportMail(to: string, row: Pick<ReportRow, "text">) {
+  const esc = (text: string) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c] ?? c);
+  const subject = (row.text.split("\n")[0] ?? "").trim().slice(0, 200) || "report";
+  return { to, subject, text: row.text, html: `<pre style="font:inherit;white-space:pre-wrap">${esc(row.text)}</pre>` };
+}
+
+export interface ReportIo {
+  exec?: Exec;
+  /** Stand-in for the network in tests. */
+  fetch?: typeof fetch;
+  env?: Record<string, string | undefined>;
+  now?: number;
+}
+
+/** The one seam every message leaves through. True when every configured sink took it. */
+export async function deliver(s: Settings, row: ReportRow, io: ReportIo = {}): Promise<boolean> {
+  const env = io.env ?? process.env;
+  let ok = true;
+  for (const sink of s.report.sinks) {
+    try {
+      if (sink.type === "webhook") {
+        const url = env[sink.urlEnv];
+        if (!url) throw new Error(`${sink.urlEnv} is not set`);
+        const body = { text: row.text, content: row.text, product: row.product, job: row.job, severity: row.severity };
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } else if (sink.type === "mail") {
+        const url = env[sink.urlEnv];
+        if (!url) throw new Error(`${sink.urlEnv} is not set`);
+        const secret = sink.secretEnv ? env[sink.secretEnv] : undefined;
+        if (sink.secretEnv && !secret) throw new Error(`${sink.secretEnv} is not set`);
+        const res = await (io.fetch ?? fetch)(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(secret ? { authorization: `Bearer ${secret}`, "x-watch-relay-secret": secret } : {}),
+          },
+          body: JSON.stringify(reportMail(sink.to, row)),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } else {
+        const vars = { KIT_REPORT_PRODUCT: row.product, KIT_REPORT_JOB: row.job, KIT_REPORT_SEVERITY: row.severity };
+        const r = await (io.exec ?? realExec)(shell(sink.run), { stdin: row.text, env: vars, timeoutS: 60 });
+        if (r.code !== 0) throw new Error(`exit ${r.code}`);
+      }
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/** Send what is held (quiet hours, a sink that was down). Messages older than 3 days are not sent any more. */
+export async function flushReports(ledger: Ledger, s: Settings, product: string, io: ReportIo = {}): Promise<number> {
+  const now = io.now ?? Date.now();
+  if (inQuietHours(s, now)) return 0;
+  let sent = 0;
+  for (const row of ledger.reports(product, now - 3 * 86400_000, true)) {
+    if (!(await deliver(s, row, io))) continue;
+    ledger.markSent(row.id, now);
+    sent += 1;
+  }
+  return sent;
+}
+
+/** File sink (always on): one log per product, written before anything is sent. */
+function storeReport(ledger: Ledger, s: Settings, row: ReportRow): void {
+  ledger.addReport(row);
+  mkdirSync(join(s.stateDir, "reports"), { recursive: true });
+  const stamp = new Date(row.created_at).toISOString();
+  appendFileSync(join(s.stateDir, "reports", `${row.product}.log`), `--- ${stamp}\n${row.text}\n`);
+}
+
+async function post(ledger: Ledger, s: Settings, row: ReportRow, io: ReportIo): Promise<void> {
+  storeReport(ledger, s, row);
+  await flushReports(ledger, s, row.product, io);
+}
+
+export type Lane = "sent" | "held" | "repeat" | "silent";
+
+/** A run that claimed an urgent issue; `owner` = its start message opened the incident (it sends the outcome). */
+export interface UrgentRun {
+  title: string;
+  owner: boolean;
+}
+
+/**
+ * Report one finished run. `output` (agent output, gate failure) only goes to the detail file. An urgent run sends
+ * its outcome only when it owns the incident; any other run of the incident stays silent (digest).
+ */
+export async function reportRun(
+  ledger: Ledger,
+  s: Settings,
+  r: RunRecord,
+  output = "",
+  io: ReportIo = {},
+  urgent: UrgentRun | null = null,
+): Promise<{ lane: Lane; text: string }> {
+  const now = io.now ?? Date.now();
+  const report = stageRunReport(ledger, s, r, output, now, urgent);
+  if (report.lane !== "held") return report;
+  await flushReports(ledger, s, r.product, io);
+  return { ...report, lane: ledger.reports(r.product, now, true).some((x) => x.id === r.run_id) ? "held" : "sent" };
+}
+
+/** Write the local report and enqueue its notification without waiting for any sink. */
+export function stageRunReport(
+  ledger: Ledger,
+  s: Settings,
+  r: RunRecord,
+  output = "",
+  now = Date.now(),
+  urgent: UrgentRun | null = null,
+): { lane: Lane; text: string } {
+  const severity = urgent ? null : classify(r);
+  const end = urgent ? urgentOutcome(s, r, urgent.title) : null;
+  const localSeverity = waitsForOwner(r) ? "needs you" : r.status === "ok" || r.status === "skipped" ? "ok" : "failed";
+  const text = end?.text ?? compose(s, r, severity ?? localSeverity);
+  if (r.status !== "skipped") {
+    const facts = `${r.status} / ${r.outcome} · ${r.turns} turns · $${r.cost_usd.toFixed(2)} · ${JSON.stringify(r.phases)}`;
+    // the chat line is shortened; the run file keeps the agent's summary and ask whole
+    const whole = [r.summary && `summary: ${r.summary}`, r.action && `action: ${r.action}`].filter(Boolean).join("\n");
+    writeAtomic(detailPath(s, r.product, r.run_id), `${text}\n\n${whole}\n\n${facts}\n\n${r.detail}\n\n${output}\n`);
+  }
+  if (end && urgent?.owner) {
+    const row = { id: r.run_id, product: r.product, job: "urgent", key: `${r.product}|urgent|outcome` };
+    storeReport(ledger, s, { ...row, severity: end.severity, text, created_at: now, sent_at: null, repeats: 0 });
+    return { lane: "held", text };
+  }
+  if (!severity) return { lane: "silent", text };
+  const key = `${r.product}|${r.job}|${r.outcome}`;
+  const prior = severity === "ok" ? null : ledger.lastReport(key, now - s.report.dedupeWindowH * 3600_000);
+  if (prior) {
+    ledger.bumpRepeat(prior.id);
+    return { lane: "repeat", text };
+  }
+  const row = { id: r.run_id, product: r.product, job: r.job, key, severity, text, created_at: now, sent_at: null };
+  storeReport(ledger, s, { ...row, repeats: 0 });
+  return { lane: "held", text };
+}
+
+const urgentHead = (s: Settings, title: string) => `[${s.product}] urgent · ${one(title || "urgent issue", 120)}`;
+
+/** The second (last) message of an urgent incident, from the run's outcome. */
+export function urgentOutcome(s: Settings, r: RunRecord, title: string): { text: string; severity: Severity } {
+  const sha = (r.commit ?? "").slice(0, 7);
+  let what: string;
+  let severity: Severity = "ok";
+  if (r.outcome === "released") what = `fixed in ${sha}, deployed`;
+  else if (r.outcome === "merged") what = `fixed in ${sha}, merged (no deploy step)`;
+  else if (r.outcome === "scheduled") what = `fix ready, release booked: ${r.detail || t(s, "scheduled")}`;
+  else if (r.outcome === "no_change" && !r.action) what = `no fix made: ${r.summary || t(s, "no_change")}`;
+  else if (r.status === "skipped") {
+    what = `stopped: ${t(s, r.outcome)}`;
+    severity = "failed";
+  } else if (r.handoff === "retry" || r.handoff === "followup") {
+    // self-handling: the follow-up job re-runs or finishes it; the owner is not asked
+    what = `not fixed yet: the follow-up job takes it (${one(r.action || t(s, r.outcome), 160)})`;
+    severity = "failed";
+  } else {
+    severity = "needs you";
+    what = `not fixed: needs you (${one(r.pr_url && r.outcome === "pr_open" ? `${t(s, "review_do")} ${r.pr_url}` : r.action || t(s, r.outcome), 160)})`;
+  }
+  const details = `${t(s, "details")}: ${r.pr_url ?? detailPath(s, r.product, r.run_id)}`;
+  return { text: cap(`${urgentHead(s, title)}: ${one(what, 240)}\n${details}`, s.report.maxChars), severity };
+}
+
+/**
+ * The first message of an urgent incident: `agent fixing (run <id>)` (`kind` "start", from the run) or
+ * `no agent started: <why>` (`kind` = the trigger guard's reason). An incident is open while any urgent message of
+ * the product is younger than the trigger cooldown: a second issue of it sends nothing. A no-start for the same
+ * reason is sent once per `dedupeWindowH`. True when this call opened the incident (the run then owns the outcome).
+ */
+export async function reportUrgent(
+  ledger: Ledger,
+  s: Settings,
+  u: { id: string; title: string; kind: string; what: string },
+  io: ReportIo = {},
+): Promise<boolean> {
+  const now = io.now ?? Date.now();
+  const win = (s.trigger?.cooldownMin ?? 10) * 60_000;
+  const prefix = `${s.product}|urgent|`;
+  if (ledger.reports(s.product, now - win).some((x) => x.key.startsWith(prefix))) return false;
+  const key = `${prefix}${u.kind}`;
+  if (u.kind !== "start" && ledger.lastReport(key, now - s.report.dedupeWindowH * 3600_000)) return false;
+  const text = cap(`${urgentHead(s, u.title)}: ${one(u.what, 240)}`, s.report.maxChars);
+  const severity: Severity = u.kind === "start" ? "ok" : "failed";
+  await post(
+    ledger,
+    s,
+    { id: u.id, product: s.product, job: "urgent", key, severity, text, created_at: now, sent_at: null, repeats: 0 },
+    io,
+  );
+  return true;
+}
+
+/** Guard reasons that mean no agent works on a new urgent issue; the others (running, cooldown, duplicate) belong to an open incident. */
+const NO_START = new Set(["paused", "quota", "rate_limited", "busy"]);
+
+/** The trigger guard held a new urgent issue: tell the owner once per incident (`no agent started: <why>`). */
+export async function reportNoStart(
+  s: Settings,
+  d: { reason: string; issue: string | null },
+  io: ReportIo = {},
+): Promise<boolean> {
+  if (!NO_START.has(d.reason)) return false;
+  const now = io.now ?? Date.now();
+  const ledger = Ledger.open(s.stateDir);
+  try {
+    const u = { id: `nostart:${s.product}:${now}`, title: d.issue ?? "", kind: d.reason };
+    return await reportUrgent(ledger, s, { ...u, what: `no agent started: ${t(s, d.reason)}` }, io);
+  } finally {
+    ledger.close();
+  }
+}
+
+const count = (n: number, word: string) => (n ? `${n} ${word}` : "");
+const join3 = (items: string[], sep: string) =>
+  items.slice(0, 3).join(sep) + (items.length > 3 ? ` (+${items.length - 3})` : "");
+
+/**
+ * The daily digest of one product: everything that was not worth a message of its own since the last digest.
+ * Nothing shipped, nothing to review, nothing repeated: no message.
+ */
+export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Promise<{ sent: boolean; text: string }> {
+  const now = io.now ?? Date.now();
+  const p = s.product;
+  const key = `${p}|${t(s, "daily")}|digest`;
+  const since = ledger.lastReport(key, now - 7 * 86400_000)?.created_at ?? now - 86400_000;
+  // a `decision` row only settles an earlier run's ask (`autopilot close`): not a run of its own
+  const runs = ledger
+    .listRuns(since - 86400_000, 2000, p)
+    .filter((r) => (r.ended_at ?? 0) > since && r.kind !== "decision");
+  const prs = runs.filter((r) => r.outcome === "pr_open" && r.kind !== "adhoc"); // an ad-hoc PR has its owner
+  const shipped = runs.filter((r) => ["merged", "released"].includes(r.outcome) && !classify(r));
+  const repeats = ledger.reports(p, since - s.report.dedupeWindowH * 3600_000).filter((x) => x.repeats > 0);
+  // Failures: one counter per job and outcome, including repeated runs in an urgent incident.
+  const fails = new Map<string, number>();
+  for (const r of runs)
+    if (!["ok", "skipped", "running"].includes(r.status))
+      fails.set(`${r.job} ${r.outcome}`, (fails.get(`${r.job} ${r.outcome}`) ?? 0) + 1);
+  const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
+  const severity: Severity = prs.length ? "needs you" : repeats.length || fails.size ? "failed" : "ok";
+  const head = [
+    count(runs.length, t(s, "runs")),
+    count(shipped.length, t(s, "shipped")),
+    count(prs.length, t(s, "review")),
+  ];
+  const cost = runs.reduce((sum, r) => sum + r.cost_usd, 0);
+  const file = detailPath(s, p, `digest-${new Date(now).toISOString().slice(0, 10)}`);
+  const lines = [
+    `[${p}] ${t(s, "daily")} · ${severity}: ${head.filter(Boolean).join(", ")}`,
+    prs.length
+      ? `${t(s, "do")}: ${t(s, "review_do")} ${join3(
+          prs.map((r) => r.pr_url ?? r.job),
+          " ",
+        )}`
+      : "",
+    shipped.length
+      ? `${t(s, "changed")}: ${join3(
+          shipped.map((r) => one(r.summary || `${r.job} ${t(s, r.outcome)}`, 90)),
+          "; ",
+        )}`
+      : "",
+    repeats.length
+      ? `${t(s, "repeated")}: ${join3(
+          repeats.map((x) => `${x.key.split("|").slice(1).join(" ")} ×${x.repeats + 1}`),
+          "; ",
+        )}`
+      : "",
+    fails.size
+      ? `${t(s, "failed_runs")}: ${join3(
+          [...fails].map(([k, n]) => `${k} ×${n}`),
+          "; ",
+        )}`
+      : "",
+    over.length
+      ? `${t(s, "over_spend")}: ${join3(
+          over.map((r) => `${r.job} $${r.cost_usd.toFixed(2)}`),
+          "; ",
+        )}`
+      : "",
+    `${t(s, "details")}: ${file}`,
+  ];
+  const text = cap(lines.filter(Boolean).join("\n"), s.report.maxChars);
+  const quiet = !prs.length && !shipped.length && !repeats.length && !fails.size && !over.length;
+  const row = { id: `digest:${p}:${now}`, product: p, job: t(s, "daily"), key, severity, text, created_at: now };
+  if (quiet) {
+    ledger.addReport({ ...row, text: "", sent_at: now, repeats: 0 });
+    return { sent: false, text: "" };
+  }
+  const all = runs.map(
+    (r) => `${r.run_id} ${r.job} ${r.status}/${r.outcome} $${r.cost_usd.toFixed(2)} ${r.pr_url ?? ""}`,
+  );
+  writeAtomic(file, `${text}\n\n${all.join("\n")}\n(total $${cost.toFixed(2)})\n`);
+  await post(ledger, s, { ...row, sent_at: null, repeats: 0 }, io);
+  return { sent: true, text };
+}
+
+/** Optional fleet digest: one line per product that had something, the quiet ones on one line. Last 24 h. */
+export async function fleetDigest(
+  ledger: Ledger,
+  s: Settings,
+  io: ReportIo = {},
+): Promise<{ sent: boolean; text: string }> {
+  const now = io.now ?? Date.now();
+  const all = ledger.listRuns(now - 86400_000, 5000);
+  const closed = new Set(all.filter((r) => r.kind === "decision").map((r) => r.run_id.replace(/\.closed$/, "")));
+  const runs = all.filter((r) => r.status !== "skipped" && r.kind !== "decision");
+  const products = [...new Set(runs.map((r) => r.product))].sort();
+  if (!products.length) return { sent: false, text: "" };
+  const quiet: string[] = [];
+  const lines: string[] = [];
+  let worst: Severity = "ok";
+  for (const p of products) {
+    const mine = runs.filter((r) => r.product === p);
+    const failed = mine.filter((r) => !["ok", "running"].includes(r.status) && !waitsForOwner(r)).length;
+    const needs = mine.filter(
+      (r) => !closed.has(r.run_id) && (waitsForOwner(r) || (r.outcome === "pr_open" && !r.handoff)),
+    ).length;
+    const shipped = mine.filter((r) => ["merged", "released"].includes(r.outcome)).length;
+    if (!failed && !needs && !shipped) {
+      quiet.push(p);
+      continue;
+    }
+    if (needs) worst = "needs you";
+    else if (failed && worst === "ok") worst = "failed";
+    const parts = [count(shipped, t(s, "shipped")), count(needs, "needs you"), count(failed, "failed")];
+    lines.push(one(`[${p}] ${parts.filter(Boolean).join(" · ")}`, 80));
+  }
+  const cost = runs.reduce((sum, r) => sum + r.cost_usd, 0);
+  const head = `[fleet] ${t(s, "daily")} · ${worst}: ${products.length} ${t(s, "products")}, ${runs.length} ${t(s, "runs")}, $${cost.toFixed(2)}`;
+  if (quiet.length) lines.push(one(`${t(s, "quiet")}: ${quiet.join(", ")}`, 200));
+  const text = cap([head, ...lines].join("\n"), 1500, 40);
+  const row = { id: `fleet:${now}`, product: "fleet", job: t(s, "daily"), key: "fleet|daily", severity: worst, text };
+  await post(ledger, s, { ...row, created_at: now, sent_at: null, repeats: 0 }, io);
+  return { sent: true, text };
+}

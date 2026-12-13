@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kit.example/schemas/cli-output.schema.json",
+  "title": "Output of every kit command with --json",
+  "type": "object",
+  "required": ["status", "reason", "data", "next"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "enum": ["ok", "action_required", "error"]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object"
+    },
+    "next": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

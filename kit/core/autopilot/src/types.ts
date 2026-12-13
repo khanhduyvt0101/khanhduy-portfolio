@@ -1,0 +1,385 @@
+/** Public types of the autopilot runner. `kit.config.ts` holds an `autopilot` key of type `AutopilotConfig`. */
+
+export type JobKind =
+  | "bugfix"
+  | "feature"
+  | "release"
+  | "blog"
+  | "insights"
+  | "growth"
+  | "keywords"
+  | "support"
+  | "support-research"
+  | "kit-update"
+  | "extended"
+  | "followup"
+  | "custom";
+export const JOB_KINDS: readonly JobKind[] = [
+  "bugfix",
+  "feature",
+  "release",
+  "blog",
+  "insights",
+  "growth",
+  "keywords",
+  "support",
+  "support-research",
+  "kit-update",
+  "extended",
+  "followup",
+  "custom",
+];
+
+/** What happens to the branch after a green gate. */
+export type MergePolicy = "pr" | "auto" | "controller" | "none";
+
+export interface JobConfig {
+  /** Unique per product, `[a-z0-9-]`. Scheduler entries, ledger rows and reports use it. */
+  id: string;
+  kind: JobKind;
+  /**
+   * UTC. `daily HH:MM` | `weekly <mon..sun> HH:MM` | `hourly :MM` | `every <N>m` (N divides 60) | a 5-field cron
+   * expression.
+   */
+  schedule?: string;
+  /** Prompt file relative to the repo root. Default: `autopilot/prompts/<kind>.md`, then the kit prompt. */
+  prompt?: string;
+  model?: string;
+  effort?: string;
+  /** Turn cap handed to the agent host as `{max_turns}`. */
+  maxTurns?: number;
+  /** Budget in USD handed to the agent host as `{max_budget_usd}`; a run above it is flagged in the digest. */
+  maxBudgetUsd?: number;
+  /** Wall-clock limit of the whole run in minutes. The runner kills the agent command when it is over. */
+  timeoutMin?: number;
+  /** Host capabilities the job needs: any name a gate step's `host` takes (simulator, xcode, own: `buildq`). */
+  needs?: string[];
+  /** Gate run after the agent finishes (default `full`; `none` for jobs that change no code). */
+  gate?: "fast" | "full" | "none";
+  merge?: MergePolicy;
+  /**
+   * Zero-token check before anything else: one command in the repo. A non-zero exit means "nothing to do": no
+   * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run.
+   */
+  precheck?: string;
+  /**
+   * After the merge: `true` runs `kit gate deploy --strict`; `{ platforms }` adds `--platform a,b` (the packs this job
+   * releases, so another pack's missing host capability does not block it); `{ run }` runs the product's own release
+   * command instead, killed after `timeoutS` seconds (default 1800). `merge: "controller"` requires `{ run }` and
+   * hands it the open PR and gated `KIT_PR_HEAD` before merge, with `KIT_COMMIT` blank. Its final stdout line is
+   * the full merge SHA, which Kit confirms before running `verify` with that SHA as `KIT_COMMIT`.
+   * `requires`: env var names and tools the release needs beyond what its command line names; the release preflight
+   * (`kit doctor release`, run before the merge) fails the run as an environment problem when one is missing.
+   * Release contract (exit codes, lock, merge freeze): docs/standards/release-contract.md.
+   */
+  deploy?:
+    | boolean
+    | { platforms: string[] }
+    | {
+        run: string;
+        timeoutS?: number;
+        requires?: { env?: string[]; tools?: string[] };
+        /**
+         * `merge: "controller"` only: command that judges the base branch alone (run in a worktree at its tip; exit 0 =
+         * green) when `run` fails before the merge. Default `kit gate full`. A red base parks the run (`base_red`).
+         */
+        baseCheck?: string;
+      };
+  /**
+   * After the deploy gate, with no agent session open. `run`: one command in the worktree that blocks until the
+   * thing is done and exits 0 (a pack's poll script: store processing, notarization); its environment has
+   * `KIT_PR_URL`, `KIT_COMMIT`, `KIT_RUN_ID`, `KIT_JOB`, `KIT_PRODUCT`. `url`: polled until it answers 2xx.
+   * `timeoutS` bounds each (default 300).
+   */
+  verify?: { url?: string; run?: string; timeoutS?: number };
+  /** Take work from the watch urgent queue (claims one issue before the agent starts). */
+  source?: "watch-urgent" | "none";
+  /** Tool groups this job's session may use (`{toolsets}`). Default: `autopilot.agent.toolsets`. Widen per job only. */
+  toolsets?: string[];
+}
+
+/** Where reports go besides the file log. See `docs/standards/reporting.md`. */
+export type ReportSink =
+  /** JSON POST `{text, content, product, job, severity}` to the URL held in the named environment variable. */
+  | { type: "webhook"; urlEnv: string }
+  /** The message is piped to this command's stdin (for example the agent host's own send command). */
+  | { type: "command"; run: string }
+  /**
+   * The message as one mail: JSON POST `{to, subject, text, html}` to the mail hook whose URL is held in `urlEnv`
+   * (any HTTP endpoint that sends mail, e.g. the kit's `services/watch/mail-relay`); the optional secret in
+   * `secretEnv` goes in the `authorization: Bearer` and `x-watch-relay-secret` headers. No SMTP, no vendor SDK.
+   */
+  | { type: "mail"; to: string; urlEnv: string; secretEnv?: string };
+
+export interface ReportConfig {
+  /** Language the agent writes its summary in, and the key of the phrase table (built in: `en`). */
+  language?: string;
+  /** Overrides or translations of the runner's phrases (keys: see PHRASES in `report.ts`). */
+  phrases?: Record<string, string>;
+  sinks?: ReportSink[];
+  /** Hard cap of one message in characters (default 600). The full text is in the run's detail file. */
+  maxChars?: number;
+  /** The same failure (product + job + outcome) is sent once per window; repeats only count (default 24). */
+  dedupeWindowH?: number;
+  /** Local time range without sends, `HH:MM-HH:MM`. Held messages go out on the first run or digest after it. */
+  quietHours?: string;
+  /** IANA timezone for `quietHours` (default UTC). */
+  timezone?: string;
+  /** Schedule of the daily digest, same grammar as a job schedule (default `daily 01:45`). */
+  digestAt?: string;
+}
+
+export interface AutopilotConfig {
+  /** Fleet id. Defaults to the product id of `.kit/manifest.json`. */
+  product?: string;
+  jobs?: (JobConfig | JobKind)[];
+  /**
+   * The agent driver: one shell command that runs ONE non-interactive agent session in the current directory and
+   * exits. Placeholders (shell-quoted by the runner): `{prompt_file}` `{usage_file}` `{max_turns}` `{timeout_s}`
+   * `{max_budget_usd}` `{model}` `{effort}` `{run_id}` `{job}` `{product}` `{profile}` `{toolsets}`. The prompt is
+   * also on stdin.
+   * `profile`: the host's lean profile for unattended jobs (`autopilot.md` rule 11), also `KIT_AGENT_PROFILE`.
+   * `toolsets`: tool-group allow-list, comma-joined into `{toolsets}` and `KIT_AGENT_TOOLSETS`; default
+   * `["terminal", "file"]` (shell + read/write/patch/search files). Names are the host's; map them in the command.
+   */
+  /**
+   * `quotaExitCodes`: exit codes the host uses only for a model rate-limit / quota stop (default `[75]`, EX_TEMPFAIL,
+   * the code Hermes uses for a provider wall). Checked before JSON results and output phrases.
+   * `lostQuietS`: after the driver lost its host connection mid-turn (Hermes: "Gateway disconnected; turn outcome is
+   * unknown"), the runner waits for the turn at the host; a worktree without changes for this long and without a
+   * fresh `.autopilot/result.json` counts as an ended turn and gets ONE retry session (default 600,
+   * `$KIT_AGENT_LOST_QUIET_S`).
+   */
+  agent?: {
+    command: string;
+    env?: Record<string, string>;
+    profile?: string;
+    toolsets?: string[];
+    quotaExitCodes?: number[];
+    lostQuietS?: number;
+  };
+  /**
+   * Environment of this runner install (`docs/standards/environments.md` names). Only `production` books run cost
+   * in cashbook. Default: `$KIT_AUTOPILOT_ENV` (set it in the scheduler's environment of the autopilot machine).
+   */
+  environment?: string;
+  /** Git host commands. `open` prints the PR URL: `{base} {branch} {title} {body_file}`. `merge`: `{url} {branch}`. */
+  pr?: { open?: string; merge?: string };
+  /** State shared by the products of a machine: ledger, run details, report log. Default `$KIT_AUTOPILOT_STATE`. */
+  stateDir?: string;
+  /**
+   * Spend cap of this product per rolling 24 h (USD, from the ledger). Reached = no new agent session until the
+   * oldest cost leaves the window; the owner hears it once. Unset = no cap (the per-run `maxBudgetUsd` still goes
+   * to the agent host).
+   */
+  dailyBudgetUsd?: number;
+  /** Minutes this machine starts no agent session after a session stopped on model quota (default 60). */
+  quotaPauseMin?: number;
+  /**
+   * This product's share of the machine's agent-session leases (`<state>/leases`, all products and start paths). The
+   * number of leases is the host's `KIT_MAX_AGENT_RUNS` (`/etc/kit/host.env`); this can only lower the product's share.
+   * Without a host value it is the machine cap itself (default 2). A start that finds no lease waits up to 60 s, then
+   * ends `skipped / busy`: recorded, and retried every 30 min for up to 6 h (`autopilot retry`, `busy-retry.ts`).
+   */
+  maxAgentRuns?: number;
+  /** Capabilities of this host. Default: `$KIT_HOST_CAPS` (comma separated), unset = detected like `kit gate`. */
+  hostCaps?: string[];
+  baseBranch?: string;
+  /** Command run in the fresh worktree before the agent (default `bun install --frozen-lockfile`). Empty disables. */
+  warmCommand?: string;
+  /**
+   * Run worktrees. `dir`: where they go (default `<stateDir>/worktrees`; `<dir>/<product>/<run_id>`). `owner`: user
+   * (`user` or `user:group`) the runner hands each new worktree to (`chown -R`, also its git admin dir) after the warm
+   * command and again before the deploy step, for a product whose repo and release tool run as another user than
+   * the runner. Pick a `dir` that user can enter. Unset = the runner's own user.
+   */
+  worktrees?: { dir?: string; owner?: string };
+  /** How the runner calls the kit CLI (default `bun kit/core/cli/src/main.ts`). */
+  kitCommand?: string;
+  /**
+   * `tokenEnv`: write token the runner claims and moves issues with (default `WATCH_WRITE_TOKEN`). `readTokenEnv`: the
+   * product's own project token the urgent precheck reads with (default `WATCH_TOKEN`, a per-project ci token reads
+   * its own issues); a shared token of every project is never needed on the machine for the precheck.
+   * `keyEnv`: the project's ingest key (default `WATCH_KEY`) the production runner sends one `autopilot.run` event
+   * per run with; the hub's Runs page and decisions waiting read those events.
+   */
+  watch?: { url?: string; project?: string; tokenEnv?: string; readTokenEnv?: string; keyEnv?: string };
+  /**
+   * `project`: the cashbook project the run cost is booked to (default: the product id). A repo that is not a fleet
+   * product (the platform repo) books to the shared project, e.g. `ops`, or cashbook rejects every booking.
+   */
+  cashbook?: { url?: string; client?: string; secretEnv?: string; op?: string; project?: string };
+  /** Transitional name of `cashbook`. */
+  spend?: { url?: string; client?: string; secretEnv?: string; op?: string; project?: string };
+  report?: ReportConfig;
+  /**
+   * Event trigger of the urgent job (`autopilot.md` rule 14): `autopilot listen` follows watch's urgent feed and
+   * `autopilot trigger` takes any other push; both start `job` at once through one guard. Unset = off (poll only).
+   * Defaults: cooldown 10 min per product, 4 starts per hour per product, 2 urgent runs at once per machine, the same
+   * issue not started again for 6 h.
+   */
+  trigger?: TriggerConfig;
+  /**
+   * Self-handling (owner rule: only money, identity, legal and destructive steps wait for the owner). On: an ask
+   * without a `needs: owner(<category>)` tag and a failed run are handed to the `ops-followup` job (kind `followup`,
+   * added unless a job of that kind exists), which re-runs an environmental failure once and gives the rest one agent
+   * session with the host's permissions; the hub shows `needs you` only for owner asks and `failing` only after that
+   * attempt. Default: `$KIT_AUTOPILOT_FOLLOWUP` = 1, or a `FOLLOWUP` file in `stateDir` (the host runner writes it
+   * once its scheduler runs the follow-up job). Off: every ask is `needs you` and goes to the job's next run.
+   */
+  followup?: boolean;
+  /**
+   * Search numbers and submissions (`scripts/search.ts`, tracking.md rule 12). `schedule` (job grammar, e.g.
+   * `daily 04:20`) adds the no-agent schedule entry `<product>-search` running `command` (default
+   * `bun kit/core/autopilot/scripts/search.ts collect`; put a host wrapper that adds the search credentials in front,
+   * and `--site https://<domain>` when the manifest has no domain). `submit`: a command the runner runs after every
+   * release it verified (e.g. `... search.ts submit --site https://<domain>`); its failure never fails the run.
+   */
+  search?: { schedule?: string; command?: string; submit?: string };
+  /**
+   * Blog job (standard `blog.md` rule 7). `imageCommand`: the host's blog image command, named in every blog run's
+   * prompt; default `$KIT_BLOG_IMAGE_CMD`, else `KIT_BLOG_IMAGE_CMD=` in the host file `$KIT_HOST_ENV`
+   * (`/etc/kit/host.env`); `""` = none (real screenshots and the OG image only).
+   */
+  blog?: { imageCommand?: string };
+}
+
+export interface TriggerConfig {
+  /** The job to start (a `bugfix` job with `source: "watch-urgent"`). */
+  job: string;
+  cooldownMin?: number;
+  maxPerHour?: number;
+  maxConcurrent?: number;
+  dedupeHours?: number;
+  /**
+   * watch projects whose urgent issues start the job (default: the product's own `watch.project`). A platform repo
+   * lists the projects of the services it hosts; the run claims the issue in the project it came from. The read token
+   * (`watch.readTokenEnv`/`tokenEnv`) must read every listed project.
+   */
+  projects?: string[];
+}
+
+export function defineAutopilot(config: AutopilotConfig): AutopilotConfig {
+  return config;
+}
+
+/** Everything resolved, no optionals: what the pipeline works with. */
+export interface Job
+  extends Required<Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck">> {
+  schedule: string | null;
+  precheck: string | null;
+  prompt: string | null;
+  verify: { url: string | null; run: string | null; timeoutS: number } | null;
+  effort: string | null;
+  model: string | null;
+  /** Resolved allow-list: the job's own, else `agent.toolsets`. */
+  toolsets: string[];
+}
+
+export interface Settings {
+  product: string;
+  repoDir: string;
+  /** Directory of this module (`kit/core/autopilot` in a product). */
+  moduleDir: string;
+  jobs: Job[];
+  agent: {
+    command: string | null;
+    env: Record<string, string>;
+    profile: string | null;
+    toolsets: string[];
+    quotaExitCodes: number[];
+    lostQuietS: number;
+  };
+  /** Declared environment of this runner, or `unknown`. Cost goes to cashbook only from `production`. */
+  environment: string;
+  pr: { open: string; merge: string };
+  stateDir: string;
+  dailyBudgetUsd: number | null;
+  quotaPauseMin: number;
+  /** Agent-session leases of the machine (host `KIT_MAX_AGENT_RUNS`, else the product's `maxAgentRuns`, default 2). */
+  maxAgentRuns: number;
+  /** Leases this product may hold at once (its `maxAgentRuns`, never above `maxAgentRuns`). */
+  agentShare: number;
+  /** Where `maxAgentRuns` came from: the host file/environment or (no host value) the product config. */
+  agentCapFrom: "host" | "product";
+  hostCaps: string[];
+  host: string;
+  baseBranch: string;
+  warmCommand: string;
+  worktrees: { dir: string; owner: string | null };
+  kitCommand: string;
+  /** `eventsOff`: why this runner sends nothing to watch's hub feeds (run events, check-ins, job inventory), or "" when
+   * it does (`config.ts` `eventsOff`: a scratch state dir without `KIT_AUTOPILOT_EVENTS=1`). */
+  watch: {
+    url: string | null;
+    project: string;
+    tokenEnv: string;
+    readTokenEnv: string;
+    keyEnv: string;
+    eventsOff: string;
+  };
+  cashbook: { url: string | null; client: string; secretEnv: string; op: string; project: string };
+  report: Required<Omit<ReportConfig, "quietHours">> & { quietHours: string | null };
+  trigger: Required<TriggerConfig> | null;
+  /** Self-handling on (`AutopilotConfig.followup`). */
+  followup: boolean;
+  /** Search collector entry and post-release submit (`AutopilotConfig.search`), or null. */
+  search: { schedule: string | null; command: string; submit: string | null } | null;
+  /** Blog image command (`AutopilotConfig.blog.imageCommand`), or null for none. */
+  blogImageCommand: string | null;
+}
+
+export type RunStatus = "running" | "ok" | "failed" | "skipped" | "timeout" | "abandoned";
+
+export interface RunRecord {
+  run_id: string;
+  product: string;
+  job: string;
+  kind: string;
+  host: string;
+  model: string | null;
+  status: RunStatus;
+  /** Short machine reason: `merged`, `pr_open`, `released`, `no_change`, `gate_failed`, `agent_error`, ... */
+  outcome: string;
+  /** Short reason of a failure (never logs). */
+  detail: string;
+  started_at: number;
+  ended_at: number | null;
+  timeout_s: number;
+  /** Agent command invocations: 1 + fix rounds. */
+  sessions: number;
+  /** Usage as reported by the agent host; all 0 when the host reports none. */
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+  pr_url: string | null;
+  issues: string[];
+  /** Seconds per phase: worktree, agent, gate, deploy. */
+  phases: Record<string, number>;
+  /** One or two sentences from the agent's `.autopilot/result.json`, and what a human must do (may be empty). */
+  summary: string;
+  action: string;
+  /** Merged commit and released version of this run (not ledger columns: they travel in the `autopilot.run` event). */
+  commit?: string | null;
+  release?: string | null;
+  /**
+   * What the follow-up job does with this run (`asks.ts` handoffOf, set when the run is recorded with self-handling
+   * on): `retry` (environmental failure: re-run once), `followup` (agent session: fix it or do the operator ask),
+   * `left` (a follow-up run that could not finish something: shown as failed), "" nothing.
+   */
+  handoff?: string;
+  /** Follow-up runs only: the task run ids it settled and the jobs to re-run after it (result.json `done`/`rerun`). */
+  followup?: { done: string[] | null; rerun: string[] };
+}
+
+/** Exit codes of the autopilot CLI. 0-5 follow the kit CLI contract; 75 = skipped (EX_TEMPFAIL), not a failure. */
+export const EXIT = { ok: 0, error: 1, login: 2, human: 3, confirm: 4, checks: 5, skipped: 75 } as const;
+
+/** Runs a command and returns its result. Injected so tests can replace commands. */
+export type Exec = (
+  cmd: string[],
+  opts?: { cwd?: string; env?: Record<string, string>; timeoutS?: number; stdin?: string },
+) => Promise<{ code: number; stdout: string; stderr: string }>;

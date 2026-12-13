@@ -1,0 +1,96 @@
+# Standard: gates
+
+Applies to every product repo. Contract: `docs/ARCHITECTURE.md` sections 6, 7 and 10. `kit gate` is an optional
+shortcut: the package's own test and typecheck scripts and plain `bun test` always remain valid ways to check a
+change. Why the tiers are this small: `docs/GOALS.md` in the kit.
+
+## Enforcement is local
+
+No hosted CI, no hosted check service and no hosted runner. Checks run on the owner's own machines, from code in
+the repo. This is the only place the rule is stated.
+
+| When | What runs | Defined in |
+|---|---|---|
+| `git commit` | Biome on the staged files (repos with a `biome.json(c)`): format plus a small group of bug-catching rules with safe auto-fix. Never part of a gate | lefthook pre-commit (`kit/core/config/lefthook.base.yml`) |
+| `git push` | `kit gate fast` (instant when cached) | lefthook pre-push (same file) |
+| The agent finishes a task | `bun run gate:fast` | the rule in `AGENTS.md`, which every agent tool reads |
+| Autopilot merge | `kit gate full`, at most 2 fix rounds | the runner (`kit/core/autopilot`) |
+| Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`core/cli/src/lockfile.ts`) |
+| After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`core/cli/src/forge/gate-status.ts`) |
+
+The git host only receives the verdict: `kit gate full` posts `kit/gate-full` for the exact commit it proved (clean
+tree only; nothing when the commit is not pushed yet: the verdict is recorded and `kit forge pr merge` posts it for the
+PR head before merging). No forge, no login or no remote = a warning, never a failed gate. `--no-status` /
+`KIT_GATE_STATUS=0` skip it; `--status` posts for another gate (`kit/gate-<name>`). A repo that wants the forge to
+refuse unproven merges requires the `kit/gate-full` status on its default branch. A buyer who still wants hosted CI
+can copy the optional `extras/forge-ci/gate.yml` from the kit repo (off by default, never shipped into a product).
+
+Agent host: Hermes Agent, Claude Code or Codex, for interactive work and for the autopilot (drivers:
+`core/autopilot/agent-hosts/`). Enforcement still uses only the tool-neutral paths above, so no rule depends on a host's hooks. The
+product template also ships `.claude/settings.json` (an edit hook running `kit/core/cli/scripts/hook-format.ts`,
+a stop hook running `hook-stop.ts`) as an optional convenience for users of that tool; nothing depends on it.
+
+Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-missing` or `git-hooks-not-installed` finding.
+
+1. Every repo MUST expose four gates and no other merge or deploy check (`bun run kit gate <name>`). Steps
+   come from the packs and from `gates.fast`, `gates.full`, `gates.deploy`, `gates.extended` in `kit.config.ts`.
+   - `fast`: related tests and a cheap typecheck of what changed. Under 30 s.
+   - `full` (before merge): typecheck, unit tests, at most one smoke per platform.
+   - `deploy`: reuses what `full` proved for the same tree (cache hit); build, upload, switch only. No tests.
+   - `extended` (optional): broad, slow or edge-case suites. Large existing suites move here, none is deleted.
+   Why: re-running the whole check at deploy and test matrices at merge cost far more than they catch; four
+   fixed tiers replace per-repo check scripts and their variants.
+   Check: `bun run kit gate full --plan --json` shows at most one smoke step per platform; `bun run kit gate
+   deploy` after a green `gate:full` reports the shared steps as `hit`.
+
+2. `gate:extended` MUST NOT be part of a hook, a merge or a release. The autopilot runs it nightly on an idle
+   machine and files failures as watch issues (job kind `extended`).
+   Why: owner rule. Slow suites at merge make agents wait on gates instead of working.
+   Check: `rg -n 'gate.extended' lefthook.yml .claude/settings.json packages/*/scripts` returns nothing.
+
+3. A merge or deploy MUST follow a green `gate:full` on that tree. `gate:fast` alone is not enough.
+   Why: changed-only test selection misses fixture and workspace-import inputs.
+   Check: `git push` runs the pre-push hook; `bun test kit/core/autopilot/contract.test.ts` covers the runner.
+
+4. Every step MUST declare `inputs`, or it always runs. The kit itself (`kit/core/**`, `kit.config.ts`,
+   `.kit/packs/**`) is an input of every step, so a kit update re-runs them all (kit docs, Markdown and the
+   autopilot runner excepted: no step reads them). A gate MUST NOT be re-run to "make sure": an unchanged
+   tree is a cache hit (Git common directory `kit-gate/`, or `.kit/cache/gate` without Git).
+   Why: an uncached step re-runs unchanged work on every call; a cached, affected-only gate is much faster.
+   Check: a second `bun run kit gate full` on the same tree reports every step as `hit`.
+
+5. Gate output MUST be one line per step and, on failure, only the failing step's trimmed output. Gates exit
+   `0` on pass and `5` on failed checks; callers MUST NOT hide the exit code behind a pipe.
+   Why: tool output kept in context is a large share of agent token cost; a pipe hides the gate's exit code.
+   Check: `bun run kit gate full` exits 5 on a failing tree; `rg -n 'kit gate.*\|'` over prompts is empty.
+
+6. An agent MUST stop after two fix rounds on the same gate and report the blocker.
+   Why: agents that keep re-running a failing gate burn tokens without converging.
+   Check: `bun test kit/core/autopilot/contract.test.ts` (the run ends `failed` / `gate_failed`).
+
+7. A step that needs a special machine MUST declare the weakest `host` capability that works. A step skipped
+   for a missing capability is not a pass: run it on a machine that has it. See `hosts.md`.
+   Such a gate exits 0 on a dev machine but says `passed, incomplete (N steps need: ...)` (`data.incomplete`,
+   `data.needs`). A release MUST call `bun run kit gate deploy --strict --platform <pack>`, which exits 5 instead
+   when a skipped step belongs to that pack or to the product itself (no `--platform`: any skipped step); other
+   packs' skipped steps stay `incomplete`. Pack release scripts expect it and the autopilot runner calls it.
+   A gate that posts its verdict (`kit/gate-full`) MUST cover the change: `passed, incomplete` and a pass with no
+   step run or cached post `failure`, except a docs-only change (`DOCS_ONLY` in the CLI) posted as `docs-only`;
+   steps needing a declared-only capability (`buildq`) run on the calling machine that declares it, not in its job. Passes are local to the checkout and OS user, shared only by linked worktrees on that machine, so each host proves its own steps and the release host must have the capabilities of what it ships.
+   Why: a check that declares signing is pinned to the few hosts that can sign; a skipped native step that
+   reads as green hides unchecked code.
+   Check: `bun run kit gate full --json` lists skipped capabilities in `data.needs`; with `--strict` it exits 5.
+
+8. Gates MUST NOT contain a lint step, a style check or a fixed sleep. Typecheck is the safety net in the
+   gates; formatting and the bug-catching rules run at commit (and on edit, where a hook exists) and never block a
+   gate. Native style linters are not part of the kit. What a test
+   run may contain: `testing.md` rule 1.
+   Why: owner rule: lint in the gates slowed every change.
+   Check: `bun run kit gate full --plan --json` lists no lint or format step.
+
+9. "Merge it" means see it through: open the PR, wait for its checks with one blocking command, merge on
+   green, confirm the release or deploy that follows ran, then clean up (`working-style.md` rule 14).
+10. One request is one PR. Split only for a concrete reason (one migration per PR, separate release trains) and
+    say why in the PR. A change across repos is linked PRs released in dependency order (skill `kit-release`).
+    Why (9-10): owner rules: merges were left waiting for a person; one request arrived as several PRs.
+    Check: review of the PR list per request.

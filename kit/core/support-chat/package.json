@@ -1,0 +1,33 @@
+{
+  "name": "@kit/support-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Live chat with the support desk: server route (config + identity JWT), browser loader, React component, app chat page",
+  "exports": {
+    ".": "./src/contract.ts",
+    "./server": "./src/server.ts",
+    "./token": "./src/token.ts",
+    "./loader": "./src/loader.ts",
+    "./react": "./src/react.tsx",
+    "./node": "./src/node.ts",
+    "./lazy": "./src/lazy.ts",
+    "./sdk": "./src/sdk.ts"
+  },
+  "scripts": {
+    "test": "bun test contract.test.ts"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "react": "^19.2.8"
+  }
+}

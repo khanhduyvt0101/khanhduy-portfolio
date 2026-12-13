@@ -1,0 +1,38 @@
+{
+  "name": "@khanhduy-portfolio/client",
+  "version": "0.1.0",
+  "description": "Khanh Duy signed-in app (static Vite SPA on app.khanhduy.com): calls the API through oRPC",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@khanhduy-portfolio/util": "workspace:*",
+    "@kit/feedback": "workspace:*",
+    "@kit/support-chat": "workspace:*",
+    "@kit/watch": "workspace:*",
+    "@orpc/client": "^1.17.3",
+    "@orpc/tanstack-query": "^1.17.3",
+    "@tanstack/react-query": "^5.108.6",
+    "better-auth": "^1.7.15",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@khanhduy-portfolio/server": "workspace:*",
+    "@orpc/server": "^1.17.3",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.0.3",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.156.2"
+  }
+}

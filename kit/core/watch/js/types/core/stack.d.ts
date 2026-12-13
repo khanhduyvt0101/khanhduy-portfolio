@@ -1,0 +1,25 @@
+export type Frame = {
+    filename?: string;
+    abs_path?: string;
+    function?: string;
+    module?: string;
+    lineno?: number;
+    colno?: number;
+    in_app?: boolean;
+    debug_id?: string;
+    context_line?: string;
+    pre_context?: string[];
+    post_context?: string[];
+    platform?: string;
+};
+export type LineParser = [priority: number, parse: (line: string) => Frame | undefined];
+export type StackParser = (stack: string, skipFirstLines?: number, framesToPop?: number) => Frame[];
+export declare const UNKNOWN = "?";
+export declare const chrome: LineParser;
+export declare const gecko: LineParser;
+export declare function filenameIsInApp(filename: string, isNative?: boolean): boolean;
+export declare const normalizePath: (p?: string) => string | undefined;
+export declare const node: LineParser;
+export declare function createStackParser(...parsers: LineParser[]): StackParser;
+export declare const browserParser: StackParser;
+export declare const serverParser: StackParser;

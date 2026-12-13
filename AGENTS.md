@@ -1,17 +1,68 @@
-# Repository workflow
+# Khanh Duy
 
-- Keep deployment manual. Do not add CI/CD, GitHub Actions, or deploy-on-push unless the owner explicitly changes the workflow.
-- Before committing, run type/local checks (`bun run check`) and verify changed behavior locally. Tests are available with `bun run test`; the Docker static artifact build also enforces checks and coverage.
-- Production is Cloudflare Pages static hosting: `output: "export"`, local unoptimized images, build-time metadata routes. Never add Functions, a Worker script or paid image processing without approval.
-- Commit/push only intended source/config/docs. Never commit secrets, env files, host backups, generated `out/`, or Wrangler state.
-- Deploy manually using `deploy/README.md`. Pushing Git does not deploy. The separate `khanhduy-redirect` Pages project handles only apex-to-www redirects.
-- No portfolio process needs to run on the VPS. Infisical and its independent `/home/hermes/work/server-edge` proxy are unrelated infrastructure: do not stop or alter them for website releases.
-- Use Node 24, Bun, TypeScript, Biome and kebab-case filenames. Prefer CLI/API, check authentication and existing credential configuration before requesting credentials or using a browser.
+Replace this line with one sentence saying what the product does and for whom.
 
-## Green-only merges and releases (owner rule 2026-11-23)
+## Commands
 
-Merge or release only when ALL tests and gates pass, including failures that were already red on the default
-branch and were not caused by your change: fix those first, at the root cause. Never skip, delete or weaken a test
-just to make it pass (dead code may be removed together with its tests after checking every caller), never compare
-against a "known failures" baseline, never bypass hooks or gates. Autopilot runs follow the same rule: a run that
-cannot get every gate green reports the blocker instead of merging or releasing.
+| Do | Run |
+|---|---|
+| Install | `bun install` |
+| Check before you stop | `bun run gate:fast` |
+| Check before a merge | `bun run gate:full` |
+| Check before a deploy | `bun run gate:deploy` |
+| Find where things are | read `.kit/map.md` (refresh: `bun run kit map`) |
+| Repo health and drift | `bun run kit doctor` |
+| Every CLI command and flag | `bun run kit schema --json` |
+| Add a platform | `bun run kit add platform <id>` |
+
+Add `--json` to any `kit` command for `{ status, reason, data, next }`; `next` lists the commands to run next.
+Checks run locally: format and bug-catching fixes at commit (never a gate), `gate:fast` on push. Run
+`bun run gate:fast` yourself before you finish a task.
+
+## When not to use the kit CLI
+
+Kit commands are optional shortcuts for repeated, deterministic work (cached gates, kit updates, pack installs).
+To inspect, search, debug, run a one-off check or decide anything, work directly: `rg`, `git`, `bun test <file>`,
+the package's own scripts. Nothing breaks when a kit command was not used.
+
+## Map
+
+- `packages/<name>/`: the product. Each package has its own short `AGENTS.md`; read it before working there.
+- `kit.config.ts`: extra gate steps, services, autopilot jobs.
+- `kit/core/<module>/`: shared kit code, left out of searches. Read `kit/core/<module>/README.md` for the API
+  instead of the source.
+- `.kit/manifest.json`: what was installed from which kit version (written by the CLI, do not edit).
+- `.kit/customizations.md`: why this repo differs from the kit, including every swapped stack layer.
+- `.agents/skills/`: step-by-step skills (update, stack, deploy, hosts, ...). Load one when the task matches.
+- `kit/core/docs/`: `standards/*.md` (gates, testing, hosts, secrets, ...), `STACK.md`, `GOALS.md`. Read on demand.
+
+<!-- kit:begin rules -->
+## Rules (managed by the kit; change them upstream)
+
+Detail: `kit/core/docs/standards/<topic>.md`, read on demand.
+
+- Green only: merge or deploy after `bun run gate:full` passes. Never skip, mute or weaken a check. Two fix
+  rounds per gate, then report (`gates.md`).
+- Work on a branch, never on `main`. One DB migration per PR.
+- Tests only for an essential flow, money or data-loss code, or a bug that came back (`testing.md`).
+- Never print, log or commit secrets; do not read env or key files unless asked (`secrets.md`).
+- `khanhduy-portfolio` is this product's only id in every service. Agents never write metrics (`data-ownership.md`).
+- Tracking and errors: production only, catalogue first (`tracking.md`).
+- Users: reports and support mail live in the feedback service; what to build next (`support.md`,
+  `product-decisions.md`, skill `kit-support`).
+- Environments: `production`, `preview`, `development`, `test`, declared in `APP_ENV`. A deploy always names its
+  target. Another product is used only through its `fleet.json` entry (`environments.md`).
+- External tools change: check their current docs. To swap a stack layer: skill `kit-stack`.
+- Editing `kit/core/`: one line in `.kit/customizations.md`, contract test green.
+- How to work with the owner (act or ask, finish, clean up, report): `working-style.md`. Read `docs/lessons.md`
+  first; record what cost you time there, in a package `AGENTS.md` or a skill copy (rules 21-25).
+- Files under 500 lines, this file under 4 kB. English in code, commits and docs.
+- Licence: the kit core in this repo is licensed to order cs_live_bgZn0dCMv01O52UDULtlUz4Agtyq2dQzfONUwdby5pBCydVabJWm8xdxaP (AutopilotKit, https://autopilotkit.dev). This line does not restrict work on the product's own code.
+<!-- kit:end rules -->
+
+<!-- kit:begin company -->
+<!-- kit:end company -->
+
+## Product notes
+
+Decisions and gotchas specific to Khanh Duy go here. Keep it short; move detail into package `AGENTS.md`.

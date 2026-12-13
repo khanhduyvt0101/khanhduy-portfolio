@@ -1,0 +1,2365 @@
+import { afterAll, describe, expect, onTestFinished, setDefaultTimeout, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  watch as watchFiles,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { gitEnv } from "../gates/src/git-env.ts";
+import { hostCaps } from "../gates/src/host.ts";
+import { parseUsage, quotaSignal, readResult } from "./src/agent.ts";
+import { askOf } from "./src/asks.ts";
+import { RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
+import { agentRuns, eventsOff, resolveSettings, toCron } from "./src/config.ts";
+import { openTasks, taskLines } from "./src/followup.ts";
+import { MergeQueued, mergePr, prSubject, pushBudgetS } from "./src/git.ts";
+import { parseFixes } from "./src/issues.ts";
+import { Ledger } from "./src/ledger.ts";
+import { wordMatchers } from "./src/locale.ts";
+import { schedule } from "./src/main.ts";
+import {
+  closeDecision,
+  deliverySummary,
+  eventBlocker,
+  flushOutbox,
+  housekeepingOnly,
+  openAsk,
+  queueRunEvent,
+  recordAdhoc,
+  runResult,
+  watchRun,
+} from "./src/outbox.ts";
+import { exitClass, gateBudgetS, type RunOptions, retryBusy, runJob } from "./src/pipeline.ts";
+import { buildPrompt } from "./src/prompt.ts";
+import {
+  classify,
+  compose,
+  digest,
+  fleetDigest,
+  reportNoStart,
+  reportRun,
+  stageRunReport,
+  urgentOutcome,
+} from "./src/report.ts";
+import { acquireLease, productLeases } from "./src/trigger.ts";
+import type { AutopilotConfig, RunRecord, Settings } from "./src/types.ts";
+import { precheckToken, urgentPrecheck } from "./src/urgent-precheck.ts";
+import { KILL_GRACE_S, realExec } from "./src/util.ts";
+
+// These tests drive the real runner end to end: throwaway git repos, worktrees, a fake agent and gate as child
+// processes (30-80 subprocesses per test, ~2 s at host load 15). No assertion waits on wall time (sleeps are injected),
+// so their duration only scales with CPU contention; bun's 5 s default failed them on a shared host at load >= 25 and
+// blocked pre-push hooks. Same budget as the CLI e2e tests (test/e2e.test.ts TIMEOUT).
+setDefaultTimeout(120_000);
+
+/**
+ * Essential flows of the runner and the reporter, against a fake agent command (test/fake-agent.ts), a fake kit
+ * CLI, a real git repo with a bare origin, and fake watch / cashbook / webhook HTTP servers.
+ */
+const here = import.meta.dir;
+const root = mkdtempSync(join(tmpdir(), "kit-autopilot-"));
+// KIT_HOST_CAPS declared empty: the run does not depend on what this machine has (unset = detected, asserted below).
+const env = {
+  WATCH_WRITE_TOKEN: "test-token",
+  WATCH_KEY: "test-key",
+  CASHBOOK_SECRET: "test-secret",
+  KIT_HOST: "testhost",
+  HOOK_URL: "",
+  KIT_HOST_CAPS: "",
+  // no host file: the machine's agent-lease cap comes from the product config unless a test sets one
+  KIT_HOST_ENV: join(root, "no-host.env"),
+};
+/** The runner fills placeholders with the platform shell's quoting; paths in test command lines follow the same rule. */
+const q = (v: string) => (process.platform === "win32" ? `"${v}"` : `'${v}'`);
+/** `bun test/io.ts`: file output that works in `sh` and in `cmd.exe` (no `cat`, no redirection quoting). */
+const io = `bun ${join(here, "test", "io.ts")}`;
+const git = (cwd: string, ...args: string[]) =>
+  Bun.spawnSync(["git", ...args], { cwd, env: gitEnv(), stdout: "pipe", stderr: "pipe" });
+
+function checkedGit(cwd: string, ...args: string[]) {
+  const result = git(cwd, ...args);
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+}
+
+// Tests copy the same clean, tiny repo and origin; the real Git commands under test still run in isolation.
+function seedRepo(dir: string) {
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  checkedGit(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
+  checkedGit(repo, "init", "-q", "-b", "main");
+  for (const kv of ["user.email=ap@example.test", "user.name=autopilot", "commit.gpgsign=false"])
+    checkedGit(repo, "config", ...kv.split("="));
+  writeFileSync(join(repo, "README.md"), "demo\n");
+  checkedGit(repo, "add", "-A");
+  checkedGit(repo, "commit", "-q", "-m", "init");
+  checkedGit(repo, "remote", "add", "origin", "../origin.git");
+  checkedGit(repo, "push", "-q", "-u", "origin", "main");
+}
+
+// ---- fake services
+const watchLog: { path: string; body: Record<string, unknown>; method?: string }[] = [];
+const hookLog: Record<string, string>[] = [];
+const fake = { cashbookDown: false, watchLosesReply: false, oldWatch: false };
+/** What the fake watch's issue feed answers for `work_state=fixed` (release-sweep.ts reads it after a release). */
+const fixedFeed: { short_id: string; work: { state: string; commit: string | null; pr_url: string | null } }[] = [];
+const feedReads: string[] = [];
+/**
+ * Work states of issues the fake watch checks transitions for (services/watch fixes.ts TRANSITIONS, the rows that
+ * matter here); an issue not in the map takes any state.
+ */
+const workStates = new Map<string, string>();
+const TRANSITIONS: Record<string, string[]> = {
+  none: ["claimed", "wont_fix"],
+  fix_failed: ["claimed", "wont_fix"],
+  claimed: ["claimed", "investigating", "pr_open", "fixed", "released", "blocked", "wont_fix"],
+  investigating: ["investigating", "pr_open", "fixed", "released", "blocked", "wont_fix"],
+  blocked: ["blocked", "claimed", "investigating", "pr_open", "wont_fix"],
+  fixed: ["fixed", "released", "investigating", "pr_open"],
+  released: ["claimed"],
+  wont_fix: ["claimed"],
+};
+/** watch's events table: one row per item uuid (store.ts drops a known uuid as a duplicate). */
+const events = new Map<
+  string,
+  { name: string; distinct_id: string; release?: string; props: Record<string, unknown> }
+>();
+let batchPosts = 0;
+const checkIns: Record<string, unknown>[] = [];
+const inventories: { props: Record<string, unknown> }[] = [];
+const watch = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/health") return new Response("ok");
+    // the event read `close` uses for a run another runner sent (q = text in props, newest first)
+    if (path === "/v1/events" && req.method === "GET") {
+      if (req.headers.get("authorization") !== `Bearer ${env.WATCH_WRITE_TOKEN}`)
+        return new Response("unknown token", { status: 401 });
+      const u = new URL(req.url).searchParams;
+      const rows = [...events.values()]
+        .filter((e) => e.name === u.get("event") && JSON.stringify(e.props).includes(u.get("q") ?? ""))
+        .map((e) => ({
+          uuid: "u",
+          ts: new Date().toISOString(),
+          event: e.name,
+          distinct_id: e.distinct_id,
+          props: e.props,
+        }));
+      return Response.json({ events: rows.reverse(), next_before: null });
+    }
+    if (path === "/v1/issues" && req.method === "GET") {
+      if (req.headers.get("authorization") !== `Bearer ${env.WATCH_WRITE_TOKEN}`)
+        return new Response("unknown token", { status: 401 });
+      const u = new URL(req.url).searchParams;
+      feedReads.push(`${u.get("project")} ${u.get("work_state")} ${u.get("status")}`);
+      return Response.json({ issues: u.get("work_state") === "fixed" ? fixedFeed : [], next_cursor: null });
+    }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    if (path === "/hook") {
+      hookLog.push(body as Record<string, string>);
+      return new Response("ok");
+    }
+    if (path === "/v1/batch" && (body.items as { type?: string }[])?.[0]?.type === "check_in") {
+      checkIns.push(...(body.items as Record<string, unknown>[]));
+      return Response.json({ ok: true });
+    }
+    if (path === "/v1/batch" && (body.items as { name?: string }[])?.[0]?.name === "autopilot.jobs") {
+      inventories.push(...(body.items as { props: Record<string, unknown> }[]));
+      return Response.json({ ok: true });
+    }
+    if (path === "/v1/batch") {
+      batchPosts += 1;
+      if (req.headers.get("authorization") !== `Bearer ${env.WATCH_KEY}`)
+        return new Response("unknown key", { status: 401 });
+      for (const it of body.items as { uuid: string }[]) if (!events.has(it.uuid)) events.set(it.uuid, it as never);
+      // stored, but the reply is lost on the way back: the runner must retry, and the retry must not add a row
+      if (fake.watchLosesReply) return new Response("bad gateway", { status: 502 });
+      return Response.json({ ok: true });
+    }
+    watchLog.push({ path, body, method: req.method });
+    // a watch from before the release endpoint
+    if (path === "/v1/urgent/release" && fake.oldWatch) return new Response("not found", { status: 404 });
+    if (path === "/v1/urgent/claim")
+      return Response.json({ claimed: true, issue: { short_id: "DEMO-7", title: "TypeError in checkout" } });
+    const work = /^\/v1\/issues\/([^/]+)\/work$/.exec(path)?.[1];
+    const cur = work ? workStates.get(work) : undefined;
+    if (work && cur) {
+      const next = String(body.state);
+      if (!TRANSITIONS[cur]?.includes(next))
+        return Response.json(
+          { error: `cannot go from ${cur} to ${next} (allowed: ${TRANSITIONS[cur]?.join(", ")})` },
+          { status: 409 },
+        );
+      workStates.set(work, next);
+    }
+    return Response.json({ ok: true }, { status: 201 });
+  },
+});
+env.HOOK_URL = `http://localhost:${watch.port}/hook`;
+const cashbookLog: { uuid: string; op: string; args: Record<string, unknown> }[] = [];
+const cashbook = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    if (fake.cashbookDown) return new Response("down", { status: 503 });
+    const raw = await req.text();
+    const h = req.headers;
+    const digestHex = createHash("sha256").update(raw).digest("hex");
+    const signed = `${h.get("x-spend-client")}.${h.get("x-spend-timestamp")}.${h.get("x-spend-nonce")}.${digestHex}`;
+    const want = createHmac("sha256", env.CASHBOOK_SECRET).update(signed).digest("hex");
+    if (h.get("x-spend-signature") !== want) return new Response("bad signature", { status: 401 });
+    cashbookLog.push(JSON.parse(raw));
+    return Response.json({ ok: true });
+  },
+});
+afterAll(() => {
+  watch.stop(true);
+  cashbook.stop(true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+// ---- one product repo with a bare origin, fresh state per test
+let n = 0;
+const seed = join(root, "seed");
+let fakeDir = "";
+let sinkFile = "";
+const calls = () =>
+  readFileSync(join(fakeDir, "calls.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l) as { scenario: string; maxTurns: string; prompt: string; stdin: string; cwd: string });
+const script = (...scenarios: string[]) => writeFileSync(join(fakeDir, "script"), scenarios.join("\n"));
+const sent = () => (existsSync(sinkFile) ? readFileSync(sinkFile, "utf8") : "");
+
+function setup(extra: Partial<AutopilotConfig> = {}): Settings {
+  const dir = join(root, `t${++n}`);
+  const repo = join(dir, "repo");
+  fakeDir = join(dir, "fake");
+  sinkFile = join(dir, "sent.txt");
+  if (n === 1) seedRepo(seed);
+  cpSync(seed, dir, { recursive: true });
+  mkdirSync(fakeDir);
+  process.env.FAKE_DIR = fakeDir;
+  // The origin must also resolve from any worktree, not only from this repo's cwd.
+  checkedGit(repo, "remote", "set-url", "origin", join(dir, "origin.git"));
+  watchLog.length = 0;
+  cashbookLog.length = 0;
+  hookLog.length = 0;
+  fake.cashbookDown = false;
+  fake.watchLosesReply = false;
+  fake.oldWatch = false;
+  workStates.clear();
+  fixedFeed.length = 0;
+  feedReads.length = 0;
+  checkIns.length = 0;
+  inventories.length = 0;
+  events.clear();
+  batchPosts = 0;
+  const autopilot: AutopilotConfig = {
+    product: "demo",
+    stateDir: join(dir, "state"),
+    warmCommand: "",
+    kitCommand: `bun ${join(here, "test", "fake-kit.ts")}`,
+    // The driver seam: any command that runs one agent session. Here: the fake agent.
+    agent: { command: `bun ${join(here, "test", "fake-agent.ts")} {prompt_file} {usage_file} {max_turns}` },
+    // The git host seam: "open" prints a URL, "merge" really fast-forwards main in the bare origin.
+    pr: {
+      open: "echo https://git.example/acme/demo/pull/12 {base} {branch} {title} {body_file}",
+      merge: "git push -q origin HEAD:main && echo merged {url} {branch}",
+    },
+    watch: { url: `http://localhost:${watch.port}` },
+    cashbook: { url: `http://localhost:${cashbook.port}` },
+    // The autopilot machine's runner install: only production books run cost in cashbook.
+    environment: "production",
+    report: { sinks: [{ type: "command", run: `${io} append ${q(sinkFile)}` }] },
+    jobs: [
+      {
+        id: "bugfix",
+        kind: "bugfix",
+        schedule: "daily 01:13",
+        // verify: the blocking poll command (no agent session), then the health URL
+        verify: {
+          url: `http://localhost:${watch.port}/health`,
+          run: `${io} write ${q(join(fakeDir, "verified"))} polled env:KIT_PR_URL env:KIT_JOB`,
+        },
+      },
+      { id: "feature", kind: "feature", schedule: "weekly mon 02:00", merge: "pr" },
+      { id: "ios-release", kind: "release", schedule: "hourly :07", needs: ["xcode"] },
+    ],
+    ...extra,
+  };
+  return resolveSettings({ autopilot }, repo, env);
+}
+
+const run = (s: Settings, job: string, dryRun = false) => runJob(s, job, { env, dryRun });
+/** The runner's full gate: only the steps the change since the base touches. */
+const AFFECTED = "gate full --affected --base origin/main --json";
+
+function pidReady(marker: string) {
+  const { promise, resolve, reject } = Promise.withResolvers<number>();
+  // Writers rename a complete PID file into place. Subscribe before checking so early readiness isn't lost.
+  const read = () => {
+    if (existsSync(marker)) resolve(Number(readFileSync(marker, "utf8")));
+  };
+  const watcher = watchFiles(dirname(marker), (_, name) => {
+    if (name === basename(marker) || name === null) read();
+  });
+  watcher.on("error", reject);
+  onTestFinished(() => {
+    watcher.close();
+    reject(new Error(`fixture never published ${marker}`));
+  });
+  read();
+  return promise;
+}
+const record = (over: Partial<RunRecord>): RunRecord => ({
+  run_id: `R${Math.random().toString(36).slice(2, 10)}`,
+  product: "demo",
+  job: "bugfix",
+  kind: "bugfix",
+  host: "testhost",
+  model: null,
+  status: "ok",
+  outcome: "no_change",
+  detail: "",
+  started_at: Date.now() - 60_000,
+  ended_at: Date.now(),
+  timeout_s: 60,
+  sessions: 1,
+  turns: 3,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  cost_usd: 0.5,
+  pr_url: null,
+  issues: [],
+  phases: {},
+  summary: "",
+  action: "",
+  ...over,
+});
+
+describe("pipeline", () => {
+  test("bugfix: an issue closed with evidence and no code change is resolved by the runner (result.json resolve)", async () => {
+    const s = setup();
+    script("resolve");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "no_change"]);
+    expect(calls()[0]?.prompt).toContain("`resolve`");
+    const resolved = watchLog.filter((w) => w.method === "PATCH");
+    expect(resolved.map((w) => [w.path, w.body.status])).toEqual([["/v1/issues/DEMO-9", "resolved"]]);
+    expect(String(resolved[0]?.body.note)).toContain("succeeded 4 times since");
+    expect(String(resolved[0]?.body.note)).toContain(`run ${r.runId}`);
+  });
+
+  test("support-research: built-in, read only; the answer file reaches --out, nothing is committed or kept", async () => {
+    const s = setup();
+    script("research");
+    const input = join(fakeDir, "q.json");
+    const out = join(fakeDir, "a.json");
+    writeFileSync(input, JSON.stringify({ question: "How do I export CSV?", language: "en" }));
+    const base = git(s.repoDir, "rev-parse", "origin/main").stdout.toString().trim();
+    const r = await runJob(s, "support-research", { env, research: { input, out, at: base } });
+    expect([r.status, r.outcome]).toEqual(["ok", "answered"]);
+    const a = JSON.parse(readFileSync(out, "utf8"));
+    expect(a).toMatchObject({ confidence: 0.86, run_id: r.runId, learned: { q: "How do I export my data as CSV?" } });
+    const [call] = calls();
+    expect(call?.prompt).toContain("How do I export CSV?");
+    expect(call?.prompt).toContain(`released commit ${base.slice(0, 12)}`);
+    expect(call?.prompt).not.toContain("Rules of every autopilot run"); // no commit/gate rules for a read-only run
+    expect(git(s.repoDir, "rev-parse", "origin/main").stdout.toString().trim()).toBe(base);
+    expect(existsSync(call?.cwd ?? "")).toBe(false);
+    expect(git(s.repoDir, "branch", "--list", "ap/support-research/*").stdout.toString().trim()).toBe("");
+    expect(r.record?.kind).toBe("support-research");
+  });
+
+  test("bugfix: briefing -> agent -> gate -> PR -> merge -> deploy -> verify; runner writes every record", async () => {
+    const s = setup();
+    // search submission after the verified release (tracking.md rule 12)
+    s.search = {
+      schedule: null,
+      command: "",
+      submit: `${io} write ${q(join(fakeDir, "submitted"))} submitted env:KIT_JOB`,
+    };
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome, r.exit]).toEqual(["ok", "released", 0]);
+    const [call] = calls();
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).toContain("gate deploy --strict");
+    expect(call?.prompt).toContain("Top issue DEMO-7");
+    expect(call?.prompt).toContain("claimed for you: DEMO-7");
+    expect(call?.stdin).toBe(call?.prompt ?? "");
+    expect(call?.maxTurns).toBe("150");
+    expect(call?.cwd).toContain(join("state", "worktrees", "demo"));
+    // the merge reached the base branch, the worktree and its branch are gone
+    expect(git(s.repoDir, "log", "--format=%s", "origin/main").stdout.toString()).toContain("guard the null plan");
+    expect(existsSync(call?.cwd ?? "")).toBe(false);
+    // the poll command knows which PR and job it waits for
+    const polled = readFileSync(join(fakeDir, "verified"), "utf8");
+    expect(polled).toBe("polled https://git.example/acme/demo/pull/12 bugfix\n");
+    expect(readFileSync(join(fakeDir, "submitted"), "utf8")).toBe("submitted bugfix\n");
+    // single writer of issue state, in order
+    const states = watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").map((w) => w.body.state);
+    expect(states).toEqual(["pr_open", "fixed", "released"]);
+    // one ledger row, usage from the host's usage file, cost booked once in cashbook
+    const ledger = Ledger.open(s.stateDir);
+    const row = ledger.getRun(r.runId);
+    ledger.close();
+    expect(row).toMatchObject({ status: "ok", outcome: "released", turns: 7, cost_usd: 0.25, model: "fake-model" });
+    expect(row?.summary).toBe("Checkout no longer crashes when the plan is missing.");
+    expect(cashbookLog).toHaveLength(1);
+    expect(cashbookLog[0]?.args).toMatchObject({ run_id: r.runId, app: "demo", usd: 0.25 });
+    // it fixed an urgent issue: the owner hears the start and the outcome (the incident test below), nothing else
+    expect(r.report?.lane).toBe("sent");
+    expect(sent().match(/\[demo\] urgent · /g)).toHaveLength(2);
+  });
+
+  test("release: earlier fixes still `fixed` on Watch whose commit shipped are marked released too", async () => {
+    const s = setup();
+    // merged before this release outside the run: one by its work-state commit, one only by a `Fixes:` trailer
+    // (a squash that kept it), one whose commit is not on main (still waiting), and the run's own issue
+    writeFileSync(join(s.repoDir, "a.txt"), "a\n");
+    git(s.repoDir, "add", "-A");
+    git(s.repoDir, "commit", "-q", "-m", "fix: a");
+    const shipped = git(s.repoDir, "rev-parse", "HEAD").stdout.toString().trim();
+    git(s.repoDir, "commit", "-q", "--allow-empty", "-m", "fix: b (#5)\n\nFixes: DEMO-31");
+    git(s.repoDir, "push", "-q", "origin", "HEAD:main");
+    fixedFeed.push(
+      { short_id: "DEMO-30", work: { state: "fixed", commit: shipped, pr_url: null } },
+      { short_id: "DEMO-31", work: { state: "fixed", commit: null, pr_url: "https://git.example/acme/demo/pull/5" } },
+      { short_id: "DEMO-32", work: { state: "fixed", commit: "f".repeat(40), pr_url: null } },
+      { short_id: "DEMO-7", work: { state: "fixed", commit: shipped, pr_url: null } },
+    );
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "released"]);
+    expect(feedReads).toEqual(["demo fixed all"]);
+    const released = (id: string) =>
+      watchLog.filter((w) => w.path === `/v1/issues/${id}/work` && w.body.state === "released").map((w) => w.body);
+    expect(released("DEMO-30")).toEqual([
+      expect.objectContaining({ commit: shipped, release: r.record?.release, force: true }),
+    ]);
+    expect(released("DEMO-31")).toHaveLength(1);
+    expect(released("DEMO-32")).toEqual([]);
+    // the run's own issue is released once, by the run
+    expect(released("DEMO-7")).toHaveLength(1);
+  });
+
+  test("bugfix merge: a repo that allows squash only gets --squash after GitHub refuses --rebase", async () => {
+    const s = setup();
+    const file = join(fakeDir, "strategies");
+    s.pr.merge =
+      `echo {strategy} >> ${q(file)}; case {strategy} in --rebase) ` +
+      `echo "GraphQL: Rebase merges are not allowed on this repository. (mergePullRequest)" >&2; exit 1;; esac; ` +
+      "git push -q origin HEAD:main";
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "released"]);
+    expect(readFileSync(file, "utf8")).toBe("--rebase\n--squash\n");
+  });
+
+  test("gate: two fix rounds, then failed; one urgent incident is two messages, then only counted", async () => {
+    const s = setup();
+    script("fix");
+    writeFileSync(join(fakeDir, "gate-fails"), "9");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome, r.exit]).toEqual(["failed", "gate_failed", 5]);
+    expect(calls()).toHaveLength(3);
+    expect(calls()[1]?.prompt).toContain("fix round 1 of 2");
+    expect(calls()[1]?.prompt).toContain("expected 200, got 500");
+    expect(watchLog.at(-1)?.body.state).toBe("blocked");
+    expect(r.report?.lane).toBe("sent");
+    expect(sent()).toContain(
+      "[demo] urgent · TypeError in checkout: not fixed: needs you (checks still fail after 2 fix rounds)\n",
+    );
+    expect(sent().length).toBeLessThanOrEqual(1200);
+    // the branch with the work survives for a human
+    expect(git(s.repoDir, "branch", "--list", "ap/bugfix/*").stdout.toString()).toContain(r.runId);
+
+    // the next issue of the same incident (inside the trigger cooldown) sends nothing; the digest counts both
+    const again = await run(s, "bugfix");
+    expect(again.report?.lane).toBe("silent");
+    expect(sent().match(/\[demo\]/g)).toHaveLength(2);
+    const ledger = Ledger.open(s.stateDir);
+    const d = await digest(ledger, s, { env });
+    ledger.close();
+    expect(d.text).toContain("[demo] daily · failed");
+    expect(d.text).toContain("bugfix gate_failed ×2");
+  });
+
+  test("urgent outcome: a release booked for its window is reported as ok, never as needs you", () => {
+    const s = setup();
+    const r = { commit: null, status: "ok", outcome: "scheduled", detail: "2026-12-07 05:50 +07", action: "" };
+    const end = urgentOutcome(
+      s,
+      { ...r, pr_url: "https://git.example/acme/demo/pull/12" } as unknown as RunRecord,
+      "x",
+    );
+    expect(end.severity).toBe("ok");
+    expect(end.text).toContain("fix ready, release booked: 2026-12-07 05:50 +07");
+    expect(classify({ ...r, kind: "bugfix" } as unknown as RunRecord)).toBeNull();
+  });
+
+  test("urgent issue: start + outcome = 2 messages per incident", async () => {
+    const s = setup();
+    script("fix", "fix");
+    const r = await run(s, "bugfix");
+    const messages = () => sent().split(/(?=\[demo\] )/);
+    expect(messages()).toEqual([
+      `[demo] urgent · TypeError in checkout: agent fixing (run ${r.runId})`,
+      `[demo] urgent · TypeError in checkout: fixed in ${r.record?.commit?.slice(0, 7)}, deployed\ndetails: https://git.example/acme/demo/pull/12`,
+    ]);
+    for (const m of messages()) console.log(`urgent message: ${JSON.stringify(m)}`);
+    // the next issue of the incident (a second claim, a guard hold of any kind) adds no message
+    expect((await run(s, "bugfix")).report?.lane).toBe("silent");
+    for (const reason of ["cooldown", "duplicate", "running", "busy", "paused"])
+      expect(await reportNoStart(s, { reason, issue: "DEMO-8" }, { env })).toBe(false);
+    expect(messages()).toHaveLength(2);
+    // a new incident held by the guard: one "no agent started" message, then once per dedupe window
+    const later = Date.now() + 3600_000;
+    expect(await reportNoStart(s, { reason: "quota", issue: "DEMO-9" }, { env, now: later })).toBe(true);
+    expect(await reportNoStart(s, { reason: "quota", issue: "DEMO-9" }, { env, now: later + 3600_000 })).toBe(false);
+    expect(messages().at(-1)).toBe(
+      "[demo] urgent · DEMO-9: no agent started: model quota ran out; agent starts paused",
+    );
+    console.log(`urgent message: ${JSON.stringify(messages().at(-1))}`);
+  });
+
+  test("a scheduled bug-fix failure is counted in the digest without an immediate message", async () => {
+    const b = setup({ jobs: [{ id: "bugfix", kind: "bugfix", source: "none" }] });
+    script("fix");
+    writeFileSync(join(fakeDir, "gate-fails"), "9");
+    const failed = await run(b, "bugfix");
+    expect([failed.outcome, failed.report?.lane, sent()]).toEqual(["gate_failed", "silent", ""]);
+    const ledger = Ledger.open(b.stateDir);
+    const d = await digest(ledger, b, { env });
+    ledger.close();
+    expect(d.text).toContain("failed: bugfix gate_failed ×1");
+  });
+
+  test("lost agent host connection: wait for the turn, one retry, then agent_error", async () => {
+    const s = setup({
+      agent: {
+        command: `bun ${join(here, "test", "fake-agent.ts")} {prompt_file} {usage_file} {max_turns}`,
+        lostQuietS: 3,
+      },
+    });
+    // The turn goes on at the host and finishes: the run carries on with its work, no second session.
+    script("lost-goes-on", "silent");
+    const kept = await run(s, "bugfix");
+    expect([kept.status, kept.outcome]).toEqual(["ok", "released"]);
+    const calls = () =>
+      readFileSync(join(fakeDir, "calls.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+    expect(calls()).toHaveLength(1);
+    // The turn died with the link: one retry session that is told to continue from the worktree.
+    rmSync(join(fakeDir, "calls.jsonl"));
+    script("lost", "fix");
+    const retried = await run(s, "bugfix");
+    expect([retried.status, retried.outcome]).toEqual(["ok", "released"]);
+    expect(calls().map((c) => c.scenario)).toEqual(["lost", "fix"]);
+    expect(calls()[1].prompt).toStartWith("> The previous agent session of this run lost its connection");
+    // Lost twice: a failed run that says so.
+    rmSync(join(fakeDir, "calls.jsonl"));
+    script("lost");
+    const failed = await run(s, "bugfix");
+    expect([failed.status, failed.outcome]).toEqual(["failed", "agent_error"]);
+    expect(calls()).toHaveLength(2);
+    const ledger = Ledger.open(s.stateDir);
+    expect(ledger.getRun(failed.runId)?.detail).toContain("lost the session twice");
+    ledger.close();
+  }, 120_000);
+
+  test("agent host failure, no change, missing capability, dry run", async () => {
+    const s = setup();
+    script("fail", "silent");
+    const failed = await run(s, "feature");
+    expect([failed.status, failed.outcome, failed.exit]).toEqual(["failed", "agent_error", 1]);
+    expect(cashbookLog).toHaveLength(1); // usage is booked even when the run failed
+    expect([failed.report?.lane, sent()]).toEqual(["silent", ""]);
+    // Output goes to the detail file only, secrets scrubbed.
+    const detailFile = readFileSync(join(s.stateDir, "runs", "demo", `${failed.runId}.md`), "utf8");
+    expect([detailFile.includes("session crashed"), detailFile.includes("sk-ant-api03")]).toEqual([true, false]);
+
+    const idle = await run(s, "feature");
+    expect([idle.status, idle.outcome, idle.report?.lane]).toEqual(["ok", "no_change", "silent"]);
+    expect(cashbookLog).toHaveLength(1); // the host reported no usage: nothing to book
+
+    const skipped = await run(s, "ios-release");
+    expect([skipped.status, skipped.exit]).toEqual(["skipped", 75]);
+
+    const dry = await run(s, "bugfix", true);
+    expect(dry.outcome).toBe("dry_run");
+    expect(dry.command).toEndWith(`fake-agent.ts ${q("<prompt-file>")} ${q("<usage-file>")} ${q("150")}`);
+    // the dry run also names the precheck, deploy and verify a real run would use (none of them runs)
+    expect([dry.steps?.precheck, dry.steps?.deploy]).toEqual([null, "kit gate deploy --strict"]);
+    expect(dry.steps?.verify).toStartWith(`${io} write`);
+    expect(dry.steps?.verify).toEndWith(`; poll http://localhost:${watch.port}/health`);
+    expect(calls()).toHaveLength(2);
+    // cost goes to the product, or to the project the config names (platform repo -> shared project)
+    expect(cashbookLog[0]?.args.app).toBe("demo");
+    const shared = { product: "demo", cashbook: { project: "ops" }, jobs: ["bugfix" as const] };
+    expect(resolveSettings({ autopilot: shared }, s.repoDir, {}).cashbook.project).toBe("ops");
+    const noDriver = resolveSettings({ autopilot: { product: "demo", jobs: ["bugfix"] } }, s.repoDir, {});
+    await expect(run(noDriver, "bugfix", true)).rejects.toThrow("autopilot.agent.command is not set");
+    // Without a declaration, use the gate's detection (the OS, never `signing`).
+    const needsSigning = { product: "demo", jobs: [{ id: "sign", kind: "release" as const, needs: ["signing"] }] };
+    const detectionEnv = { KIT_HOST_CAPS_FILE: join(fakeDir, "no-host-caps") };
+    const detected = resolveSettings({ autopilot: needsSigning }, s.repoDir, detectionEnv).hostCaps;
+    expect([detected, detected.length]).toEqual([hostCaps(["signing"], detectionEnv).caps, 1]);
+
+    // precheck exits 1 = nothing to do: no agent session, no ledger row, no report, exit 0
+    const quiet = await run(setup({ jobs: [{ id: "feature", kind: "feature", precheck: "exit 1" }] }), "feature");
+    expect([quiet.status, quiet.outcome, quiet.exit, quiet.record]).toEqual(["skipped", "nothing_to_do", 0, null]);
+    expect([existsSync(join(fakeDir, "calls.jsonl")), existsSync(sinkFile)]).toEqual([false, false]);
+    // any other exit is a broken check: a failed run with a report, still no agent session
+    const bad = await run(setup({ jobs: [{ id: "feature", kind: "feature", precheck: "exit 3" }] }), "feature");
+    expect([bad.status, bad.outcome, bad.record?.sessions]).toEqual(["failed", "precheck_failed", 0]);
+    expect(existsSync(join(fakeDir, "calls.jsonl"))).toBe(false);
+    // precheck passes; the product's own release command replaces the deploy gate
+    const own = {
+      run: `${io} write ${q(join(s.stateDir, "own-release"))} own env:KIT_JOB env:KIT_PR_URL env:KIT_REPO_DIR`,
+    };
+    const ship = setup({ jobs: [{ id: "ship", kind: "bugfix", source: "none", precheck: "exit 0", deploy: own }] });
+    script("fix");
+    expect((await run(ship, "ship")).outcome).toBe("released");
+    expect(readFileSync(join(s.stateDir, "own-release"), "utf8")).toBe(
+      `own ship https://git.example/acme/demo/pull/12 ${ship.repoDir}\n`,
+    );
+  });
+
+  test("a merge command that queues the merge (KIT_MERGE_QUEUED) ends the run ok / merge_queued, nothing merged", async () => {
+    const s = setup({
+      pr: {
+        open: "echo https://git.example/acme/demo/pull/12",
+        merge: "echo 'KIT_MERGE_QUEUED: the validator merges {url} once its checks pass' >&2; exit 75",
+      },
+    });
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "merge_queued"]);
+    expect(r.detail).toContain("the validator merges");
+    expect(r.record?.commit ?? null).toBeNull();
+    expect(existsSync(join(fakeDir, "verified"))).toBe(false); // no deploy, no verify
+  });
+
+  test.each([
+    ["ok", "released", undefined],
+    ["refused", "deploy_failed", "exit 9"],
+    ["malformed", "deploy_failed", "full merge SHA"],
+    ["unmerged", "deploy_failed", "not on the fetched base"],
+    ["old-base", "deploy_failed", "does not match the gated tree"],
+    ["verify-fails", "verify_failed", "exit 8"],
+    ["scheduled", "scheduled", "2026-12-07 05:50 +07"],
+  ])("controller handoff: %s", async (scenario, outcome, detail) => {
+    const s = setup({ pr: { open: "echo https://git.example/acme/demo/pull/12", merge: "exit 99" } });
+    const handoff = join(fakeDir, "handoff");
+    const verified = join(fakeDir, "verified");
+    const deploy = { run: `${io} controller ${q(handoff)} ${scenario}` };
+    const verify = { run: `${io} verify-controller ${q(verified)} ${scenario}` };
+    const job = { id: "handoff", kind: "custom", merge: "controller", verify } as const;
+    const settings = { product: s.product, jobs: [job] };
+    expect(() => resolveSettings({ autopilot: settings }, s.repoDir, env)).toThrow("requires deploy.run");
+    s.jobs = resolveSettings({ autopilot: { ...settings, jobs: [{ ...job, deploy }] } }, s.repoDir, env).jobs;
+    script("race-clean");
+    const dry = await run(s, job.id, true);
+    expect(dry.steps).toEqual({ precheck: null, deploy: deploy.run, verify: verify.run });
+    expect(existsSync(handoff)).toBe(false);
+    const r = await run(s, job.id);
+    expect(r.outcome).toBe(outcome);
+    if (detail) expect(r.detail).toContain(detail);
+    // a refused hand-off also judges the base alone (one more gate, in a worktree at the base tip): green here
+    const gates = scenario === "refused" ? 3 : 2;
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full/gm)).toHaveLength(gates);
+    const head = readFileSync(handoff, "utf8");
+    const merged = !["deploy_failed", "scheduled"].includes(outcome);
+    const origin = join(s.repoDir, "..", "origin.git");
+    const main = git(origin, "rev-parse", merged ? "main^" : "main")
+      .stdout.toString()
+      .trim();
+    expect(r.record?.pr_url).toBe("https://git.example/acme/demo/pull/12");
+    expect(r.record?.commit ?? null).toBe(merged ? main : null);
+    expect(r.record?.release ?? null).toBe(outcome === "released" ? main.slice(0, 12) : null);
+    expect(existsSync(verified)).toBe(merged);
+    if (merged) expect(readFileSync(verified, "utf8")).toBe(main);
+    expect(main).not.toBe(head);
+    const states = ["claimed", "pr_open"];
+    if (merged) states.push("fixed");
+    if (outcome === "released") states.push("released");
+    expect(watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").map((w) => w.body.state)).toEqual(states);
+  });
+
+  test("gate without a verdict at the run's gate budget (device lanes queued): PR kept, parked, resumed", async () => {
+    const s = setup();
+    writeFileSync(join(fakeDir, "gate-queued"), "1");
+    script("fix");
+    const tip = () =>
+      git(join(s.repoDir, "..", "origin.git"), "rev-parse", "main")
+        .stdout.toString()
+        .trim();
+    const before = tip();
+    const parked = await run(s, "bugfix");
+    expect([parked.status, parked.outcome, parked.exit]).toEqual(["skipped", "gate_queue", 0]);
+    expect(parked.detail).toContain("no verdict within the run's gate budget");
+    expect(parked.detail).toContain("autopilot retry 1");
+    expect(parked.record?.pr_url).toBe("https://git.example/acme/demo/pull/12");
+    expect(tip()).toEqual(before); // nothing merged without a verdict
+    expect(readMarker(s, "bugfix.resume")?.resume).toBe(parked.runId);
+    // the runner gates only what the change touches: a content-only change waits on no device lane
+    const kitCalls = () => readFileSync(join(fakeDir, "kit-calls"), "utf8");
+    expect(kitCalls().match(/^gate full.*$/gm)).toEqual([AFFECTED]);
+    const sessions = calls().length;
+
+    const [again] = await retryBusy(s, { env }, Date.now() + RETRY_EVERY_MS + 1);
+    expect([again?.run_status, again?.outcome]).toEqual(["ok", "released"]);
+    expect(calls()).toHaveLength(sessions); // the parked change landed as it was: no agent session, no fix round
+    expect(readMarker(s, "bugfix.resume")).toBeNull();
+    expect(tip()).not.toEqual(before);
+  });
+
+  test("gate budget: the run's time left minus landing (push, merge, deploy, verify), never below the floor", () => {
+    const now = 1_000_000;
+    const job = (deploy: unknown) => ({ deploy, verify: null }) as unknown as Parameters<typeof gateBudgetS>[0];
+    expect(gateBudgetS(job(false), now + 150 * 60_000, now)).toBe(150 * 60 - 600);
+    expect(gateBudgetS(job(true), now + 150 * 60_000, now)).toBe(150 * 60 - 600 - 1800 - 300);
+    expect(gateBudgetS(job({ run: "x", timeoutS: 120 }), now + 60 * 60_000, now)).toBe(3600 - 600 - 120 - 300);
+    expect(gateBudgetS(job(false), now + 60_000, now)).toBe(600);
+  });
+
+  test("release refused on a red base: parked, not failed; resumed by retry once green, no new session", async () => {
+    const s = setup({ pr: { open: "echo https://git.example/acme/demo/pull/12", merge: "exit 99" } });
+    const handoff = join(fakeDir, "handoff");
+    const red = join(fakeDir, "base-red");
+    const jobs = (scenario: string) =>
+      resolveSettings(
+        {
+          autopilot: {
+            product: s.product,
+            jobs: [
+              {
+                id: "handoff",
+                kind: "custom",
+                merge: "controller",
+                deploy: { run: `${io} controller ${q(handoff)} ${scenario}`, baseCheck: `test ! -e ${q(red)}` },
+              },
+            ],
+          },
+        },
+        s.repoDir,
+        env,
+      ).jobs;
+    writeFileSync(red, "the blog images another change merged fail the brand check\n");
+    s.jobs = jobs("refused");
+    script("race-clean");
+    const parked = await run(s, "handoff");
+    expect([parked.status, parked.outcome]).toEqual(["skipped", "base_red"]);
+    expect(parked.detail).toContain("main is red without this change");
+    expect(parked.detail).toContain("landed since this run's base: concurrent work");
+    expect(readMarker(s, "handoff.resume")?.resume).toBe(parked.runId);
+    const sessions = calls().length;
+
+    rmSync(red); // main is green again
+    s.jobs = jobs("ok");
+    const [again] = await retryBusy(s, { env }, Date.now() + RETRY_EVERY_MS + 1);
+    expect([again?.run_status, again?.outcome]).toEqual(["ok", "released"]);
+    expect(calls()).toHaveLength(sessions); // the parked change shipped as it was: no agent session
+    expect(readMarker(s, "handoff.resume")).toBeNull();
+    expect(git(join(s.repoDir, "..", "origin.git"), "log", "--format=%s", "main").stdout.toString()).toContain(
+      "controller merge",
+    );
+
+    // a release that refused the change on a GREEN base is this change's failure; `run --resume` finishes it later
+    // (no session) and settles the failed run
+    s.jobs = jobs("refused");
+    script("fix");
+    const failed = await run(s, "handoff");
+    expect([failed.status, failed.outcome]).toEqual(["failed", "deploy_failed"]);
+    expect(readMarker(s, "handoff.resume")).toBeNull();
+    s.jobs = jobs("ok");
+    const before = calls().length;
+    const done = await runJob(s, "handoff", { env, resume: failed.runId });
+    expect([done.status, done.outcome, calls().length]).toEqual(["ok", "released", before]);
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      expect(ledger.getRun(`${failed.runId}.closed`)?.summary).toContain(`resumed by run ${done.runId}: released`);
+    } finally {
+      ledger.close();
+    }
+    // a run with nothing unmerged cannot be resumed
+    const none = await runJob(s, "handoff", { env, resume: done.runId });
+    expect([none.status, none.outcome]).toEqual(["failed", "runner_error"]);
+    expect(none.detail).toContain("nothing to resume");
+  });
+
+  test("lean host profile reaches the command; cost is booked only by a production runner", async () => {
+    const lean = setup({
+      agent: { command: "host run --profile {profile} --tools {toolsets} {max_turns}", profile: "kit-autopilot" },
+      jobs: [
+        { id: "bugfix", kind: "bugfix" },
+        { id: "blog", kind: "blog", toolsets: ["terminal", "file", "web"] },
+      ],
+    });
+    const dry = await run(lean, "bugfix", true);
+    expect(dry.command).toBe(`host run --profile ${q("kit-autopilot")} --tools ${q("terminal,file")} ${q("150")}`);
+    expect(dry.detail).not.toContain("warning");
+    expect((await run(lean, "blog", true)).command).toContain(q("terminal,file,web"));
+    // a command that passes neither is flagged in the dry run (the host would load its full default profile)
+    expect((await run(setup(), "bugfix", true)).detail).toContain("warning: agent command passes neither");
+
+    const devRunner = setup({ environment: "development" });
+    script("fix");
+    const dev = await run(devRunner, "bugfix");
+    expect([dev.outcome, dev.record?.cost_usd, cashbookLog.length]).toEqual(["released", 0.25, 0]);
+  });
+
+  test("worktrees: own directory and owner for a repo another user owns; default unchanged", async () => {
+    const plain = setup();
+    expect(plain.worktrees).toEqual({ dir: join(plain.stateDir, "worktrees"), owner: null });
+    if (process.platform === "win32") return; // no chown: the owner is a Unix runner concern
+    const dir = join(root, "worktrees-elsewhere");
+    const me = userInfo().username;
+    const s = setup({ worktrees: { dir, owner: me } });
+    expect(s.worktrees).toEqual({ dir, owner: me });
+    script("fix");
+    expect((await run(s, "bugfix")).outcome).toBe("released");
+    expect(calls()[0]?.cwd).toContain(join("worktrees-elsewhere", "demo"));
+    // the hand-over really runs: an owner the machine does not know stops the run before any agent session
+    const unknown = setup({ worktrees: { dir, owner: "kit-no-such-user" } });
+    script("fix");
+    const failed = await run(unknown, "bugfix");
+    expect([failed.status, failed.record?.sessions]).toEqual(["failed", 0]);
+    expect(failed.detail).toContain("chown");
+    expect(existsSync(join(fakeDir, "calls.jsonl"))).toBe(false);
+  });
+
+  test("ledger and outbox: idempotent upsert, retry until cashbook takes it, booked once", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const r = record({ status: "running", outcome: "", ended_at: null });
+    ledger.upsertRun(r);
+    ledger.upsertRun({ ...r, status: "ok", outcome: "merged", ended_at: Date.now() });
+    ledger.upsertRun({ ...r, status: "running" }); // a late write cannot reopen a finished run
+    expect(ledger.listRuns()).toHaveLength(1);
+    expect(ledger.getRun(r.run_id)?.status).toBe("ok");
+    ledger.enqueue(`${r.run_id}:cashbook`, "cashbook", { uuid: "u-1", op: "agent-run", args: { run_id: r.run_id } });
+    ledger.enqueue(`${r.run_id}:cashbook`, "cashbook", { uuid: "u-1", op: "agent-run", args: { run_id: r.run_id } });
+    fake.cashbookDown = true;
+    expect(await flushOutbox(ledger, s, env)).toMatchObject({ delivered: 0, failed: 1, left: 1 });
+    fake.cashbookDown = false;
+    expect(await flushOutbox(ledger, s, env, Date.now() + 3600_000)).toMatchObject({ delivered: 1, left: 0 });
+    expect(await flushOutbox(ledger, s, env, Date.now() + 7200_000)).toMatchObject({ delivered: 0, left: 0 });
+    expect(cashbookLog).toHaveLength(1);
+
+    ledger.close();
+    expect(existsSync(join(s.stateDir, "export", "runs.json"))).toBe(true);
+  });
+
+  test("outbox: a product delivers only its own rows when products share the state dir", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const other = record({ product: "other", ended_at: Date.now() });
+    const mine = record({ ended_at: Date.now() });
+    ledger.upsertRun(other);
+    ledger.upsertRun(mine);
+    ledger.enqueue(`${other.run_id}:cashbook`, "cashbook", { uuid: "u-other", op: "agent-run", args: {} });
+    ledger.enqueue(`${mine.run_id}:cashbook`, "cashbook", { uuid: "u-mine", op: "agent-run", args: {} });
+    expect(await flushOutbox(ledger, s, env)).toMatchObject({ delivered: 1, left: 0 });
+    expect(cashbookLog.map((c) => c.uuid)).toEqual(["u-mine"]);
+    expect(ledger.backlog()).toBe(1); // the other product's row waits for that product's own runner
+    ledger.close();
+  });
+
+  test("run-text words: English built in, each locales/<language>.json adds its words, none = English only", () => {
+    const none = wordMatchers(join(tmpdir(), "kit-no-locales"));
+    expect(none.release.test("deploy the build")).toBe(true);
+    expect(none.release.test("phát hành bản mới")).toBe(false);
+    const shipped = wordMatchers();
+    expect(shipped.release.test("phát hành bản mới")).toBe(true);
+    expect(shipped.housekeeping.test("restore the token")).toBe(false);
+  });
+
+  test("askOf: a no-change run asking only for housekeeping (close a tab, stop a session) is informational", () => {
+    const at = (action: string, outcome = "no_change") => askOf(record({ status: "ok", outcome, action }));
+    expect(at("Nếu tab Discord mở lúc 18:23 giờ Việt Nam vẫn còn trên Mac mini, anh đóng giúp đúng tab đó.")).toBe(
+      null,
+    );
+    expect(at("Close the leftover Chrome tab and stop the owner-chrome session.")).toBeNull();
+    expect(at("Xóa file khóa /tmp/app-discord-browser.lock")).toBeNull();
+    // real asks stay asks: handed off (operator) unless owner-tagged
+    expect(at("⛔ Discord đã đăng xuất, anh đăng nhập lại giúp rồi đóng tab")).toBe("operator");
+    expect(at("Trả lời ticket https://discord.com/channels/1/2 rồi đóng tab")).toBe("operator");
+    expect(at("needs: owner(money) Anh duyệt giá gói mới 49.000đ")).toBe("owner");
+    expect(at("đóng tab\nvà trả lời đối tác X")).toBe("operator");
+    expect(at("Close the leftover tab", "merged")).toBe("operator");
+    // the hub word: only the owner-tagged ask waits; housekeeping and operator asks are ok
+    const word = (action: string) => runResult(record({ status: "ok", outcome: "no_change", action }));
+    expect(word("Close the leftover Chrome tab and stop the owner-chrome session.")).toBe("ok");
+    expect(word("Trả lời ticket https://discord.com/channels/1/2 rồi đóng tab")).toBe("ok");
+    expect(word("needs: owner(identity) ⛔ Discord đã đăng xuất, anh đăng nhập lại")).toBe("needs_you");
+    expect(housekeepingOnly({ outcome: "no_change", action: "" })).toBe(false);
+  });
+
+  test("an ask is stored whole and reaches the sink whatever the kind; only the chat line is shortened", () => {
+    const s = setup();
+    const ask = `needs: owner(money) Refund CA Work #73. ${"Handle the 15 USD dispute in mail 623/624; ".repeat(12)}end-of-ask`;
+    const dir = mkdtempSync(join(root, "result-"));
+    mkdirSync(join(dir, ".autopilot"));
+    writeFileSync(join(dir, ".autopilot", "result.json"), JSON.stringify({ summary: "x".repeat(500), action: ask }));
+    const got = readResult(dir);
+    expect(got.action).toBe(ask);
+    expect(got.summary).toHaveLength(500);
+    // a bugfix run that shipped and left an owner ask: the hub says needs_you, so the sink hears "needs you" too
+    const r = record({ kind: "bugfix", outcome: "released", ...got });
+    expect(runResult(r)).toBe("needs_you");
+    expect(classify(r)).toBe("needs you");
+    const text = compose(s, r, "needs you");
+    expect(text.length).toBeLessThanOrEqual(600);
+    expect(text).not.toContain("end-of-ask");
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      ledger.upsertRun(r);
+      expect(stageRunReport(ledger, s, r).lane).toBe("held");
+    } finally {
+      ledger.close();
+    }
+    expect(readFileSync(join(s.stateDir, "runs", "demo", `${r.run_id}.md`), "utf8")).toContain(`action: ${ask}`);
+    // routine bug fixing without an ask stays in the digest
+    expect(classify(record({ kind: "bugfix", outcome: "released" }))).toBeNull();
+  });
+
+  test("open ask: the next run of the job gets the ask the hub still shows, until an ok run or close settles it", () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const t = Date.now();
+      const ask = record({ job: "triage", outcome: "released", action: "Release CA Work #73", started_at: t - 3000 });
+      ledger.upsertRun(ask);
+      ledger.upsertRun(record({ job: "other", outcome: "released", started_at: t - 1000 }));
+      ledger.upsertRun(record({ job: "triage", status: "running", outcome: "", started_at: t - 500 }));
+      expect(openAsk(ledger, "demo", "triage", t - 86400_000)?.run_id).toBe(ask.run_id);
+      const job = { ...s.jobs[0], id: "triage" } as (typeof s.jobs)[number];
+      const prompt = buildPrompt(s, job, {
+        runId: "R1",
+        briefing: "",
+        deadline: t,
+        ask: { runId: ask.run_id, action: ask.action },
+      });
+      expect(prompt).toContain(`open ask from run ${ask.run_id}: Release CA Work #73`);
+      expect(prompt).toContain("not an owner step");
+      expect(closeDecision(ledger, s, ask.run_id, "released 1.0.32", t)).toHaveProperty("record");
+      expect(openAsk(ledger, "demo", "triage", t - 86400_000)).toBeNull();
+      ledger.upsertRun(record({ job: "x", outcome: "released", action: "do y", started_at: t - 4000 }));
+      ledger.upsertRun(record({ job: "x", outcome: "no_change", started_at: t - 2000 }));
+      expect(openAsk(ledger, "demo", "x", t - 86400_000)).toBeNull();
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("close: a settled needs_you run gets one decided row + ok event (clears hub waiting); not a run in the digest", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const ask = record({ outcome: "human_needed", status: "failed", action: "grant access" });
+    const fine = record({});
+    ledger.upsertRun(ask);
+    ledger.upsertRun(fine);
+    expect(closeDecision(ledger, s, fine.run_id, "x")).toEqual({ error: expect.stringContaining("does not wait") });
+    // a merge the product's validator lands later is settled by the product's record of it (`kit-record --settles`)
+    const queued = record({ outcome: "merge_queued" });
+    ledger.upsertRun(queued);
+    expect(closeDecision(ledger, s, queued.run_id, "PR #981 merged by the validator")).toHaveProperty("record");
+    const broke = record({ status: "failed", outcome: "deploy_failed" });
+    ledger.upsertRun(broke);
+    const fixed = closeDecision(ledger, s, broke.run_id, "host permissions fixed");
+    if ("error" in fixed) throw new Error(fixed.error);
+    expect(fixed.record).toMatchObject({ kind: "decision", outcome: "decided", job: "bugfix" });
+    expect(closeDecision(ledger, s, ask.run_id, "  ")).toEqual({ error: expect.stringContaining("--note") });
+    expect(closeDecision(ledger, s, "nope", "x")).toEqual({ error: expect.stringContaining("no run") });
+    const c = closeDecision(ledger, s, ask.run_id, "access granted by the owner");
+    if ("error" in c) throw new Error(c.error);
+    expect(c.record).toMatchObject({ run_id: `${ask.run_id}.closed`, job: "bugfix", kind: "decision", cost_usd: 0 });
+    closeDecision(ledger, s, ask.run_id, "again"); // idempotent: same row, same event uuid
+    expect(await flushOutbox(ledger, s, env)).toMatchObject({ left: 0 });
+    const evs = [...events.values()].filter((e) => String(e.props.run_id).startsWith(ask.run_id));
+    expect(
+      evs
+        .filter((e) => !String(e.props.run_id).startsWith(broke.run_id))
+        .map((e) => [e.props.result, e.props.outcome, e.props.summary]),
+    ).toEqual([["ok", "decided", "access granted by the owner"]]);
+    const other = setup({ product: "other" } as Partial<AutopilotConfig>);
+    expect(closeDecision(ledger, other, ask.run_id, "x")).toEqual({
+      error: expect.stringContaining("belongs to demo"),
+    });
+    const d = await digest(ledger, s, { now: Date.now() + 1000 });
+    expect(d.text).toContain("4 runs"); // the four real runs, not the decision rows
+    expect(d.text).not.toContain("5 runs");
+    ledger.close();
+  });
+
+  test("record --ask: work handed to the follow-up job is one open operator task until it is settled", () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    expect(recordAdhoc(ledger, s, { summary: "x", ask: "do it", result: "failed" })).toEqual({
+      error: expect.stringContaining("--ask"),
+    });
+    const r = recordAdhoc(ledger, s, {
+      summary: "owner-notify hand-off: check the Play listing",
+      job: "handoff",
+      ask: "Read the Play Console publishing page and fix the rejected listing text",
+      key: "handoff:abc",
+    });
+    if ("error" in r) throw new Error(r.error);
+    expect(r.record).toMatchObject({ status: "ok", outcome: "handed_off", handoff: "followup", job: "handoff" });
+    const open = openTasks(ledger, s).tasks;
+    expect(open.map((t) => [t.run.run_id, t.type])).toEqual([[r.record.run_id, "operator"]]);
+    expect(taskLines(s, open)).toContain("ask: Read the Play Console publishing page");
+    closeDecision(ledger, s, r.record.run_id, "fixed the listing text");
+    expect(openTasks(ledger, s).tasks).toEqual([]);
+    ledger.close();
+  });
+
+  test("record: work done outside the runner = one adhoc run + event + issue states + closes; idempotent with --key", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const broke = record({ status: "failed", outcome: "gate_failed" });
+    ledger.upsertRun(broke);
+    expect(recordAdhoc(ledger, s, { summary: "  " })).toEqual({ error: expect.stringContaining("--summary") });
+    expect(recordAdhoc(ledger, s, { summary: "x", issues: ["nope"] })).toEqual({
+      error: expect.stringContaining("PROJECT-N"),
+    });
+    const at = Date.parse("2026-12-06T10:00:00Z");
+    const input = {
+      summary: "tmpfs SQLite test fix merged and released by hand",
+      issues: ["demo-7", "DEMO-8"],
+      commit: "a".repeat(40),
+      release: "R203",
+      pr_url: "https://example.test/pr/9",
+      settles: [broke.run_id, "missing-run"],
+      actor: "session-x",
+      started_at: at,
+      ended_at: at + 60_000,
+      key: "demo#9",
+    };
+    const r = recordAdhoc(ledger, s, input);
+    if ("error" in r) throw new Error(r.error);
+    expect(r.record).toMatchObject({
+      job: "adhoc",
+      kind: "adhoc",
+      status: "ok",
+      outcome: "released",
+      issues: ["DEMO-7", "DEMO-8"],
+      cost_usd: 0,
+    });
+    expect(r.closed).toEqual([broke.run_id]);
+    expect(r.errors).toEqual([expect.stringContaining("missing-run")]);
+    const again = recordAdhoc(ledger, s, { ...input, started_at: at + 5000, ended_at: at + 5000 }); // rerun: same id
+    if ("error" in again) throw new Error(again.error);
+    expect(again.record.run_id).toBe(r.record.run_id);
+    expect(ledger.getRun(r.record.run_id)?.kind).toBe("adhoc");
+    expect(await flushOutbox(ledger, s, env)).toMatchObject({ rejected: 0, left: 0 });
+    const ev = [...events.values()].filter((e) => e.props.run_id === r.record.run_id);
+    expect(ev.map((e) => [e.props.kind, e.props.result, e.props.release, e.props.job])).toEqual([
+      ["adhoc", "ok", "R203", "adhoc"],
+    ]);
+    expect([...events.values()].some((e) => e.props.run_id === `${broke.run_id}.closed`)).toBe(true);
+    const work = watchLog.filter((w) => w.path.startsWith("/v1/issues/"));
+    expect(work.map((w) => [w.path, w.body.state, w.body.release, w.body.force])).toEqual([
+      ["/v1/issues/DEMO-7/work", "released", "R203", true],
+      ["/v1/issues/DEMO-8/work", "released", "R203", true],
+    ]);
+    // a real job name counts as that job's run; a PR only = pr_open; a failed record moves no issue
+    const pr = recordAdhoc(ledger, s, { summary: "fix PR open", job: "bugfix", issues: ["DEMO-9"], pr_url: "u" });
+    if ("error" in pr) throw new Error(pr.error);
+    expect([pr.record.job, pr.record.outcome]).toEqual(["bugfix", "pr_open"]);
+    const bad = recordAdhoc(ledger, s, { summary: "gave up", result: "failed", issues: ["DEMO-10"] });
+    if ("error" in bad) throw new Error(bad.error);
+    await flushOutbox(ledger, s, env);
+    expect(watchLog.filter((w) => w.path.includes("DEMO-10"))).toEqual([]);
+    expect(watchLog.find((w) => w.path.includes("DEMO-9"))?.body.state).toBe("pr_open");
+    const d = await digest(ledger, s, { now: Date.now() + 1000 });
+    expect(d.text).not.toContain("needs you"); // an ad-hoc PR has its owner: no review ask
+    ledger.close();
+  });
+
+  test("record: a fix for an issue a run left blocked walks Watch's states; a refusal is an error, never 'queued'", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const sha = "b".repeat(40);
+    workStates.set("DEMO-11", "blocked"); // the urgent run gave up; the fix was merged by hand later
+    workStates.set("DEMO-12", "fix_failed"); // regressed after an earlier release; a new release ships the fix
+    workStates.set("DEMO-13", "released"); // already released by the release job: nothing to move
+    workStates.set("DEMO-14", "wont_fix");
+    const fixed = recordAdhoc(ledger, s, { summary: "merged", issues: ["DEMO-11"], commit: sha, issueState: "fixed" });
+    const released = recordAdhoc(ledger, s, {
+      summary: "shipped",
+      issues: ["DEMO-12", "DEMO-13"],
+      commit: sha,
+      release: "R7",
+    });
+    if ("error" in fixed || "error" in released) throw new Error("record failed");
+    const d = await flushOutbox(ledger, s, env);
+    expect(d).toMatchObject({ rejected: 0, failed: 0, left: 0 });
+    const states = (id: string) => watchLog.filter((w) => w.path === `/v1/issues/${id}/work`).map((w) => w.body.state);
+    expect(states("DEMO-11")).toEqual(["fixed", "investigating", "fixed"]);
+    expect(states("DEMO-12")).toEqual(["released", "claimed", "released"]);
+    expect(states("DEMO-13")).toEqual(["released"]);
+    expect([workStates.get("DEMO-11"), workStates.get("DEMO-12"), workStates.get("DEMO-13")]).toEqual([
+      "fixed",
+      "released",
+      "released",
+    ]);
+    // the walk keeps the take-over flag and says why; the fix facts go only on the real transition
+    const step = watchLog.find((w) => w.path === "/v1/issues/DEMO-11/work" && w.body.state === "investigating");
+    expect(step?.body).toMatchObject({
+      force: true,
+      note: expect.stringContaining("on the way to fixed (was blocked)"),
+    });
+    expect(step?.body.commit).toBeUndefined();
+    expect(deliverySummary(d)).toEqual({ sent: "sent", refused: [] });
+
+    // a state no walk fixes (blocked over wont_fix) stays refused, and the CLI line says so with Watch's reason
+    const gaveUp = recordAdhoc(ledger, s, { summary: "x", issues: ["DEMO-14"], issueState: "blocked" });
+    if ("error" in gaveUp) throw new Error(gaveUp.error);
+    const bad = await flushOutbox(ledger, s, env);
+    expect(bad).toMatchObject({ rejected: 1, left: 0 });
+    const summary = deliverySummary(bad);
+    expect(summary.sent).toBe("REJECTED 1");
+    expect(summary.refused).toEqual([expect.stringContaining("cannot go from wont_fix to blocked")]);
+    ledger.close();
+  });
+
+  test("close: a run only watch knows (another runner, a scratch run with its own ledger) is settled from here", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    // what a scratch runner sent: its ledger is gone, the hub still waits on this event
+    const foreign = "01SCRATCHRUN000000000000AA";
+    const props = { run_id: foreign, product: "demo", job: "growth", kind: "growth", result: "needs_you" };
+    events.set("scratch-1", {
+      name: "autopilot.run",
+      distinct_id: "growth",
+      props: { ...props, ask: "operator", action: "post the draft", outcome: "no_merge", host: "lab" },
+    });
+    events.set("scratch-2", {
+      name: "autopilot.run",
+      distinct_id: "x",
+      props: { ...props, run_id: "01OTHER", result: "ok" },
+    });
+    expect(closeDecision(ledger, s, foreign, "x")).toEqual({ error: expect.stringContaining("no run") });
+    const w = await watchRun(s, foreign, env);
+    if ("error" in w) throw new Error(w.error);
+    expect(w).toMatchObject({ result: "needs_you", ask: "operator", record: { job: "growth", host: "lab" } });
+    const c = closeDecision(ledger, s, foreign, "codex driver trial, not a real ask", Date.now(), w);
+    if ("error" in c) throw new Error(c.error);
+    expect(c.record).toMatchObject({ run_id: `${foreign}.closed`, job: "growth", kind: "decision", status: "ok" });
+    expect(c.record.detail).toContain("read from watch");
+    expect(ledger.getRun(foreign)).toBeNull(); // the foreign run itself is not copied into this ledger
+    expect(await flushOutbox(ledger, s, env)).toMatchObject({ rejected: 0, left: 0 });
+    const closed = [...events.values()].filter((e) => e.props.run_id === `${foreign}.closed`);
+    expect(closed.map((e) => [e.props.job, e.props.result, e.props.outcome])).toEqual([["growth", "ok", "decided"]]);
+    // record --settles takes the same path; an ok run of another runner waits for no one
+    const ok = await watchRun(s, "01OTHER", env);
+    if ("error" in ok) throw new Error(ok.error);
+    const r = recordAdhoc(ledger, s, { summary: "done", settles: ["01OTHER"], remote: { "01OTHER": ok } });
+    if ("error" in r) throw new Error(r.error);
+    expect(r.errors).toEqual([expect.stringContaining("does not wait")]);
+    // in neither place, another product's run, no token: each says why
+    expect(await watchRun(s, "01NOWHERE", env)).toEqual({ error: expect.stringContaining("or in watch") });
+    events.set("scratch-3", {
+      name: "autopilot.run",
+      distinct_id: "g",
+      props: { ...props, run_id: "01ACME", product: "acme" },
+    });
+    const acme = await watchRun(s, "01ACME", env);
+    if ("error" in acme) throw new Error(acme.error);
+    expect(closeDecision(ledger, s, "01ACME", "x", Date.now(), acme)).toEqual({
+      error: expect.stringContaining("acme"),
+    });
+    expect(await watchRun(s, foreign, {})).toEqual({ error: expect.stringContaining("not set") });
+    ledger.close();
+  });
+
+  test("scratch runners send nothing to the hub's feeds unless KIT_AUTOPILOT_EVENTS=1", async () => {
+    const home = join(userInfo().homedir, ".local", "state", "kit-autopilot");
+    expect(eventsOff(undefined, {})).toBe("");
+    expect(eventsOff(undefined, { KIT_AUTOPILOT_STATE: home })).toBe("");
+    expect(eventsOff(undefined, { KIT_AUTOPILOT_STATE: "/tmp/trial/state" })).toContain("scratch state dir");
+    expect(eventsOff(undefined, { KIT_AUTOPILOT_STATE: "/tmp/trial/state", KIT_AUTOPILOT_EVENTS: "1" })).toBe("");
+    expect(eventsOff("/srv/state", { KIT_AUTOPILOT_STATE: "/tmp/x" })).toBe(""); // kit.config names the state dir
+    expect(eventsOff(undefined, { KIT_AUTOPILOT_EVENTS: "0" })).toBe("KIT_AUTOPILOT_EVENTS=0");
+    const s = setup();
+    const scratch = { ...s, watch: { ...s.watch, eventsOff: "scratch state dir /tmp/trial" } };
+    const ledger = Ledger.open(s.stateDir);
+    const run = record({ status: "failed", outcome: "gate_failed" });
+    ledger.upsertRun(run);
+    queueRunEvent(ledger, scratch, run);
+    expect(ledger.backlog()).toBe(0);
+    queueRunEvent(ledger, s, run);
+    expect(ledger.backlog()).toBe(1);
+    ledger.close();
+  });
+
+  test("a hand close/record knows when no event leaves this runner (the hub would never hear it)", () => {
+    const s = setup();
+    expect(eventBlocker(s)).toBe("");
+    expect(eventBlocker({ ...s, environment: "development" })).toContain("not production");
+    expect(eventBlocker({ ...s, watch: { ...s.watch, eventsOff: "KIT_AUTOPILOT_EVENTS=0" } })).toContain("events off");
+    expect(eventBlocker({ ...s, watch: { ...s.watch, url: "" } })).toContain("no watch url");
+  });
+
+  test("autopilot.run: one watch event per run_id after retries; production runner only; no agent hub step", async () => {
+    const s = setup();
+    script("fix");
+    fake.watchLosesReply = true;
+    const r = await run(s, "bugfix");
+    expect([r.outcome, r.delivery?.failed]).toEqual(["released", 1]);
+    const ledger = Ledger.open(s.stateDir);
+    expect(await flushOutbox(ledger, s, env, Date.now() + 3600_000)).toMatchObject({ failed: 1, left: 1 });
+    fake.watchLosesReply = false;
+    if (!r.record) throw new Error("no run record");
+    queueRunEvent(ledger, s, r.record); // a second queue of the same run keeps one outbox row
+    expect(await flushOutbox(ledger, s, env, Date.now() + 7200_000)).toMatchObject({ delivered: 1, left: 0 });
+    expect(await flushOutbox(ledger, s, env, Date.now() + 9000_000)).toMatchObject({ delivered: 0, left: 0 });
+    expect(batchPosts).toBe(3);
+    const runs = [...events.values()].filter((e) => e.props.run_id === r.runId);
+    expect(runs).toHaveLength(1);
+    const ev = runs[0];
+    expect([ev?.name, ev?.distinct_id, ev?.props.result, ev?.props.job, ev?.props.product]).toEqual([
+      "autopilot.run",
+      "bugfix",
+      "ok",
+      "bugfix",
+      "demo",
+    ]);
+    expect(ev?.props.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(ev?.release).toBe(String(ev?.props.commit).slice(0, 12));
+    expect(ev?.props).toMatchObject({ release: ev?.release, cost_usd: 0.25, outcome: "released" });
+    expect(typeof ev?.props.duration_s).toBe("number");
+    expect(Number(ev?.props.turns)).toBeGreaterThan(0);
+    // a run whose process died is one `abandoned` event, sent by the next run
+    ledger.upsertRun(record({ status: "running", outcome: "", ended_at: null, started_at: Date.now() - 3 * 3600_000 }));
+    ledger.close();
+    script("ask");
+    await run(s, "feature");
+    expect([...events.values()].map((e) => e.props.result).sort()).toEqual(["abandoned", "needs_you", "ok"]);
+    // dev runner: no event at all
+    const dev = setup({ environment: "development" });
+    script("fix");
+    await run(dev, "bugfix");
+    expect([batchPosts, events.size]).toEqual([0, 0]);
+    // no prompt asks the agent to report a run, a metric or anything to a hub
+    for (const f of readdirSync(join(here, "prompts")))
+      expect(readFileSync(join(here, "prompts", f), "utf8")).not.toMatch(/\bhub\b|stats ?hub|dashboard/i);
+  });
+});
+
+describe("failure injection (what broke the old runners)", () => {
+  const ledgerOf = (s: Settings) => Ledger.open(s.stateDir);
+  const originLog = (s: Settings) => git(s.repoDir, "log", "--format=%s", "origin/main").stdout.toString();
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  for (const signal of ["SIGTERM", "SIGKILL"] as const)
+    test.skipIf(process.platform === "win32")(
+      `external ${signal} during precheck is recorded and reported`,
+      async () => {
+        const marker = join(root, `${signal}.pid`);
+        const source = `const fs = require("node:fs"), file = ${JSON.stringify(marker)};
+          fs.writeFileSync(file + ".tmp", String(process.pid)); fs.renameSync(file + ".tmp", file);
+          setInterval(() => {}, 60_000);`;
+        const precheck = `exec ${q(process.execPath)} -e ${q(source)}`;
+        const s = setup({ jobs: [{ id: "bugfix", kind: "bugfix", precheck, timeoutMin: 60 }] });
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `import { runJob } from ${JSON.stringify(join(here, "src", "pipeline.ts"))}; await runJob(${JSON.stringify(s)}, "bugfix", {env: {}});`,
+          ],
+          { stdout: "ignore", stderr: "inherit", env: gitEnv() },
+        );
+        try {
+          const pid = await Promise.race([
+            pidReady(marker),
+            child.exited.then((code) => {
+              throw new Error(`runner exited before precheck was ready: ${code}`);
+            }),
+          ]);
+          child.kill(signal);
+          await child.exited;
+          if (signal === "SIGTERM") {
+            expect(alive(pid)).toBe(false);
+          } else {
+            const next = { ...s, jobs: s.jobs.map((j) => ({ ...j, precheck: "exit 1" })) };
+            expect((await run(next, "bugfix")).outcome).toBe("nothing_to_do");
+          }
+          const ledger = ledgerOf(s);
+          try {
+            const rows = ledger.listRuns();
+            expect(rows).toHaveLength(1);
+            const [ended] = rows;
+            const outcome = signal === "SIGTERM" ? "killed" : "abandoned";
+            expect(ended).toMatchObject({ outcome, ended_at: expect.any(Number) });
+            expect(readFileSync(join(s.stateDir, "runs", s.product, `${ended?.run_id}.md`), "utf8")).toContain(outcome);
+          } finally {
+            ledger.close();
+          }
+        } finally {
+          if (existsSync(marker)) {
+            const pid = Number(readFileSync(marker, "utf8"));
+            if (alive(pid)) process.kill(pid, "SIGKILL");
+          }
+          child.kill("SIGKILL");
+        }
+      },
+      15_000,
+    );
+
+  test.skipIf(process.platform === "win32")(
+    "hang: the hard limit kills the agent's whole process tree and the run ends as a timeout",
+    async () => {
+      const s = setup();
+      script("hang");
+      const ready = pidReady(join(fakeDir, "grandchild.pid"));
+      // Drive the real command's timeout only after its process tree is running.
+      const timers = new Map<number, () => void>();
+      const exec: NonNullable<RunOptions["exec"]> = (cmd, opts) =>
+        cmd.some((arg) => arg.includes("fake-agent.ts"))
+          ? realExec(cmd, opts, (fire, ms) => {
+              timers.set(ms, () => {
+                timers.delete(ms);
+                fire();
+              });
+              return () => {
+                timers.delete(ms);
+              };
+            })
+          : realExec(cmd, opts);
+      onTestFinished(() => {
+        for (const fire of [...timers.values()]) fire();
+        timers.get(KILL_GRACE_S * 1000)?.();
+      });
+      const running = runJob(s, "bugfix", { env, exec });
+      const grandchild = await Promise.race([
+        ready,
+        running.then((r) => {
+          throw new Error(`run ended before agent was ready: ${r.outcome}`);
+        }),
+      ]);
+      expect(alive(grandchild)).toBe(true);
+      expect(timers.size).toBe(1);
+      for (const fire of [...timers.values()]) fire();
+      expect(timers.has(KILL_GRACE_S * 1000)).toBe(true);
+      const r = await running;
+      expect([r.status, r.outcome]).toEqual(["timeout", "timeout"]);
+      expect(alive(grandchild)).toBe(false); // the child holding the pipe is gone too
+      expect(timers.size).toBe(0);
+      expect(existsSync(join(s.stateDir, "locks", "demo.bugfix.pid"))).toBe(false);
+      expect(sent()).toContain("[demo] urgent · TypeError in checkout: not fixed: needs you (ran out of time)");
+    },
+    30_000,
+  );
+
+  test("killed mid-run / host restart: hung lock taken over, dead run closed and reported, leftovers swept", async () => {
+    const s = setup();
+    const dead = record({ status: "running", outcome: "", started_at: Date.now() - 3 * 3600_000, ended_at: null });
+    const l = ledgerOf(s);
+    l.upsertRun(dead);
+    l.close();
+    mkdirSync(join(s.stateDir, "worktrees", "demo", dead.run_id), { recursive: true });
+    // the lock's pid is alive (a reused pid after a restart, or a hung run) but older than the job's hard limit
+    mkdirSync(join(s.stateDir, "locks"), { recursive: true });
+    const lock = join(s.stateDir, "locks", "demo.bugfix.pid");
+    writeFileSync(lock, String(process.pid));
+    utimesSync(lock, new Date(Date.now() - 3 * 3600_000), new Date(Date.now() - 3 * 3600_000));
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect(r.outcome).toBe("released");
+    const after = ledgerOf(s);
+    expect(after.getRun(dead.run_id)?.status).toBe("abandoned");
+    after.close();
+    // a dead bug-fix run is counted in the digest, not sent at once
+    expect(sent()).not.toContain("the run died without finishing");
+    expect(existsSync(join(s.stateDir, "worktrees", "demo", dead.run_id))).toBe(false);
+  });
+
+  test("duplicate trigger: two starts at once give one run", async () => {
+    const s = setup();
+    script("fix");
+    const both = await Promise.all([run(s, "bugfix"), run(s, "bugfix")]);
+    expect(both.map((b) => b.outcome).sort()).toEqual(["already_running", "released"]);
+    expect(calls()).toHaveLength(1);
+    expect(originLog(s).match(/guard the null plan/g)).toHaveLength(1);
+  });
+
+  test("quota: no failure report, every agent start of the machine waits, status says why", async () => {
+    const s = setup();
+    script("quota");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome, r.exit, r.report?.lane]).toEqual(["skipped", "quota", 0, "sent"]);
+    const next = await run(s, "feature");
+    expect([next.outcome, next.exit]).toEqual(["quota_wait", 0]);
+    expect(calls()).toHaveLength(1); // no second agent session
+    // the urgent run it stopped ends its incident with "stopped"; the held feature run sends nothing
+    expect(sent()).toContain("TypeError in checkout: stopped: model quota ran out; agent starts paused");
+    expect(sent().match(/\[demo\]/g)).toHaveLength(2);
+    const last = JSON.parse(readFileSync(join(s.stateDir, "last", "demo.feature.json"), "utf8"));
+    expect(last.outcome).toBe("quota_wait");
+    // the urgent issue it claimed is given back, not marked blocked, so a later run takes it again
+    const release = watchLog.filter((w) => w.path === "/v1/urgent/release");
+    expect(release.map((w) => [w.body.issue, w.body.actor])).toEqual([["DEMO-7", "demo-bugfix@testhost"]]);
+    expect(watchLog.some((w) => w.body.state === "blocked")).toBe(false);
+    // dead-man check-ins: one `ok` per start of a scheduled job, held starts included
+    expect(checkIns.map((c) => [c.monitor_slug, c.status, c.message])).toEqual([
+      ["autopilot-demo-bugfix", "ok", "skipped/quota"],
+      ["autopilot-demo-feature", "ok", "skipped/quota_wait"],
+    ]);
+    expect(checkIns[0]?.monitor_config).toEqual({
+      schedule: "13 1 * * *",
+      timezone: "UTC",
+      checkin_margin: 120,
+      max_runtime: 120,
+    });
+    // job inventory for the hub: sent once (the second start changed nothing), every job with its schedule
+    expect(inventories).toHaveLength(1);
+    const inv = inventories[0]!.props as {
+      product: string;
+      paused: boolean;
+      jobs: { id: string; cron: string | null }[];
+    };
+    expect([inv.product, inv.paused]).toEqual(["demo", false]);
+    expect(inv.jobs.find((j) => j.id === "bugfix")?.cron).toBe("13 1 * * *");
+    expect(JSON.parse(readFileSync(join(s.stateDir, "jobs", "demo.json"), "utf8")).hash).toBeString();
+  });
+
+  test("agent host lost the session: the urgent claim is given back, not left blocked", async () => {
+    // lostQuietS 1: the runner's wait for the lost turn and its one retry (also lost) stay short
+    const s = setup({
+      agent: {
+        command: `bun ${join(here, "test", "fake-agent.ts")} {prompt_file} {usage_file} {max_turns}`,
+        lostQuietS: 1,
+      },
+    });
+    script("lost");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["failed", "agent_error"]);
+    const release = watchLog.filter((w) => w.path === "/v1/urgent/release");
+    expect(release.map((w) => [w.body.issue, w.body.actor])).toEqual([["DEMO-7", "demo-bugfix@testhost"]]);
+    expect(watchLog.some((w) => w.body.state === "blocked")).toBe(false);
+  });
+
+  test("quota on an older watch (no release endpoint): the claim falls back to blocked, nothing crashes", async () => {
+    const s = setup();
+    fake.oldWatch = true;
+    script("quota");
+    const r = await run(s, "bugfix");
+    expect([r.outcome, r.exit]).toEqual(["quota", 0]);
+    expect(watchLog.filter((w) => w.body.state === "blocked").map((w) => w.path)).toEqual(["/v1/issues/DEMO-7/work"]);
+  });
+
+  test("machine cap: with every agent-run lease held by live runs a start waits, then ends busy, silent", async () => {
+    const s = setup({ maxAgentRuns: 1 });
+    let now = 0;
+    const leaseClock = {
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+    };
+    const held = acquireLease(s, 60_000);
+    expect(held).not.toBeNull();
+    expect(acquireLease(s, 60_000)).toBeNull();
+    script("fix");
+    try {
+      const r = await runJob(s, "bugfix", { env, leaseClock });
+      expect([r.status, r.outcome, r.exit]).toEqual(["skipped", "busy", 0]);
+      expect(now).toBeGreaterThan(0);
+      expect([existsSync(join(fakeDir, "calls.jsonl")), sent()]).toEqual([false, ""]);
+    } finally {
+      held?.();
+    }
+    // a lease past its holder's limit (or of a dead pid) is taken over
+    writeFileSync(join(s.stateDir, "leases", "0.pid"), `${process.pid} ${Date.now() - 1}`);
+    const again = await run(s, "bugfix");
+    expect(again.outcome).toBe("released");
+    expect(readdirSync(join(s.stateDir, "leases"))).toEqual([]);
+  });
+
+  test("agent-lease cap: one host value; a product's own number only lowers its share", () => {
+    const hostFile = join(root, "host-cap.env");
+    writeFileSync(hostFile, "# host policy\nKIT_MAX_AGENT_RUNS=6\n");
+    const host = { KIT_HOST_ENV: hostFile };
+    expect(agentRuns(undefined, host)).toEqual({ maxAgentRuns: 6, agentShare: 6, agentCapFrom: "host" });
+    expect(agentRuns(2, host)).toEqual({ maxAgentRuns: 6, agentShare: 2, agentCapFrom: "host" });
+    expect(agentRuns(10, host)).toEqual({ maxAgentRuns: 6, agentShare: 6, agentCapFrom: "host" });
+    expect(agentRuns(4, { ...host, KIT_MAX_AGENT_RUNS: "3" }).maxAgentRuns).toBe(3); // the environment wins
+    // no host value: the product's number (default 2) is the cap, as before
+    expect(agentRuns(undefined, { KIT_HOST_ENV: join(root, "none.env") })).toEqual({
+      maxAgentRuns: 2,
+      agentShare: 2,
+      agentCapFrom: "product",
+    });
+    expect(agentRuns(5, { KIT_HOST_ENV: join(root, "none.env") }).maxAgentRuns).toBe(5);
+  });
+
+  test("agent leases: every product tries every host lease; its own share caps only its own runs", () => {
+    const hostFile = join(root, "host-cap4.env");
+    writeFileSync(hostFile, "KIT_MAX_AGENT_RUNS=4\n");
+    {
+      // a product left on the default 2 used to try leases 0-1 only, which products with 4-6 filled first
+      const small = { ...setup(), ...agentRuns(2, { KIT_HOST_ENV: hostFile }) };
+      const big = { ...small, product: "other", agentShare: 4 };
+      expect([small.maxAgentRuns, small.agentShare]).toEqual([4, 2]);
+      const other1 = acquireLease(big, 60_000);
+      const leases = join(small.stateDir, "leases");
+      // a lease written by an older runner (no product field) counts for the machine only
+      writeFileSync(join(leases, "1.pid"), `${process.pid} ${Date.now() + 60_000}`);
+      const mine1 = acquireLease(small, 60_000);
+      expect(mine1).not.toBeNull();
+      expect(readFileSync(join(leases, "2.pid"), "utf8")).toEndWith(" demo");
+      expect(productLeases(small)).toBe(1);
+      const mine2 = acquireLease(small, 60_000);
+      expect(mine2).not.toBeNull(); // lease 3: above the product's own number, below the host's
+      expect(acquireLease(small, 60_000)).toBeNull(); // its share (2) is held
+      mine2?.();
+      const other2 = acquireLease(big, 60_000);
+      expect(other2).not.toBeNull();
+      expect(acquireLease(small, 60_000)).toBeNull(); // the machine is full
+      for (const r of [other1, other2, mine1]) r?.();
+    }
+  });
+
+  test("busy start: recorded, retried after 30 min until a lease frees; busy for 6 h = one failed row", async () => {
+    const s = setup({ maxAgentRuns: 1 });
+    let now = 0;
+    const leaseClock = {
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+    };
+    const held = acquireLease({ ...s, product: "other" }, 60_000);
+    script("fix");
+    const busy = await runJob(s, "bugfix", { env, leaseClock });
+    expect([busy.status, busy.outcome, busy.exit]).toEqual(["skipped", "busy", 0]);
+    expect(busy.detail).toContain("agent-session leases of this machine are taken");
+    expect(busy.detail).toMatch(/retry 1 at \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      // the start is in the ledger (it used to be discarded) and reported to nobody
+      expect(ledger.getRun(busy.runId)).toMatchObject({ status: "skipped", outcome: "busy", job: "bugfix" });
+    } finally {
+      ledger.close();
+    }
+    expect(sent()).toBe("");
+    const marker = readMarker(s, "bugfix");
+    expect(marker).toMatchObject({ job: "bugfix", busy: 1, run_id: busy.runId });
+    // not due yet: nothing starts
+    expect(await retryBusy(s, { env, leaseClock })).toEqual([]);
+    // due and still busy: a second recorded skip, the next try 30 min later
+    const due = (marker?.next_at ?? 0) + 1;
+    const again = await retryBusy(s, { env, leaseClock }, due);
+    expect(again).toMatchObject([{ job: "bugfix", run_status: "skipped", outcome: "busy" }]);
+    expect(readMarker(s, "bugfix")?.busy).toBe(2);
+    // a lease is free at the next due time: the retry runs the job and clears the marker
+    held?.();
+    const m2 = readMarker(s, "bugfix");
+    const ran = await retryBusy(s, { env, leaseClock }, (m2?.next_at ?? 0) + 1);
+    expect(ran).toMatchObject([{ job: "bugfix", run_status: "ok", outcome: "released" }]);
+    expect(readMarker(s, "bugfix")).toBeNull();
+
+    // busy for the whole window: one failed row (the hub shows it), exit 0 for the scheduler, marker gone
+    const held2 = acquireLease({ ...s, product: "other" }, 60_000);
+    try {
+      const first = await runJob(s, "bugfix", { env, leaseClock });
+      expect(first.outcome).toBe("busy");
+      const m = readMarker(s, "bugfix");
+      const path = join(s.stateDir, "retry", "demo.bugfix.json");
+      writeFileSync(
+        path,
+        JSON.stringify({ ...m, first_at: Date.now() - RETRY_FOR_MS + RETRY_EVERY_MS / 2, next_at: 0 }),
+      );
+      const [last] = await retryBusy(s, { env, leaseClock });
+      expect(last).toMatchObject({ job: "bugfix", run_status: "failed", outcome: "busy" });
+      expect(last?.detail).toContain("retried every 30 min for 6 h");
+      expect(readMarker(s, "bugfix")).toBeNull();
+      const r = await runJob(s, "bugfix", { env, leaseClock });
+      expect(r.exit).toBe(0);
+      expect(readMarker(s, "bugfix")?.busy).toBe(1); // a new episode
+    } finally {
+      held2?.();
+    }
+    // the schedule carries the retry entry (offset minute per product, the longest job's limit)
+    const entry = (schedule(s).data.entries as { id: string; cron: string; command: string; timeoutS: number }[]).find(
+      (e) => e.id === "demo-retry",
+    );
+    expect(entry?.command).toEndWith("autopilot/src/main.ts retry");
+    expect(entry?.cron).toMatch(/^(\d+),(\d+) \* \* \* \*$/);
+  });
+
+  test("base moved during the run: rebased and gated again; a conflicting move stops before any merge", async () => {
+    const s = setup();
+    script("race-clean");
+    const r = await run(s, "bugfix");
+    expect(r.outcome).toBe("released");
+    const gates = readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full/gm) ?? [];
+    expect(gates).toHaveLength(2); // proved on the old base, then on the combined tree
+    expect(originLog(s)).toContain("concurrent work");
+    expect(originLog(s)).toContain("guard the null plan");
+
+    const c = setup();
+    script("race-conflict", "noop"); // the rebase session cannot resolve it either
+    const clash = await run(c, "bugfix");
+    expect([clash.status, clash.outcome, clash.record?.pr_url]).toEqual(["failed", "merge_conflict", null]);
+    expect(originLog(c)).not.toContain("guard the null plan");
+    expect(git(c.repoDir, "branch", "--list", "ap/bugfix/*").stdout.toString()).toContain(clash.runId);
+    expect(sent()).toContain("[demo] urgent · TypeError in checkout: not fixed: needs you (the base moved");
+  });
+
+  test("a conflicting base move gets one rebase session and a new gate; a lessons-only clash settles without one", async () => {
+    const s = setup();
+    script("race-conflict", "rebase-resolve");
+    const r = await run(s, "bugfix");
+    expect(r.outcome).toBe("released");
+    expect(calls().map((c) => c.scenario)).toEqual(["race-conflict", "rebase-resolve"]);
+    expect(calls()[1]?.prompt).toContain("git rebase origin/main");
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full/gm)).toHaveLength(2);
+    expect(originLog(s)).toContain("guard the null plan");
+    expect(git(s.repoDir, "show", "origin/main:README.md").stdout.toString()).toBe("someone else\nagent version\n");
+
+    // the run only noted a lesson and main rewrote it meanwhile: nothing left to merge, not a merge conflict
+    const l = setup();
+    script("race-lessons");
+    const lessons = await run(l, "bugfix");
+    expect([lessons.status, lessons.outcome, lessons.record?.pr_url]).toEqual(["ok", "no_change", null]);
+    expect(lessons.detail).toContain("main already holds this change");
+    expect(calls()).toHaveLength(1); // no rebase session for housekeeping
+  });
+
+  test("kill switch set while a run is going: nothing is merged or deployed", async () => {
+    const s = setup();
+    script("pause");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome, r.exit]).toEqual(["skipped", "paused", 0]);
+    expect(originLog(s)).not.toContain("guard the null plan");
+    expect(existsSync(join(fakeDir, "verified"))).toBe(false);
+    expect(git(s.repoDir, "branch", "--list", "ap/bugfix/*").stdout.toString()).toContain(r.runId);
+  });
+
+  test("daily spend cap: no agent session once reached; the owner hears it once", async () => {
+    const s = setup({ dailyBudgetUsd: 0.2 });
+    script("fix");
+    expect((await run(s, "bugfix")).outcome).toBe("released"); // $0.25 booked
+    const capped = await run(s, "feature");
+    expect([capped.status, capped.outcome, capped.report?.lane]).toEqual(["skipped", "over_budget", "sent"]);
+    expect(sent()).toContain("[demo] feature · needs you: daily spend cap reached");
+    expect((await run(s, "feature")).report?.lane).toBe("repeat");
+    expect(calls()).toHaveLength(1);
+  });
+});
+
+describe("reporting", () => {
+  test("every message starts with the project and stays under the cap, whatever the agent wrote", () => {
+    const s = setup();
+    const long = "x".repeat(5000);
+    for (const r of [
+      record({ status: "failed", outcome: "deploy_failed", detail: long, summary: long }),
+      record({ outcome: "merged", action: long, summary: `line one\nline two\n${long}` }),
+      record({ kind: "release", job: "release", outcome: "released", pr_url: "https://git.example/pull/3" }),
+    ]) {
+      const text = compose(s, r, classify(r) ?? "ok");
+      expect(text).toStartWith(`[demo] ${r.job} · `);
+      expect(text.length).toBeLessThanOrEqual(600);
+      expect(text.split("\n").length).toBeLessThanOrEqual(6);
+      expect(text.split("\n").at(-1)).toStartWith("details: ");
+    }
+    const [failed, ask, shipped, routine, skipped, bugfix] = [
+      record({ job: "feature", kind: "feature", status: "timeout", outcome: "timeout" }),
+      record({ kind: "feature", outcome: "merged", action: "needs: owner(identity) Pass the 2FA to set the key." }),
+      record({ kind: "release", outcome: "released" }),
+      record({ outcome: "released" }),
+      record({ status: "skipped", outcome: "host_lacks_capability" }),
+      record({ status: "failed", outcome: "gate_failed" }),
+    ].map(classify);
+    expect([failed, ask, shipped, routine, skipped, bugfix]).toEqual([null, "needs you", "ok", null, null, null]);
+    // an untagged ask (a proposal for another job, an operator step) is handed off, never "needs you"
+    expect(classify(record({ kind: "feature", outcome: "merged", action: "Set the key." }))).toBeNull();
+    expect(
+      compose(
+        { ...s, report: { ...s.report, phrases: { timeout: "hết giờ" } } },
+        record({ outcome: "timeout" }),
+        "failed",
+      ),
+    ).toStartWith("[demo] bugfix · failed: hết giờ");
+  });
+
+  test("idle insights stay quiet; scheduled release failures are counted in the digest", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const now = Date.now();
+    try {
+      const idle = record({ job: "insights", kind: "insights", action: "Nothing to do." });
+      const failure = record({ job: "release", kind: "release", status: "failed", outcome: "deploy_failed" });
+      const blocked = record({ job: "bugfix", status: "failed", outcome: "human_needed", action: "Set the key." });
+      for (const [i, r] of [idle, failure, failure, blocked].entries()) {
+        const run = { ...r, run_id: `report-${i}`, ended_at: now };
+        ledger.upsertRun(run);
+        expect((await reportRun(ledger, s, run, "", { env, now })).lane).toBe("silent");
+      }
+      expect(sent()).toBe("");
+      const daily = await digest(ledger, s, { env, now: now + 1000 });
+      expect(daily.text).toContain("release deploy_failed ×2");
+      expect(daily.text).toContain("bugfix human_needed ×1");
+      expect(sent()).toBe(daily.text);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("needs you is sent at once; quiet hours hold it; webhook sink; digest and fleet digest", async () => {
+    const s = setup({
+      report: { sinks: [{ type: "webhook", urlEnv: "HOOK_URL" }], quietHours: "22:00-07:00", timezone: "UTC" },
+    });
+    const ledger = Ledger.open(s.stateDir);
+    const night = Date.UTC(2026, 0, 5, 23, 30);
+    const morning = Date.UTC(2026, 0, 6, 7, 5);
+    const ask = record({
+      job: "feature",
+      kind: "feature",
+      outcome: "merged",
+      action: "needs: owner(money) Approve the Stripe plan price.",
+      summary: "Checkout fixed.",
+      ended_at: night,
+    });
+    for (const r of [
+      ask,
+      record({
+        job: "feature",
+        kind: "feature",
+        outcome: "pr_open",
+        pr_url: "https://git.example/pull/8",
+        ended_at: night,
+      }),
+      record({ outcome: "released", summary: "Fixed the avatar upload.", ended_at: night }),
+      record({ outcome: "no_change", ended_at: night }),
+      record({ product: "other", outcome: "no_change", ended_at: night }),
+    ]) {
+      ledger.upsertRun({ ...r, started_at: night - 60_000 });
+      const lane = (await reportRun(ledger, s, r, "", { env, now: night })).lane;
+      expect(lane).toBe(r === ask ? "held" : "silent");
+    }
+    expect(hookLog).toHaveLength(0);
+
+    const d = await digest(ledger, s, { env, now: morning });
+    expect(hookLog.map((h) => h.text?.split("\n")[0])).toEqual([
+      "[demo] feature · needs you: merged",
+      "[demo] daily · needs you: 4 runs, 1 shipped, 1 to review",
+    ]);
+    expect(hookLog[0]).toMatchObject({ product: "demo", severity: "needs you", content: hookLog[0]?.text });
+    expect(hookLog[0]?.text).toContain("do: needs: owner(money) Approve the Stripe plan price.");
+    expect(d.text.split("\n")).toEqual([
+      "[demo] daily · needs you: 4 runs, 1 shipped, 1 to review",
+      "do: review https://git.example/pull/8",
+      "changed: Fixed the avatar upload.",
+      expect.stringMatching(/^details: .*digest-2026-01-06\.md$/),
+    ]);
+    // nothing new since the last digest: no message
+    expect(await digest(ledger, s, { env, now: morning + 60_000 })).toEqual({ sent: false, text: "" });
+    expect(hookLog).toHaveLength(2);
+
+    const f = await fleetDigest(ledger, s, { env, now: morning });
+    expect(f.text.split("\n")).toEqual([
+      "[fleet] daily · needs you: 2 products, 5 runs, $2.50",
+      "[demo] 2 shipped · 2 needs you",
+      "quiet: other",
+    ]);
+    ledger.close();
+    expect(readFileSync(join(s.stateDir, "reports", "demo.log"), "utf8")).toContain("[demo] daily · needs you");
+  });
+});
+
+test("merge command gets the run's remaining time (a product merge may wait for its own checks)", async () => {
+  const seen: { cmd: string; timeoutS?: number }[] = [];
+  const exec = async (cmd: string[], opts?: { timeoutS?: number }) => {
+    seen.push({ cmd: cmd.join(" "), timeoutS: opts?.timeoutS });
+    return { code: 0, stdout: "abc123", stderr: "" };
+  };
+  const s = { pr: { merge: "wait-checks r {url} && gh pr merge {url} --squash" }, baseBranch: "main" };
+  const job = { kind: "bugfix" };
+  // biome-ignore lint/suspicious/noExplicitAny: minimal Settings/Worktree/Job shapes for mergePr
+  await mergePr(s as any, exec, { dir: "/tmp", branch: "b" } as any, "https://x/pull/1", job as any, 2400);
+  expect(seen[0]?.cmd).toContain("wait-checks r 'https://x/pull/1'");
+  expect(seen[0]?.timeoutS).toBe(2400);
+  seen.length = 0;
+  // biome-ignore lint/suspicious/noExplicitAny: same
+  await mergePr(s as any, exec, { dir: "/tmp", branch: "b" } as any, "https://x/pull/1", job as any);
+  expect(seen[0]?.timeoutS).toBe(300);
+});
+
+test("a bugfix merge refused as rebase falls back to squash on any forge (kit forge code or GitHub text)", async () => {
+  for (const refusal of [
+    "merge-style-not-allowed: POST /repos/acme/app/pulls/1/merge: HTTP 405: rebase is not allowed",
+    "GraphQL: Rebase merges are not allowed on this repository",
+  ]) {
+    const seen: string[] = [];
+    const exec = async (cmd: string[]) => {
+      const line = cmd.join(" ");
+      seen.push(line);
+      if (line.includes("'--rebase'")) return { code: 1, stdout: "", stderr: refusal };
+      return { code: 0, stdout: "abc123", stderr: "" };
+    };
+    const s = { pr: { merge: "forge pr merge {url} {strategy}" }, baseBranch: "main" };
+    // biome-ignore lint/suspicious/noExplicitAny: minimal Settings/Worktree/Job shapes for mergePr
+    await mergePr(s as any, exec, { dir: "/tmp", branch: "b" } as any, "https://x/pulls/1", { kind: "bugfix" } as any);
+    expect(seen.slice(0, 2).map((l) => l.includes("'--squash'"))).toEqual([false, true]);
+  }
+  // a required status missing on the head: squash would be refused too, so no fallback
+  for (const refusal of [
+    "status-checks-missing: POST /repos/acme/app/pulls/1/merge: HTTP 405: Not all required status checks successful",
+    "merge-style-not-allowed: POST /repos/acme/app/pulls/1/merge: HTTP 405: Not all required status checks successful",
+  ]) {
+    const seen: string[] = [];
+    const exec = async (cmd: string[]) => {
+      seen.push(cmd.join(" "));
+      return { code: 1, stdout: "", stderr: refusal };
+    };
+    const s = { pr: { merge: "forge pr merge {url} {strategy}" }, baseBranch: "main" };
+    // biome-ignore lint/suspicious/noExplicitAny: minimal Settings/Worktree/Job shapes for mergePr
+    const run = mergePr(s as any, exec, { dir: "/tmp", branch: "b" } as any, "https://x/pulls/1", {
+      kind: "bugfix",
+    } as any);
+    await expect(run).rejects.toThrow("required status checks");
+    expect(seen).toHaveLength(1);
+  }
+  // any other merge failure is not retried
+  const exec = async () => ({ code: 1, stdout: "", stderr: "not-mergeable: conflict" });
+  // biome-ignore lint/suspicious/noExplicitAny: same
+  const loose = (v: unknown) => v as any;
+  const s = loose({ pr: { merge: "forge pr merge {url} {strategy}" }, baseBranch: "main" });
+  const run = mergePr(s, exec, loose({ dir: "/tmp", branch: "b" }), "https://x/pulls/1", loose({ kind: "bugfix" }));
+  await expect(run).rejects.toThrow("not-mergeable");
+});
+
+test("the runner never bypasses git hooks (owner rule; a host git may refuse it outright)", () => {
+  const src = join(import.meta.dir, "src");
+  for (const f of readdirSync(src).filter((x) => x.endsWith(".ts"))) {
+    const text = readFileSync(join(src, f), "utf8");
+    expect([f, /--no-verify|core\.hooksPath|LEFTHOOK=0|HUSKY=0/.test(text)]).toEqual([f, false]);
+  }
+});
+
+test("small contracts: trailers, schedules, usage shapes, config errors", () => {
+  // a push runs the product's pre-push hook (full check, maybe a native lane): it gets the run's remaining time
+  expect(pushBudgetS(1_000_000 + 1_800_000, 1_000_000)).toBe(1800);
+  expect(pushBudgetS(1_000_000 + 60_000, 1_000_000)).toBe(300);
+  expect(pushBudgetS(1_000_000 - 5_000, 1_000_000)).toBe(300);
+  // PR title (= squash subject on main): the first non-housekeeping commit; a product's PR landed as `docs: lessons`
+  expect(prSubject(["docs: lessons", "release: 1.10.2"])).toBe("release: 1.10.2");
+  expect(prSubject(["docs(autopilot): lessons", "fix(x): y", "docs: lessons"])).toBe("fix(x): y");
+  expect(prSubject(["autopilot(feature): uncommitted work of run 01X", "feat: z"])).toBe("feat: z");
+  expect(prSubject(["docs: lessons"])).toBe("docs: lessons");
+  expect(prSubject(["docs: lessons learned page for users", "x"])).toBe("docs: lessons learned page for users");
+  expect(prSubject([""])).toBe("");
+  // quota: the host's reserved exit code, then a JSON result (usage file or last stdout line), then phrases
+  const q = (code: number, stdout = "", output = stdout, usage = "") =>
+    quotaSignal({ code, stdout, output, usage }, [75]);
+  expect(q(75)).toBe("exit 75");
+  expect(q(1, "", "", JSON.stringify({ failure_reason: "rate_limit" }))).toBe("json failure_reason rate_limit");
+  expect(q(1, `x\n${JSON.stringify({ type: "result", is_error: true, api_error_status: 429 })}`)).toBe(
+    "json status 429",
+  );
+  expect(q(1, "", "", JSON.stringify({ failure_reason: "overloaded" }))).toBeNull();
+  expect(q(1, "API Error: 429 rate_limit_error")).toBe("phrase");
+  expect([q(0, "API Error: 429 rate_limit_error"), q(2, "tests failed")]).toEqual([null, null]);
+  expect(parseFixes("fix\n\nFixes: DEMO-7, WEB-12\nfixes: demo-7")).toEqual(["DEMO-7", "WEB-12"]);
+  expect(["daily 01:13", "weekly mon 20:30", "hourly :07", "every 15m", "5 4 * * *"].map(toCron)).toEqual([
+    "13 1 * * *",
+    "30 20 * * 1",
+    "7 * * * *",
+    "*/15 * * * *",
+    "5 4 * * *",
+  ]);
+  for (const bad of ["every 45m", "every 60m", "every 90m"]) expect(() => toCron(bad)).toThrow("must divide 60");
+  expect(
+    parseUsage('{"total_cost_usd":1.5,"num_turns":4,"usage":{"input_tokens":10,"cache_read_input_tokens":7}}'),
+  ).toMatchObject({
+    cost_usd: 1.5,
+    turns: 4,
+    input_tokens: 10,
+    cache_read_tokens: 7,
+  });
+  expect(parseUsage("not json")).toBeNull();
+  const s = setup();
+  // self-handling off whatever this host has (`<stateDir>/FOLLOWUP` of the default state dir turns it on)
+  const off = { KIT_AUTOPILOT_FOLLOWUP: "0" };
+  expect(() => resolveSettings({ autopilot: { product: "demo", jobs: ["bugfix", "bugfix"] } }, s.repoDir, off)).toThrow(
+    "duplicate",
+  );
+  expect(() => resolveSettings({ autopilot: { product: "Demo App" } }, s.repoDir, off)).toThrow("[a-z0-9-]");
+  // Merge on a green gate is the default for coding jobs; jobs that need a review keep a PR.
+  const jobs = resolveSettings({ autopilot: { product: "demo", jobs: ["feature", "custom"] } }, s.repoDir, off).jobs;
+  expect(jobs.map((j) => [j.merge, j.deploy])).toEqual([
+    ["auto", true],
+    ["pr", false],
+  ]);
+});
+
+// The platform template exists only in the kit checkout, not in a product's `kit/core/autopilot` copy.
+const platformPrompt = join(here, "..", "..", "templates", "platform", "autopilot", "prompts", "service-care.md");
+test.skipIf(!existsSync(platformPrompt))(
+  "platform service-care prompt: buildq inbox, watch issues, logs; bugfix reads server logs",
+  () => {
+    const p = readFileSync(platformPrompt, "utf8");
+    expect(p.length).toBeLessThan(6 * 1024);
+    for (const step of ["feedback list --new --json", "--fixed-in", "/v1/issues?project=", "error logs", "Fixes: "])
+      expect(p).toContain(step);
+    expect(readFileSync(join(here, "prompts", "bugfix.md"), "utf8")).toContain("server logs");
+  },
+);
+
+test("support job: daily intake behind the zero-token precheck; prompts point to the support standards", () => {
+  const s = setup();
+  const [job] = resolveSettings({ autopilot: { product: "demo", jobs: ["support"] } }, s.repoDir).jobs;
+  expect(job).toMatchObject({ kind: "support", merge: "auto", deploy: true });
+  expect(job?.precheck).toContain("kit/core/feedback/src/report/support-precheck.ts");
+  const read = (name: string) => readFileSync(join(here, "prompts", `${name}.md`), "utf8");
+  const p = read("support");
+  expect(p.length).toBeLessThan(6 * 1024);
+  for (const step of ["1. Intake", "2. Correlate", "3. Triage", "4. Reply", "5. Close", "support-noise.md"])
+    expect(p).toContain(step);
+  expect(read("bugfix")).toContain("support.md");
+  expect(read("feature")).toContain("re-measure");
+  expect(read("insights")).toContain("product-decisions.md");
+  // look at real sessions before changing a flow: replays, capped, skipped silently without recordings
+  for (const name of ["feature", "insights"]) {
+    expect(read(name)).toContain("watch replay <session> -p <project> --agent");
+    expect(read(name)).toContain("at most 3");
+    expect(read(name)).toContain("skip");
+  }
+  // `reporting.md` rule 1: prompts never send messages themselves.
+  for (const name of ["support", "bugfix", "feature", "insights"])
+    expect(read(name)).not.toMatch(/notify|telegram|webhook|chat/i);
+});
+
+test("urgent precheck: runs only for an unclaimed urgent issue or a failing health URL (rule 14)", async () => {
+  const seen: string[] = [];
+  const answer = (issues: unknown[] | null, status = 200, healthy = true) =>
+    (async (input: string | URL | Request) => {
+      const url = String(input);
+      seen.push(url);
+      if (!url.includes("/v1/urgent")) return new Response("", { status: healthy ? 200 : 503 });
+      return new Response(JSON.stringify(issues === null ? {} : { issues }), { status });
+    }) as typeof fetch;
+  const watch = { url: "http://watch.test/", project: "acme", token: "t" };
+  expect((await urgentPrecheck(watch, [], answer([]))).code).toBe(1);
+  expect((await urgentPrecheck(watch, [], answer([{ short_id: "ACME-7" }]))).code).toBe(0);
+  expect(seen.at(-1)).toBe("http://watch.test/v1/urgent?project=acme&unclaimed=1&limit=10");
+  expect((await urgentPrecheck(watch, [], answer(null))).code).toBe(2);
+  expect((await urgentPrecheck(watch, [], answer([], 500))).code).toBe(2);
+  expect((await urgentPrecheck({ ...watch, token: undefined }, [], answer([]))).code).toBe(2);
+  // An outage runs the fix even when watch has nothing urgent yet.
+  expect((await urgentPrecheck(watch, ["https://acme.test/health"], answer([], 200, false))).code).toBe(0);
+  expect((await urgentPrecheck(watch, ["https://acme.test/health"], answer([], 200, true))).code).toBe(1);
+  // the product's own project token wins over the runner's write token
+  const s = resolveSettings({ autopilot: { product: "acme" } }, root, {});
+  expect(precheckToken(s, { WATCH_TOKEN: "own", WATCH_WRITE_TOKEN: "w" })).toBe("own");
+  expect(precheckToken(s, { WATCH_WRITE_TOKEN: "w" })).toBe("w");
+});
+
+describe("release contract (docs/standards/release-contract.md)", () => {
+  const originMain = (s: Settings) =>
+    git(join(s.repoDir, "..", "origin.git"), "log", "--format=%s", "main")
+      .stdout.toString()
+      .trim()
+      .split("\n");
+
+  test("preflight: a machine that cannot release leaves the PR open and merges nothing", async () => {
+    const s = setup();
+    writeFileSync(join(fakeDir, "preflight-fails"), "1");
+    script("fix");
+    const before = originMain(s);
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["failed", "preflight_failed"]);
+    expect(r.detail).toContain("release preflight (env): release-origin");
+    expect(r.record?.pr_url).toBe("https://git.example/acme/demo/pull/12");
+    expect(originMain(s)).toEqual(before);
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).toContain("doctor release --job bugfix");
+    // a job that does not deploy never runs the preflight
+    const quiet = setup({ jobs: [{ id: "feature", kind: "feature", deploy: false }] });
+    writeFileSync(join(fakeDir, "preflight-fails"), "1");
+    script("fix");
+    expect((await run(quiet, "feature")).outcome).toBe("merged");
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).not.toContain("doctor release");
+  });
+
+  test("merge needs kit/gate-full on the exact head: missing = a cached full gate posts it; green = reused", async () => {
+    const gates = () => readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full.*$/gm) ?? [];
+    const s = setup();
+    writeFileSync(join(fakeDir, "gate-status"), "none\n");
+    script("fix");
+    expect((await run(s, "bugfix")).outcome).toBe("released");
+    expect(gates()).toEqual([AFFECTED, `${AFFECTED} [status]`]);
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).toMatch(
+      /^forge status get [0-9a-f]{40} --context kit\/gate-full/m,
+    );
+    expect(readFileSync(join(fakeDir, "gate-status"), "utf8").trim()).toBe("success");
+
+    const green = setup();
+    writeFileSync(join(fakeDir, "gate-status"), "success\n");
+    script("fix");
+    expect((await run(green, "bugfix")).outcome).toBe("released");
+    expect(gates()).toEqual([AFFECTED]);
+
+    // a product on an older kit gates without posting: the runner posts the green status itself
+    const old = setup();
+    writeFileSync(join(fakeDir, "gate-status"), "none\n");
+    writeFileSync(join(fakeDir, "gate-status-old-kit"), "1");
+    script("fix");
+    expect((await run(old, "bugfix")).outcome).toBe("released");
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).toMatch(
+      /^forge status set [0-9a-f]{40} --state success --context kit\/gate-full --description .*autopilot bugfix run/m,
+    );
+    expect(readFileSync(join(fakeDir, "gate-status"), "utf8").trim()).toBe("success");
+
+    // a red pre-merge gate stops before the merge
+    const red = setup();
+    writeFileSync(join(fakeDir, "gate-status"), "failure\n");
+    script("fix");
+    const before = originMain(red);
+    writeFileSync(join(fakeDir, "gate-fails-on-status"), "1");
+    const r = await run(red, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["failed", "gate_failed"]);
+    expect(originMain(red)).toEqual(before);
+  });
+
+  test("merge freeze: no merge while another release of the product holds the lock", async () => {
+    const s = setup();
+    script("fix");
+    const sleeper = Bun.spawn(["sleep", "60"]);
+    onTestFinished(() => sleeper.kill());
+    mkdirSync(join(s.stateDir, "locks"), { recursive: true });
+    writeFileSync(join(s.stateDir, "locks", "demo._release.pid"), `${sleeper.pid} ${Date.now()}`);
+    const before = originMain(s);
+    process.env.KIT_AUTOPILOT_RELEASE_WAIT_S = "1";
+    onTestFinished(() => {
+      delete process.env.KIT_AUTOPILOT_RELEASE_WAIT_S;
+    });
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["failed", "deploy_failed"]);
+    expect(r.detail).toContain("merge freeze; lock busy");
+    expect(originMain(s)).toEqual(before);
+    // the holder is gone: the next run merges and releases, and the lock is free again afterwards
+    sleeper.kill();
+    await sleeper.exited;
+    script("fix");
+    expect((await run(s, "bugfix")).outcome).toBe("released");
+    expect(existsSync(join(s.stateDir, "locks", "demo._release.pid"))).toBe(false);
+  });
+
+  test("a green gate that rewrites a tracked file: the runner commits it once, as housekeeping, and ships", async () => {
+    const s = setup();
+    writeFileSync(join(fakeDir, "gate-dirties"), "1");
+    script("fix");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "released"]);
+    const log = originMain(s);
+    expect(log.some((l) => l.startsWith("autopilot(bugfix): files the gate regenerated (README.md)"))).toBe(true);
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full/gm)?.length).toBe(2);
+    expect(prSubject(["autopilot(bugfix): files the gate regenerated (a.ts)", "fix: real"])).toBe("fix: real");
+  });
+
+  test("deploy exit codes name the class: env, transient, rolled back", async () => {
+    expect(exitClass(127)).toContain("env");
+    expect(exitClass(3)).toContain("env");
+    expect(exitClass(76)).toContain("env");
+    expect(exitClass(75)).toContain("transient");
+    expect(exitClass(5)).toBe(" (rolled back)");
+    expect(exitClass(1)).toBe("");
+    const s = setup({ jobs: [{ id: "ship", kind: "bugfix", source: "none", deploy: { run: "exit 127" } }] });
+    script("fix");
+    const r = await run(s, "ship");
+    expect(r.outcome).toBe("deploy_failed");
+    expect(r.detail).toBe("exit 127 exit 127 (env: a command was not found on PATH)");
+  });
+});
+
+describe("self-handling: the follow-up job", () => {
+  const seed = (s: Settings, rows: Partial<RunRecord>[]) => {
+    const ledger = Ledger.open(s.stateDir);
+    const out = rows.map((r, i) => {
+      const row = record({ started_at: Date.now() - 600_000 + i * 1000, ...r });
+      ledger.upsertRun(row);
+      return row;
+    });
+    ledger.close();
+    return out;
+  };
+  const rowOf = (s: Settings, id: string) => {
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      return ledger.getRun(id);
+    } finally {
+      ledger.close();
+    }
+  };
+
+  /** exec whose `main.ts run <job> --json` re-runs end with `status` (the rest runs for real); job ids go to `seen` */
+  const rerunAs =
+    (status: string, seen: string[] = [], cmds: string[] = []): NonNullable<RunOptions["exec"]> =>
+    async (cmd, opts) => {
+      const m = /main\.ts run (\S+)(?: --resume \S+)? --json/.exec(cmd.join(" "));
+      if (!m?.[1]) return realExec(cmd, opts);
+      seen.push(m[1]);
+      cmds.push(cmd.join(" "));
+      const data = {
+        run_id: `R-${seen.length}`,
+        run_status: status,
+        outcome: status === "ok" ? "released" : "deploy_failed",
+      };
+      return {
+        code: status === "ok" ? 0 : 1,
+        stdout: `${JSON.stringify({ status, data })}\n`,
+        stderr: "",
+        timedOut: false,
+      } as never;
+    };
+
+  test("nothing handed off: no agent session, no ledger row", async () => {
+    const s = setup({ followup: true });
+    script("followup-done");
+    const r = await run(s, "ops-followup");
+    expect([r.status, r.outcome, r.exit]).toEqual(["skipped", "nothing_to_do", 0]);
+    expect(existsSync(join(fakeDir, "calls.jsonl"))).toBe(false);
+  });
+
+  test("retry re-runs the job without a session; the session does operator asks and they are closed", async () => {
+    const s = setup({ followup: true });
+    script("followup-done");
+    const [legacy, retry, op] = seed(s, [
+      { job: "feature", kind: "feature", outcome: "released", action: "Operator restores the Watch read token" },
+      { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 75", handoff: "retry" },
+      { job: "feature", kind: "feature", outcome: "merged", action: "grant read-only DB access", handoff: "followup" },
+    ]);
+    const reruns: string[] = [];
+    const r = await runJob(s, "ops-followup", { env, exec: rerunAs("ok", reruns) });
+    expect([r.status, r.outcome]).toEqual(["ok", "no_change"]);
+    expect(reruns).toEqual(["bugfix"]);
+    const [call] = calls();
+    expect(call?.prompt).toContain("# Job: follow-up");
+    expect(call?.prompt).toContain("name that job in `rerun` and count the task as done");
+    expect(call?.prompt).toContain(`- task ${op?.run_id} · job feature (feature) · operator · ask: grant read-only DB`);
+    expect(call?.prompt).not.toContain(`task ${retry?.run_id}`); // re-run, never an agent session
+    // the legacy ask was replaced by the newer asking run of the same job; the newer one is done and closed
+    expect(rowOf(s, `${op?.run_id}.closed`)?.summary).toContain("done by ops-followup run");
+    expect(rowOf(s, `${retry?.run_id}.closed`)?.summary).toContain(
+      "follow-up re-ran bugfix once: re-run of bugfix R-1 ended ok",
+    );
+    expect(rowOf(s, `${legacy?.run_id}.closed`)).toBeNull();
+    const ev = [...events.values()].filter((e) => e.name === "autopilot.run");
+    expect(ev.find((e) => e.props.run_id === r.runId)?.props).toMatchObject({ result: "ok", job: "ops-followup" });
+    expect(ev.find((e) => e.props.run_id === `${op?.run_id}.closed`)?.props).toMatchObject({ result: "ok" });
+    expect(sent()).toBe(""); // nothing for the owner
+  });
+
+  test("settled tasks reach watch before the re-runs the session asked for start (they can take hours)", async () => {
+    const s = setup({ followup: true });
+    script("followup-rerun");
+    const [op] = seed(s, [
+      { job: "feature", kind: "feature", outcome: "merged", action: "fix the deploy config", handoff: "followup" },
+    ]);
+    let closedSentBeforeRerun: boolean | null = null;
+    const exec: NonNullable<RunOptions["exec"]> = async (cmd, opts) => {
+      if (cmd.join(" ").includes("main.ts run feature --json")) {
+        closedSentBeforeRerun = [...events.values()].some((e) => e.props.run_id === `${op?.run_id}.closed`);
+        return { code: 0, stdout: "{}", stderr: "", timedOut: false } as never;
+      }
+      return realExec(cmd, opts);
+    };
+    const r = await runJob(s, "ops-followup", { env, exec });
+    expect([r.status, r.outcome]).toEqual(["ok", "no_change"]);
+    expect(rowOf(s, `${op?.run_id}.closed`)?.summary).toContain("done by ops-followup run");
+    expect(closedSentBeforeRerun as boolean | null).toBe(true);
+  });
+
+  test("a leftover that is only a release goes to the product's release job, not .unsettled", async () => {
+    for (const scenario of ["followup-left-release", "followup-rerun-loose"]) {
+      const s = setup({ followup: true });
+      script(scenario);
+      const [rel] = seed(s, [
+        {
+          job: "ios-release",
+          kind: "release",
+          status: "failed",
+          outcome: "deploy_failed",
+          detail: "signing",
+          handoff: "followup",
+        },
+      ]);
+      const reruns: string[] = [];
+      await runJob(s, "ops-followup", { env, exec: rerunAs("ok", reruns) });
+      expect(reruns).toEqual(["ios-release"]);
+      expect(rowOf(s, `${rel?.run_id}.unsettled`)).toBeNull();
+      expect(rowOf(s, `${rel?.run_id}.closed`)?.summary).toMatch(
+        scenario === "followup-left-release" ? /handed to ios-release/ : /done by ops-followup run/,
+      );
+    }
+  });
+
+  test("a failed run is closed only when its job re-ran and passed; the re-run reads the env files again", async () => {
+    for (const status of ["ok", "failed", "skipped"]) {
+      const s = setup({ followup: true });
+      script("followup-done");
+      const [fix] = seed(s, [
+        { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 127 (env)", handoff: "followup" },
+      ]);
+      const reruns: string[] = [];
+      const cmds: string[] = [];
+      const files = { ...env, KIT_ENV_FILES: "/etc/x/cloud.env:/etc/x/it's.env" };
+      await runJob(s, "ops-followup", { env: files, exec: rerunAs(status, reruns, cmds) });
+      // the session said "done" and named no re-run: the runner re-runs the failing job itself
+      expect(reruns).toEqual(["bugfix"]);
+      expect(cmds[0]).toContain("set -a; . '/etc/x/cloud.env'; . '/etc/x/it'\\''s.env'; set +a; bun ");
+      const closed = rowOf(s, `${fix?.run_id}.closed`);
+      const left = rowOf(s, `${fix?.run_id}.unsettled`);
+      if (status === "ok") {
+        expect(closed?.summary).toContain("verified: re-run of bugfix R-1 ended ok/released");
+        expect(left).toBeNull();
+      } else {
+        expect(closed).toBeNull();
+        expect([left?.job, left?.status]).toEqual(["bugfix", "failed"]);
+        expect(left?.detail).toContain(`fix not proven (done by ops-followup run`);
+        expect(left?.detail).toContain(`re-run of bugfix R-1 ended ${status}`);
+      }
+    }
+  });
+
+  test("a failed run whose PR is merged and released is settled from history; one on an open PR is resumed", async () => {
+    const s = setup({ followup: true });
+    script("followup-done");
+    const main = git(s.repoDir, "rev-parse", "HEAD").stdout.toString().trim();
+    writeFileSync(join(fakeDir, "pr.json"), JSON.stringify({ state: "merged", mergeCommit: main }));
+    const url = "https://git.example/acme/demo/pull/7";
+    const [fix] = seed(s, [
+      { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 1", handoff: "followup", pr_url: url },
+      { job: "release", kind: "adhoc", outcome: "released", summary: `released R9 at ${main.slice(0, 12)}` },
+    ]);
+    const reruns: string[] = [];
+    await runJob(s, "ops-followup", { env, exec: rerunAs("skipped", reruns) });
+    expect(reruns).toEqual([]); // history proves it: nothing to re-run
+    expect(rowOf(s, `${fix?.run_id}.closed`)?.summary).toContain(`is in the release at ${main.slice(0, 12)}`);
+    expect(rowOf(s, `${fix?.run_id}.unsettled`)).toBeNull();
+
+    // the change still waits on its open PR: the follow-up resumes that run instead of re-running the job
+    const o = setup({ followup: true });
+    script("followup-done");
+    writeFileSync(join(fakeDir, "pr.json"), JSON.stringify({ state: "open", mergeCommit: null }));
+    const [open] = seed(o, [
+      { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 1", handoff: "followup", pr_url: url },
+    ]);
+    const cmds: string[] = [];
+    await runJob(o, "ops-followup", { env, exec: rerunAs("ok", [], cmds) });
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0]).toContain(`run bugfix --resume '${open?.run_id}' --json`);
+    expect(rowOf(o, `${open?.run_id}.closed`)?.summary).toContain("verified: resumed its PR");
+  });
+
+  test("a retry whose re-run fails again is not closed", async () => {
+    const s = setup({ followup: true });
+    script("followup-done");
+    const [retry] = seed(s, [
+      { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 75", handoff: "retry" },
+    ]);
+    await runJob(s, "ops-followup", { env, exec: rerunAs("failed") });
+    expect(rowOf(s, `${retry?.run_id}.closed`)).toBeNull();
+    expect(rowOf(s, `${retry?.run_id}.unsettled`)?.detail).toContain(
+      "still failing: re-run of bugfix R-1 ended failed",
+    );
+  });
+
+  test("a task the session could not settle shows as its job failing; an owner step is the only needs-you", async () => {
+    const s = setup({ followup: true });
+    script("followup-left");
+    const [fix] = seed(s, [
+      { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "ship.sh exit 4", handoff: "followup" },
+    ]);
+    const r = await run(s, "ops-followup");
+    // the follow-up run itself is not a second failure: the open failure shows once, on its own job
+    expect(runResult(r.record as RunRecord)).toBe("ok");
+    const left = rowOf(s, `${fix?.run_id}.unsettled`);
+    expect([left?.job, left?.status, left?.outcome]).toEqual(["bugfix", "failed", "deploy_failed"]);
+    expect(left?.detail).toContain("403 with the documented token");
+    expect(sent()).toBe("");
+
+    // an ask (not a failure) the session could not finish is handed to its job's next run, not shown failing
+    const s3 = setup({ followup: true });
+    script("followup-left");
+    const [ask] = seed(s3, [
+      { job: "triage", kind: "custom", outcome: "released", action: "check X", handoff: "followup" },
+    ]);
+    await run(s3, "ops-followup");
+    const handed = rowOf(s3, `${ask?.run_id}.unsettled`);
+    expect([handed?.job, handed?.status, handed?.outcome, handed?.handoff]).toEqual([
+      "triage",
+      "ok",
+      "handed_off",
+      "next_run",
+    ]);
+    expect(runResult(handed as RunRecord)).toBe("ok");
+    expect(handed?.action).toContain("403 with the documented token");
+
+    const s2 = setup({ followup: true });
+    script("followup-owner");
+    const [op] = seed(s2, [
+      { job: "feature", kind: "feature", outcome: "merged", action: "upgrade", handoff: "followup" },
+    ]);
+    const r2 = await run(s2, "ops-followup");
+    expect(runResult(r2.record as RunRecord)).toBe("needs_you");
+    expect(rowOf(s2, `${op?.run_id}.closed`)?.summary).toContain("waits for the owner");
+    expect(sent()).toContain("needs: owner(money) raise the plan to Pro");
+  });
+});
+
+test("a merge handed to the product's validator (KIT_MERGE_QUEUED) is queued, not failed, whatever the exit code", async () => {
+  // biome-ignore lint/suspicious/noExplicitAny: minimal Settings/Worktree/Job shapes for mergePr
+  const loose = (v: unknown) => v as any;
+  const s = loose({ pr: { merge: "product-merge {url}" }, baseBranch: "main" });
+  for (const [code, stream] of [
+    [75, "stderr"],
+    [0, "stdout"],
+  ] as const) {
+    const said = "automerge queued\nKIT_MERGE_QUEUED: the validator merges #981 once its checks pass\n";
+    const exec = async () => ({
+      code,
+      stdout: stream === "stdout" ? said : "",
+      stderr: stream === "stderr" ? said : "",
+    });
+    const run = mergePr(
+      s,
+      exec,
+      loose({ dir: "/tmp", branch: "b" }),
+      "https://x/pulls/981",
+      loose({ kind: "feature" }),
+    );
+    await expect(run).rejects.toBeInstanceOf(MergeQueued);
+    await expect(run).rejects.toThrow("the validator merges #981 once its checks pass");
+  }
+  // without the line an exit 75 stays a failed merge
+  const exec = async () => ({ code: 75, stdout: "", stderr: "automerge queued" });
+  const run = mergePr(s, exec, loose({ dir: "/tmp", branch: "b" }), "https://x/pulls/1", loose({ kind: "feature" }));
+  await expect(run).rejects.not.toBeInstanceOf(MergeQueued);
+});

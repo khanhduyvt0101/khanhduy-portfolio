@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Windows scripts must keep CRLF (gradlew.bat, cmd wrappers).
+*.bat text eol=crlf
+*.cmd text eol=crlf

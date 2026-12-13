@@ -1,0 +1,184 @@
+# Standard: autopilot
+
+Applies to every scheduled agent job. The autopilot is two layers: an **agent host** (Hermes
+Agent, Claude Code or Codex, reached through a generic command seam, rule 5; ready drivers in
+`kit/core/autopilot/agent-hosts/`) and the kit **runner** in `kit/core/autopilot`. `autopilot` below = `bun run autopilot` (`bun kit/core/autopilot/src/main.ts`).
+Commands: `run <job> [--dry-run] [--resume <run_id>]`, `schedule`, `monitors [--prune]`, `report digest [--fleet]`, `status`, `outbox flush`, `ledger`.
+Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `kit-autopilot-setup`. Reports: `reporting.md`.
+
+1. The kit MUST NOT rebuild what the agent host does: scheduling with run history, non-interactive runs with turn
+   and time limits, accounts and their limits, per-job scheduling concurrency, message
+   delivery. The runner keeps only what must be identical for every product (rules 2 to 8).
+   A machine whose host has no scheduler uses the OS's own timers, written from `autopilot schedule` by
+   `kit/core/autopilot/schedulers/os-timers.ts` (systemd, launchd or cron; `--check` for drift): entries only,
+   never a second runner, lock or retry.
+   Why: owner rule. Hand-built runners each grow their own timers, locks and back-off scripts.
+   Check: `rg -n 'systemd|launchd|crontab -' kit/core/autopilot/src` returns nothing.
+
+2. All jobs MUST run through the one runner. Per-product runner scripts MUST NOT exist. The scheduler entry of a
+   job is exactly the command `autopilot schedule` prints for it; it never calls the agent tool directly.
+   Why: per-product scripts drift apart, and runs end up reported twice or not at all.
+   Check: the host's scheduler entries equal `autopilot schedule --json` (`data.entries`).
+   Whatever (re)registers the entries also runs `autopilot monitors --prune` (watch monitor config without a run),
+   so a changed schedule never shows as false `missed` slots until the job's next start. Pausing a job in the
+   scheduler (a freeze, a cut-over) disables its monitor in the same step (`--paused <job,...>`) and resuming
+   enables it, or every paused slot shows as `missed`.
+
+3. Jobs MUST be declared in `kit.config.ts` `autopilot.jobs` (`id`, `kind`, `schedule` in UTC, `needs`, ...).
+   Every run has a turn and a time limit (the kind's defaults unless the job sets its own); the runner passes them
+   to the host and ends the agent command itself when the time is over.
+   Why: cost grows with every turn; a few runaway sessions can cost more than all the normal ones.
+   Check: doctor finding `autopilot-job`; `autopilot run <job> --dry-run --json` shows the limits in `data.command`.
+
+4. Prompts MUST be versioned in the repo and be at most 6 kB.
+   Why: prompts outside git drift and go unreviewed; every prompt byte is re-sent each turn.
+   Check: doctor finding `autopilot-job` (prompt file missing or above 6144 bytes); `git ls-files` lists it.
+
+5. The agent tool is reached through one seam: `autopilot.agent.command` in `kit.config.ts`. Source code, prompts
+   and skills MUST NOT contain commands or flags of an agent tool, a chat service or a git host. They name the
+   capability and the outcome; the agent reads the tool's current docs or `--help` before it runs anything.
+   Why: owner rule: those tools change monthly; a stale flag in a prompt fails at night, in every product.
+   The drivers in `kit/core/autopilot/agent-hosts/<host>/` are the one place that names a host's flags, each with
+   the version it was verified on. The git host is reached the same way: through `kit forge` (the runner's PR
+   defaults, `kit doctor release`, skills), whose drivers in `kit/core/cli/src/forge/` are the one place that names
+   a git host's commands or API.
+   Check: `rg -n 'hermes |claude -p|codex ' kit/core/autopilot/src kit/core/autopilot/prompts` returns nothing.
+
+6. The pipeline is fixed: worktree -> `kit context --job` briefing -> agent command -> gate (max 2 fix rounds, each a
+   fresh session that gets only the failing part) -> PR / merge policy -> deploy gate -> verify -> ledger and
+   outbox -> report. A prompt MUST NOT re-implement a step. Typecheck and tests are in the gate; formatting is
+   not a gate step. A repo owned by another user than the runner sets `autopilot.worktrees` (`dir` that user can
+   enter, `owner`): each tree is handed to that user after warm-up and again before deploy.
+   Why: most of a run's time is waiting and repeated checks, not model work.
+   Check: the contract test; `phases` of a ledger row holds the seconds per step.
+
+7. The runner MUST record the run (`run_id`, ledger, outbox), move issue state and write the report. The agent
+   writes code, the trailer `Fixes: <ISSUE-ID>` and `.autopilot/result.json`; it MUST NOT report its own run, send
+   messages or write costs. See `data-ownership.md`.
+   Why: agents that report their own runs report some twice and undercount cost.
+   The production runner (`KIT_AUTOPILOT_ENV=production`) also sends one watch event `autopilot.run` per run
+   through the outbox (`tracking.md` rule 10), and one `autopilot.jobs` event (every job with schedule, policies,
+   budgets, pause state) when that list changed or once a day; no prompt asks the agent to report a run, a metric or
+   to a hub, and nobody edits a job registry by hand.
+   Check: `autopilot ledger --json` has one row per `run_id`; `autopilot status --json` shows outbox 0; the contract
+   test (`one watch event per run_id after retries`).
+
+8. Agents MUST NOT poll in a loop or sleep. They run the one command that returns when the thing is done, or use
+   the host's notification for a finished background process. Work longer than the run is started with a command that
+   returns at once; its blocking poll command is the job's `verify.run` (no session), or a person follows up.
+   Why: a poll loop burns hours and turns while nothing changes; each turn re-sends the whole context.
+   Check: `rg -n 'sleep [0-9]|while true|tail --pid' kit/core/autopilot/prompts autopilot/prompts` is empty.
+
+9. Account limits are the host's. The runner adds one machine-wide cap of agent-session leases (`<state>/leases/`, all
+   products and start paths), set ONCE per host: `KIT_MAX_AGENT_RUNS` in the environment or `/etc/kit/host.env`. A
+   product's `autopilot.maxAgentRuns` only lowers its own share; without a host value it is the cap (default 2). A
+   start finding no lease waits 60 s, then ends `skipped / busy`, silently but recorded: a scheduled job's start is
+   retried by `autopilot retry` (schedule entry `<product>-retry`) every 30 min until a lease frees, for up to 6 h,
+   then the run is `failed / busy` (the hub shows it).
+   Why: the leases are shared, so per-product caps made a product on 2 try only leases 0-1, which products on 4-6
+   filled first; it ended busy while higher leases were free, and an unrecorded busy start lost that day's blog post. When a session still stops on model quota (the host's rate-limit exit code, `agent.quotaExitCodes`
+   default `[75]`; a JSON result with a rate-limit reason or 429; else a quota phrase at the end of its output), the
+   run is `skipped / quota`, sends no failure message (an urgent run ends its incident with `stopped`), gives an unworked urgent claim back to watch, and the machine starts
+   no agent session for `quotaPauseMin` (default 60, file `<state>/QUOTA`; the trigger guard honours it like
+   `PAUSED`). Every start of a scheduled job sends watch one `ok` check-in, so a job that stops running alerts once.
+   Why: wait and retry scripts park runs for hours; a limited pool otherwise fails every following job the same
+   way, each with a failure report and a retry run.
+   Check: `bun test kit/core/autopilot` (quota signals, claim release, check-ins, machine cap).
+
+10. Exit 75 means skipped (the machine lacks a capability in `needs`). It MUST NOT be alerted as a failure.
+    Why: counting skips with the failures sends false alerts.
+    Check: `autopilot run <job> --dry-run` on that machine; `autopilot schedule` lists the job under `skipped`.
+
+11. Jobs MUST run with a lean host profile: tools limited to shell and files (read, write, patch, search) unless a
+    job's own `toolsets` widens them; no memory, skill index, browser, web, plugins or connectors; a system prompt
+    of the job prompt plus the repo `AGENTS.md`. The runner passes it through `{profile}` / `{toolsets}`
+    (`autopilot.agent.profile` / `toolsets`); a command that passes neither is flagged by the dry run.
+    Why: every tool schema, memory and skill listing is re-sent each turn; a full default profile costs several
+    times the job prompt on every turn.
+    Check: `autopilot run <job> --dry-run` (`data.command`, no warning in the reason); `input_tokens` of a one-turn run.
+
+12. Merge policy: routine coding jobs auto-merge on a green gate. Wire web, API, bot and service jobs to the
+    product’s release command (`deploy.run`) so they automatically release the merged SHA; `deploy: true` only
+    builds and plans. Auto-merge native fixes without submitting a build. Store apps and direct-download macOS
+    batch merged work and publish only through the scheduled `release` job (`kit-release`). Keep `merge: "pr"`
+    for work that needs owner review, including money, pricing, `custom` and `kit-update`.
+    Use `merge: "controller"` when the product's release command must qualify the gated PR head before merging.
+    Follow the controller handoff contract in `core/autopilot/README.md`; Kit does not merge in this mode.
+    Every production deploy path that can disconnect a bot must enforce the advance-notice gate in `kit-deploy`,
+    including deploys triggered by bugfix or urgent jobs. The product's release command owns the check, not the
+    agent's prompt. Once notice and normal gates pass, the autopilot proceeds without another approval.
+13. A run fixes what fails on its way (a broken command, a missing dependency, a flaky setup step) and reports
+    only what it could not fix. Schedule `bugfix` several times a day, bounded by `autopilot.dailyBudgetUsd`
+    and the run limits. Each run fixes as many open user-affecting bugs as fit, one commit per root cause; use
+    a merge method that preserves those commits. Read errors, events and feedback first; leave the rest for
+    the next run. No bulk-email jobs (`support.md` rule 8). Social posting and community replies run only as an
+    owner-enabled `custom` job through a `growth.md` extension point (rule 6), off by default; a product blog is
+    not a social job.
+14. A production outage starts a fix within seconds of watch marking it urgent, not at the next tick: the product
+    sets `autopilot.trigger` and the agent host keeps `autopilot listen` running (it follows watch's urgent feed over
+    an outbound connection; `schedule` lists it under `services`). Every start passes one guard: `PAUSED` files, one
+    run per job (lock), the same issue not again for 6 h, a cooldown per product (events in it are re-checked after
+    it), caps per hour and per machine. The same `bugfix` job keeps a schedule (`every 30m`) with the zero-token
+    urgent `precheck` as the net for lost events; any other push calls `autopilot trigger`, never the agent tool.
+    The owner hears two messages per incident, both from the runner: detected (agent fixing, or no agent started
+    and why) and the outcome (`reporting.md` rule 6). Why: owner rule (fix at once); dispatchers that ignored pause files or had a second start path re-ran fixed
+    issues. Check: `bun test kit/core/autopilot` (trigger guard); `autopilot schedule --json` `data.services`.
+15. Hard limits and recovery are the runner's, so no run needs a person to clean up: the agent command runs in its
+    own process group and at its limit the whole tree is killed (TERM, KILL 10 s later); a job lock older than the
+    job's limit plus 15 min is taken over; the next run closes a dead run `abandoned`, reports it and removes its
+    worktree; local run branches older than 14 days go. Before the PR the branch is rebased on the newest base and
+    gated again when the base moved: housekeeping commits that no longer apply (lessons, regenerated files) and
+    commits the base already holds are dropped (nothing left = `no_change`); a real conflict gets one agent session
+    to rebase, then the gate; only then `merge_conflict`, nothing merged. The run's full gate checks only the steps
+    the change since the base touches (`--affected --base origin/<base>`: the base carries its own green gate, so a
+    content change waits on no device lane) within the run's time left minus landing (push, merge, deploy, verify;
+    at least 10 min); no verdict by then (remote lanes still queued) = the change waits on its PR, `skipped` /
+    `gate_queue`, resumed by `autopilot retry` (30 min, 6 h), never a killed run. `PAUSED` is checked again
+    before PR, merge and deploy; `autopilot.dailyBudgetUsd` caps a product's spend per 24 h (`over_budget`, the
+    owner hears it once). Agent output, details and summaries are scrubbed of credential shapes. `autopilot status`
+    says why each job did or did not run (last outcome, skips included). Every run ends by recording 0 to 3
+    lessons in its branch (`working-style.md` rule 21).
+    Why (12-15): owner decisions: approvals were asked for green fixes; one bug per run left the rest for days.
+    Hung children kept runs and their locks alive for hours; runs gated on an old base merged untested trees.
+    Check: `bun test kit/core/autopilot` (failure injection: hang, kill mid-run, duplicate start, quota, base moved,
+    pause mid-run, spend cap; feature default merges); the shared prompt asks for lessons.
+
+16. The platform repo runs a daily `service-care` job (prompt `autopilot/prompts/service-care.md`, kind `custom` with
+    `merge: auto` and a `deploy.run`) for the services it hosts: it reads the new buildq feedback items, the open
+    watch issues of the service projects (`watch` itself, cashbook, feedback, buildq) and the services' recent
+    error logs, fixes them on its branch through the gate, and marks a buildq item fixed with the deployed
+    version only after the deploy; watch issues move through `Fixes:` trailers. A `bugfix` run also reads the
+    product's own server logs, and resolves (result.json `resolve`) an issue it closes with evidence and no change. Product agents file gaps instead of working around them (`working-style.md` rule 2).
+    Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
+    Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
+
+17. Self-handling: the owner is asked only for money, identity (captcha, SMS/2FA, passkey, a fresh login
+    only a person passes; never a form a signed-in team session can submit), legal and irreversible destructive
+    steps, tagged `needs: owner(<category>)` by the agent. A job prompt that tells the run to release or deploy
+    something itself overrides the shared "never deploy" line for that step. With
+    `autopilot.followup` on (`$KIT_AUTOPILOT_FOLLOWUP=1` or `<stateDir>/FOLLOWUP`, written by the host runner) the
+    runner decides once per finished run (`asks.ts` `handoffOf`): an untagged ask, a real failure (`followup`) and an
+    environmental failure (`retry`: exit 75/76, a held lock, network, time limit, lost or killed session, abandoned
+    run, base moved) go to the product's `ops-followup` job (kind `followup`). It re-runs a `retry` job once without
+    an agent session, gives the rest one session with the host's permissions (prompt `followup.md`: wire existing
+    secrets without printing or rotating, fix runner env or Kit through a PR with hooks and gate, re-run releases
+    through the job via result.json `rerun`), closes what it settled (`<run_id>.closed`) and records what it could
+    not as `<run_id>.unsettled` (the job shows `failing`). A failed run with a PR is never left "fix not proven"
+    behind a re-run that finds nothing to do: merged (and, for a deploying job, its merge commit inside a release
+    recorded since) settles it from history; a change still on its open PR (`deploy_failed`, `merge_failed`,
+    `merge_conflict`, `base_red`, `gate_queue`) is resumed (`run <job> --resume <run_id>`: no session, no precheck; rebase, gate,
+    merge, deploy) and settled only when that ends ok. The hub event says `ok` for a handed-off ask and
+    `skipped` for a handed-off failure, so `failing` appears only when the retry or fix did not help: the second
+    failure in a row is never handed off. Asks recorded before self-handling (no `handoff`) are re-classified the
+    same way on the follow-up job's first run. One rule everywhere (`asks.ts` `waitsForOwner`; runner result, hub
+    event, chat report, digests, and the hub re-applies it to every event it reads): `needs you` is ONLY an
+    owner-tagged ask, and every owner-tagged ask is reported to the owner. With `autopilot.followup` off an untagged
+    ask is handed to the job's next run (`handoff` `next_run`, event `ok`), never shown as waiting. A run with a
+    `<run_id>.closed` row never waits. Proposals for other jobs (growth, insights, retro, custom marketing jobs) are
+    untagged asks.
+    Why: owner rule: things an operator can do never wait for the owner; eight `needs you` cards in one day were
+    all operator work (read tokens, DB read access, a lock, a release re-run).
+    Check: `bun test kit/core/autopilot/self-handling.test.ts`; `autopilot run ops-followup --dry-run --json` lists
+    the open tasks.
+
+One model account works. Heavy use: skill `kit-agent-host`.

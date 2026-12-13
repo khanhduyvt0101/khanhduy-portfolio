@@ -1,0 +1,7 @@
+{
+  "root": false,
+  "extends": "//",
+  "files": {
+    "includes": ["**", "!**/*.md", "!worker-configuration.d.ts", "!build", "!.wrangler", "!.react-router", "!public"]
+  }
+}

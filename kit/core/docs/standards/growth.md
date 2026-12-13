@@ -1,0 +1,144 @@
+# Standard: growth
+
+Applies to every agent that works on how people find a product: search and content (the `blog` job), launch and
+directory listings, and any channel the owner turns on. The procedure and channel notes are the skill `kit-growth`
+(`.agents/skills/kit-growth/SKILL.md`). Who owns each number: `data-ownership.md`. Mail: `support.md` rule 8.
+
+Growth here means measuring where buyers come from and putting work where the numbers are, not publishing a lot.
+The kit ships no posting robot, no social client and no client for any data vendor.
+
+1. Measure to the sale. Every channel is judged by people who reach a sign-up or a purchase, counted as real users
+   (`support.md` rule 2), not by views, posts or followers. Links the product controls carry UTM parameters, and the
+   first touch is kept until sign-up or purchase (`tracking.md` rule 11).
+   Why: hundreds of posts with thousands of views brought a few dozen visits and no sale; nobody knew until the
+   visits were followed to the sale.
+   Check: each active channel has a 28-day line in the product's `docs/growth.md` with visits, sign-ups and sales.
+
+2. Search first. Search (web search and AI answers) gets the effort by default; any other channel is added only
+   with a reason and a date to read it again.
+   Why: in a studio of fifteen products every recorded sale came from direct or search traffic.
+
+3. Fewer, better pages. A page answers one real question with facts from the product or a linked source. Pages made
+   in bulk from a template ship only when each page has its own data. A page not indexed 28 days after publishing is
+   improved, merged into a stronger page, or removed.
+   Why: search engines treat scaled thin content as spam and can demote the whole domain; bulk pages stayed
+   unindexed and thin pages had to be deleted later.
+   Check: the `blog` job's index check (prompt `blog.md`). Posts, their topics, structure, markup and images:
+   standard `blog.md`.
+
+4. Say only what the running version does. Copy, listings, posts and replies name shipped behaviour and real
+   numbers; no invented reviews, user counts or results, and no promised dates.
+   Why: honest advertising rules, store review, and user trust.
+
+5. Stop rules. A channel that brings no one to an intent step (pricing, sign-up page, store page) in 28 days runs
+   less often; with no sign-up in 56 days it stops. A queue or pipeline nobody reads for 14 days is turned off. A
+   post removed, an account warned or limited: that channel stops at once and the owner hears it once.
+   Why: a listening queue grew to hundreds of unread items, and a comment pipeline had almost nothing to answer;
+   borrowed accounts were removed or suspended while their jobs kept running.
+   Check: the channel line in `docs/growth.md` has a status and a review date that is not in the past.
+
+6. Borrowed channels are opt-in extension points, off by default. Social posting and community replies run only
+   as a `custom` job the owner turned on, calling a posting tool; that tool owns rate limits and duplicate checks.
+   The kit adds no client for any network. Recommended defaults for the poster (posting and scheduling backend)
+   and for demo and promo videos are listed in `OPTIONAL-TOOLS.md`; the owner may plug in any other tool instead.
+   Why: anything that writes to someone else's platform can be revoked at any time (tokens, account locks, app
+   review); the cost is account risk and agent time, not money.
+
+7. Brand accounts say they are the brand, act like a person, and never boost each other. Replies answer a real
+   question, follow each community's own rules (many ban self-promotion or AI-written text), stay within a few
+   per day, carry no link while the account is new, and the product's own accounts never vote, reply to or share
+   one another. Default: drafts the owner approves; posting on its own only with the owner's written yes.
+   Why: removed comments and suspended accounts; shared devices or cookies with a banned account read as ban
+   evasion.
+
+8. Every extension point has a kill switch. A `PAUSED` file stops it (`autopilot.md` rule 14), and its numbers
+   reach the growth review through watch, never a separate dashboard.
+   Why: a channel without a switch keeps posting through an incident; a channel without numbers is never stopped.
+
+9. Paid calls go through the guard. Every call to a paid vendor (search data, scraping, rendering, posting APIs)
+   is wrapped by cashbook's spend guard and booked as a cost (`data-ownership.md` rule 1).
+   Why: small per-call fees across many products add up unseen.
+   Check: `rg` for the vendor's host or SDK in the repo shows only guarded call sites.
+
+10. The owner approves: speaking as the owner in person; any ad spend, featured slot or paid listing; creating
+    accounts (captcha, SMS); mail to anyone who did not ask for it (the kit still sends none, `support.md` rule 8);
+    contacting creators or affiliates; price changes. The agent prepares, asks once (`autopilot.md` rule 17).
+    Why: these cost money or reputation and cannot be undone by the next run.
+
+11. Research every week, read-only. The `growth` job also keeps `docs/market.md`: what competitors changed on their
+    public pages, how the target queries move, and public community threads the product answers, each with its
+    link and date; its at most three proposals each name the number they should move and a review date. Data
+    providers (keyword data, community or competitor search) are the product's own commands in
+    `growth.research.providers`, off until set, and run only behind the spend guard (rule 9); with none the job
+    uses Search Console and the agent host's web search and reports what it skipped. Nothing behind a login;
+    replies stay drafts (rule 7). Procedure: skill `kit-growth`, `references/research.md`.
+    Why: a review that reads only the product's own numbers misses a competitor's price change and the questions
+    people ask in public, and a data vendor called from a script nobody guards is spend nobody sees.
+    Check: the growth report has a line each for competitors, keywords and communities, or a `skipped:` line.
+
+12. A listing we cannot read is dead, and its backlink goes without asking. When a listing or launch page that
+    links to the product fails on every reader the agent has (plain fetch, headless browser, any cloud or
+    extraction reader) on checks at least 24 hours apart, with a few retries each time, it is dead: 404 or 410, a
+    name that no longer resolves, no connection, a removed, archived or "not found" listing, a parked domain, or a
+    bot wall or login wall no reader gets past. The agent then removes our side of the link everywhere the product
+    shows or tracks it ("featured on" strip, badges, links pages, listing tracker, launch tracker, marketing
+    data), records it in the run (ledger summary, one line in the next report) and moves on. It never asks the
+    owner to verify, log in or pass a check for a listing; the only owner question about listings is money (a paid
+    listing, featured slot or fee, rule 10). A page that comes back later is added again like a new listing.
+    Why: owner decision: asking the owner to check dead listings by hand cost his time for links worth a handful
+    of visits; one bad day of a site must not remove a working link, hence the 24-hour retry.
+    Check: the listing tracker shows `gone` with the date and reason, and the site no longer links to it.
+
+13. Short videos vary by measured choice, not by habit. A video factory keeps a registry of structures (for
+    example result first then rewind, myth vs real, day in the life, before/after, a doubter's quote, feature
+    demo), hook types, music tracks, sound-effect packs, visual styles and ending layouts. The planner picks each
+    factor weighted by measured results with at least 30% exploration, and refuses repeats: the same structure
+    within the last few posts of that account, the same hook type more than 3 in a row, a music track used in the
+    last 10 posts, a sound pack or style in the last 5, the same ending more than 2 in a row, a hook text close to
+    a recent one. Each post records its fingerprint (structure, hook type, style, music, sound pack, voice, ending,
+    duration, attribution code); the weekly review computes each factor's lift against the median of the same
+    product and platform, with a confidence level, and moves the weights only on confident lifts.
+    Why: one template posted hundreds of times got a flat ~20-view median; nobody could tell which part failed.
+    Check: two posts in a row of one account never share a structure; the review shows lift per factor.
+
+14. A video is checked before it posts, by rules first. App screens are drawn in code from parts close to the real
+    app (not screen recordings) so text is sharp, and the camera pushes in on the active element so it reads at
+    feed size. Endings are short (about 2 s at most) and varied; about a third carry no brand card (the call to
+    action and code sit as a lower third); the attribution code is on screen for at least 1.5 s. At render time a
+    deterministic layout check blocks the video: all text inside the safe area with measured auto-fit for every
+    script the product writes in (Latin with diacritics, CJK), no text over the device or mascot, no overlapping
+    boxes, no empty device screen. A failure re-plans the video (at most 2 tries), then falls back to a known-good
+    layout. A vision-model review may add warnings but never blocks or passes alone. Audio is loudness-normalised
+    and true-peak limited with oversampling.
+    Why: a rules check found layout faults in 55 of 81 earlier renders; a vision model passed dark screens it
+    misread and failed good ones.
+
+15. Every post has its own code. One short human-readable code per video, said or shown as `<domain>/go/<code>`,
+    and `utm_content` = the post id on every link of that post (`tracking.md` rule 11). Before codes are turned on,
+    a request to the code route in production must return a redirect; a site whose web changes ship only with app
+    releases gets its own web release path first.
+    Why: views without a code cannot be tied to a visit; a code spoken on a site that answers 404 wastes the post.
+
+16. Scheduling is checked against the posting tool, not trusted. Render in batches (for example every 3 days) on
+    the build queue, never on the product host; at most 3 posts per account per day. Replacing a scheduled post
+    uses a new idempotency key. After scheduling, list the date range in the posting tool and match every planned
+    slot: a tool can answer success for a post it later dropped. A post for a disconnected account fails with a
+    reason instead of waiting forever. A bug in the posting tool is fixed in that tool, not worked around in the
+    factory.
+    Why: replaced posts reused a key and were silently skipped; deleted posts still reported as scheduled; a
+    workaround in one factory hid the tool bug from every other user of it.
+
+17. Blog topics come from a researched queue, refreshed weekly. A weekly `keywords` job keeps the product's
+    `docs/seo/keywords.json` (week, generated_at, items with keyword, language, intent, action new or refresh, target
+    page, cluster, volume, difficulty, search impressions and position, priority, reason, sources, status todo, used
+    or skipped). It holds at least the next 7 days of blog runs plus half again; refresh items for pages that already
+    rank (position 8-30, low CTR, no impressions after 28 days) come first; new posts stay around 4 a month per site.
+    A keyword whose intent a page already serves becomes a refresh of that page, never a second page. Every item
+    names what the product adds and its data sources; volume and difficulty come only from a data source, else null.
+    The `blog` job takes the highest-priority todo item, refresh first, and marks it used. Both jobs run the Kit's
+    file check (schema, no duplicate). Paid keyword data comes only from the source the host configures (a data
+    command, or a data tool for the agent with host notes), behind the spend guard (rule 9), with a weekly cap per
+    product and a cache; without one the job uses search numbers and autocomplete.
+    Why: blogs stalled when a hand-made keyword list ran out, and posts written from guesses split one query over
+    several pages while pages that already ranked on page two were never improved.
+    Check: `bun kit/core/autopilot/scripts/keywords.ts check` passes and `status` shows enough todo items.
