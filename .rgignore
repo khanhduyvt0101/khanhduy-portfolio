@@ -1,0 +1,19 @@
+# Left out of agent searches (ripgrep honours this file). These paths are read on purpose, never by accident.
+# kit:begin ignore
+kit/core/
+.agents/
+.kit/cache/
+bun.lock
+*.lock
+package-lock.json
+*.min.js
+*.map
+*.snap
+**/__snapshots__/
+**/generated/
+**/fixtures/
+**/locales/
+**/i18n/
+**/drizzle/meta/
+**/worker-configuration.d.ts
+# kit:end ignore

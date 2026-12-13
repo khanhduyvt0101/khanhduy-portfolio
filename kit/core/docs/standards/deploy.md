@@ -1,0 +1,92 @@
+# Standard: deploy
+
+Applies to every production deploy: edge workers, long-running services, database migrations, store and desktop
+releases. The rules name outcomes, not vendors; the default stack's way is in each pack. Before using a
+hosting, store or signing tool directly, check its current official docs or `--help`.
+Procedures: `kit-deploy` for deployment and cut-over, `kit-release` for pack mechanics, and `kit-app-release`
+for native distribution. How a release talks to the autopilot runner and the machine (preflight, release lock and
+merge freeze, exit codes, idempotent steps): `release-contract.md`.
+
+0. Every deploy, migrate and seed script takes its target as an explicit argument and no config deploys to
+   production by default: `environments.md` rules 4 and 5 (doctor findings `deploy-no-target`, `env-store-shared`).
+
+1. The safety net for the smaller merge gate is at release time: gradual rollout, automatic rollback on error
+   rate, fast fix by the autopilot. A deploy to a host with versioned traffic MUST upload a version, shift about 10% of
+   traffic, check candidate health and scoped Watch errors where available, then go to 100% or roll back by
+   script. Keep the canary within the monitoring budget in rule 14.
+   Why: owner rule. Many hosts have no built-in automatic rollback, so the deploy step must watch; a 20%
+   failure on a 5% canary shows as about 1% of total errors.
+   Check: web pack: `bun run deploy:production --dry-run` prints the 10% step, the observe window and the decision;
+   `git ls-files` lists the deploy script; no prompt asks an agent to judge the rollout.
+
+2. A deploy MUST reuse what `gate:full` proved for the same tree. It runs `gate:deploy` (cache hits, then
+   build, upload and switch checks) and MUST NOT re-run merge tests or a device matrix. Live proof in rule 14
+   is triggered by the release or cut-over, not a repeat of the merge suite. For mobile qualification before
+   handoff, use the one-run default in `testing.md` rule 10, not a separate staging rehearsal.
+   Why: re-running tests at deploy repeats work the merge gate already proved and can double deploy time.
+   Check: `bun run kit gate deploy` after a green `gate:full` reports those steps as `hit`;
+   `bun run kit gate deploy --plan --json` lists no deploy-only test step.
+
+3. A release MUST NOT hold an agent session open while waiting on external processing (notarization, store
+   processing, long builds). Pack release scripts are split in two: a submit half that returns at once and a
+   poll half that blocks with a deadline and needs no agent session. In an autopilot run the poll half is the
+   job's `verify.run`, executed by the runner after the deploy gate; outside a run a person starts it.
+   Why: owner rule. External processing can take hours; a session waiting on it holds tokens and a slot.
+   Check: the release prompt contains no polling loop; `bun test kit/core/autopilot/contract.test.ts` covers
+   `verify.run` running with no session open.
+
+4. A long-running service MUST deploy to two slots with a health-gated switch and automatic switch-back.
+   Why: a health-gated two-slot switch gives deploys without downtime and an instant way back.
+   Check: a deploy of a build with a failing health check leaves the old slot serving and exits non-zero.
+
+5. Before running remote migrations, record a restore point (default stack: the database's bookmark). A PR
+   MUST contain at most one migration. A release may ship several such PRs in merge order.
+   Why: a code rollback cannot undo database changes; point-in-time restore needs
+   the restore point. One migration keeps the restore point unambiguous (owner rule).
+   Check: the deploy output holds the restore point before the migration step (web pack: `.kit/deploys/`);
+   each PR diff includes at most one migration.
+
+6. Deploy scripts MUST poll health with a timeout and MUST NOT use fixed sleeps. Independent steps MUST run in
+   parallel. The build cache MUST stay warm (no clean builds).
+   Why: fixed sleeps waste time or flake; serial independent steps and cold caches slow every release.
+   Check: `rg -n 'sleep' packages/*/scripts` returns nothing; review: independent steps start together.
+
+7. A deploy step that costs money or cannot be undone MUST stop and ask a human first. An agent MUST NOT
+   confirm it on its own.
+   Why: a rollback cannot undo database or binding changes, or money already spent.
+   Check: review: the approval is in the change request or the session before the step runs.
+
+8. A deploy MUST record a release id, and the runner MUST use it to mark the issues it fixes as released. On
+   rollback an issue is filed and the autopilot `bugfix` job fixes it. Agents MUST NOT write issue state.
+   Why: when release scripts and agent prompts both write issue state, they overwrite each other.
+   Check: the runner's ledger holds the release run; issue transitions carry the runner's actor only.
+
+9. Deploy commands MUST exit non-zero on failure and MUST NOT hide it behind a pipe.
+   Why: a pipe masks the exit code, so a failed deploy reads as a success.
+   Check: a failed deploy exits non-zero; the runner's ledger records the run as failed.
+
+10. An unfinished feature ships behind a server-side flag that only admins see. When a release breaks
+    production, hide the feature first (flag off or revert), then fix.
+11. Protect live sessions with gradual rollout or handoff (idle instances first where applicable); do not
+    defer a green release or ready cut-over to a low-traffic window.
+12. Values that change often (limits, quotas, prices, toggles) live in runtime configuration, so changing one
+    needs no release.
+    Why (10-12): owner rules: a half-built feature reached all users; a mid-day restart dropped live sessions.
+    Check: review; the kit ships no flag service (the host's runtime variables or a config row suffice).
+13. Release green web, API, bot and service changes automatically through the one configured release path.
+    Batch store apps and direct-download macOS on the product's release schedule, not on each green merge.
+    Store review and notarization are asynchronous; they are not monitoring windows or reasons to hold a session.
+14. Trigger bounded production smoke/E2E on successful promotion/publication or cut-over, not on the next cron.
+    Prove the exact deployed SHA via health (for apps, verify the published build/artifact mapped to that SHA).
+    Where applicable, send a tagged synthetic error/event/feedback through the real path, assert receipt, and
+    resolve or clean up the test signal. Force the relevant resumed or changed job once and check its result;
+    do not force a second release or duplicate an already-triggered proof. Report unavailable or failed proof.
+    Use one monitoring budget of **at most 5 minutes**, including canary observation and post-switch proof.
+    Share it across stages and checks; do not start a fresh window on promotion. Stop at the deadline and
+    report failure/unverified evidence rather than extending the watch. Steady-state alerts continue normally.
+15. A pre-deploy full backup of a service database is skipped when a verified backup (its copy passed the integrity
+    check) finished less than 2 hours ago and continuous replication of the database is running; otherwise take one.
+    Keep the restore point of rule 5 for migrations either way.
+    Why: a full copy reads every file; on a busy disk it ran 16-34 minutes, stalled the service's own reads and once
+    outran the deploy's timeout, while the replica already held every commit since the last verified backup.
+    Check: the deploy log names the backup it relied on (time, verification) or the backup it took.

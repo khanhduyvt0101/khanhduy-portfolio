@@ -1,0 +1,374 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tagAction } from "./asks.ts";
+import type { Exec, Job, Settings } from "./types.ts";
+import { render, scrub, shell, tail } from "./util.ts";
+
+/**
+ * The agent-driver seam. The runner knows nothing about the agent tool: it fills `autopilot.agent.command` and
+ * runs it once in the worktree. The agent host owns sessions, context, accounts, rate limits and retries.
+ * Contract of a driver command: read the prompt (file or stdin), work in the current directory, exit 0 when the
+ * agent finished and non-zero otherwise; optionally write usage JSON to `{usage_file}`.
+ */
+export interface Usage {
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number;
+  model: string | null;
+}
+
+export interface AgentRun {
+  code: number;
+  /** Last lines of the agent's output: kept in the run's detail file, never sent. */
+  output: string;
+  usage: Usage | null;
+  /** Why this session counts as a model-quota stop (`exit <code>`, `json <field>`, `phrase`), or null. */
+  quota: string | null;
+  /** The host lost the session (its own connection dropped, outcome unknown): not a failure of the job's work. */
+  lost: boolean;
+}
+
+/** Names agent hosts use for the same numbers. A nested `usage` object is read too. */
+const ALIASES: Record<keyof Omit<Usage, "model">, string[]> = {
+  turns: ["turns", "num_turns", "api_calls"],
+  input_tokens: ["input_tokens"],
+  output_tokens: ["output_tokens"],
+  cache_read_tokens: ["cache_read_tokens", "cache_read_input_tokens"],
+  cache_write_tokens: ["cache_write_tokens", "cache_creation_input_tokens"],
+  cost_usd: ["cost_usd", "total_cost_usd", "estimated_cost_usd"],
+};
+
+export function parseUsage(text: string): Usage | null {
+  let j: Record<string, unknown>;
+  try {
+    const top = JSON.parse(text) as Record<string, unknown>;
+    j = { ...(typeof top.usage === "object" ? (top.usage as Record<string, unknown>) : {}), ...top };
+  } catch {
+    return null;
+  }
+  const num = (keys: string[]) => Number(keys.map((k) => j[k]).find((v) => typeof v === "number") ?? 0);
+  return {
+    turns: num(ALIASES.turns),
+    input_tokens: num(ALIASES.input_tokens),
+    output_tokens: num(ALIASES.output_tokens),
+    cache_read_tokens: num(ALIASES.cache_read_tokens),
+    cache_write_tokens: num(ALIASES.cache_write_tokens),
+    cost_usd: num(ALIASES.cost_usd),
+    // A host that reports per-model usage (`modelUsage: { <model>: {...} }`) names the model only as a key.
+    model:
+      typeof j.model === "string"
+        ? j.model
+        : typeof j.modelUsage === "object" && j.modelUsage
+          ? (Object.keys(j.modelUsage)[0] ?? null)
+          : null,
+  };
+}
+
+export interface AgentCall {
+  dir: string;
+  runId: string;
+  job: Job;
+  prompt: string;
+  maxTurns: number;
+  timeoutS: number;
+  /** extra environment of this session (a read-only research session gets git without the host's credentials) */
+  env?: Record<string, string>;
+}
+
+/** The command the driver would run, with every placeholder filled. Throws when no driver is configured. */
+export function agentCommand(s: Settings, c: AgentCall, files: { prompt: string; usage: string }): string {
+  if (!s.agent.command)
+    throw new Error("autopilot.agent.command is not set in kit.config (skill kit-agent-host has the drivers)");
+  return render(s.agent.command, {
+    prompt_file: files.prompt,
+    usage_file: files.usage,
+    max_turns: c.maxTurns,
+    timeout_s: c.timeoutS,
+    max_budget_usd: c.job.maxBudgetUsd,
+    model: c.job.model,
+    effort: c.job.effort,
+    run_id: c.runId,
+    job: c.job.id,
+    product: s.product,
+    profile: s.agent.profile,
+    toolsets: c.job.toolsets.join(","),
+  });
+}
+
+/**
+ * Why a session may run with the host's full default profile: the command passes neither `{profile}` nor
+ * `{toolsets}` (nor reads `KIT_AGENT_PROFILE` / `KIT_AGENT_TOOLSETS`). Empty when the lean profile reaches the host.
+ */
+export function leanProfileGap(s: Settings): string {
+  const cmd = s.agent.command ?? "";
+  if (/\{(profile|toolsets)\}|KIT_AGENT_(PROFILE|TOOLSETS)/.test(cmd)) return "";
+  return "agent command passes neither {profile} nor {toolsets}: the host may load every tool, memory and skill each turn";
+}
+
+/**
+ * The host stopped because the model account is out of quota (rate limit, usage cap). Not a failure of the job:
+ * the runner pauses agent starts on this machine for a while instead of failing every job in turn.
+ */
+const QUOTA =
+  /(api|status|http|error)\W{0,3}[^\n]{0,20}\b429\b|\b429 too many|rate_limit_error|rate limit(ed)? (reached|exceeded)|usage limit|hit your (\d+-hour |weekly |daily )?limit|quota (exceeded|exhausted)|insufficient_quota|all accounts (are )?(exhausted|limited)/i;
+/** Only the end of the output counts: a failing test that mentions a limit earlier is not a quota stop. */
+export const isQuota = (output: string): boolean => QUOTA.test(output.split("\n").slice(-15).join("\n"));
+
+/**
+ * The agent host lost the session before it ended (Hermes: "Gateway disconnected; turn outcome is unknown"). The
+ * job's work did not fail: an urgent issue it claimed is given back so the next run takes it again.
+ */
+const LOST = /gateway disconnected|turn outcome is unknown/i;
+// The runner then waits for the turn at the host (`awaitLostTurn`): it usually goes on and finishes there.
+export const isLost = (output: string): boolean => LOST.test(output.split("\n").slice(-15).join("\n"));
+
+/** Provider-wall reasons agent hosts write in their JSON result (Hermes `failure_reason`); overload is not quota. */
+const QUOTA_REASONS = new Set([
+  "rate_limit",
+  "upstream_rate_limit",
+  "billing",
+  "rate_limit_error",
+  "insufficient_quota",
+]);
+const jsonQuota = (text: string): string | null => {
+  let j: Record<string, unknown>;
+  try {
+    j = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const err = (typeof j.error === "object" && j.error ? j.error : {}) as Record<string, unknown>;
+  if (j.api_error_status === 429 || j.status === 429) return "json status 429";
+  for (const [k, v] of [
+    ["failure_reason", j.failure_reason],
+    ["error.type", err.type],
+  ] as const)
+    if (typeof v === "string" && QUOTA_REASONS.has(v)) return `json ${k} ${v}`;
+  return null;
+};
+
+/**
+ * Structured signals first, phrases last: an exit code the host reserves for a rate-limit stop
+ * (`autopilot.agent.quotaExitCodes`, default `[75]`), then a JSON result (the usage file, or the last JSON line the
+ * command printed), then the phrase match on the end of the output. Only for a session that did not exit 0.
+ */
+export function quotaSignal(
+  r: { code: number; stdout: string; output: string; usage: string },
+  codes: number[],
+): string | null {
+  if (r.code === 0) return null;
+  if (codes.includes(r.code)) return `exit ${r.code}`;
+  const last =
+    r.stdout
+      .trim()
+      .split("\n")
+      .reverse()
+      .find((l) => l.trim().startsWith("{")) ?? "";
+  return jsonQuota(r.usage) ?? jsonQuota(last.trim()) ?? (isQuota(r.output) ? "phrase" : null);
+}
+
+/** Prefix of the one retry after a lost connection whose turn ended without a result. */
+export const LOST_RETRY_NOTE =
+  "> The previous agent session of this run lost its connection to the agent host and its turn ended without " +
+  "`.autopilot/result.json`. Continue from the worktree as it is now (keep commits and edits that are already " +
+  "there, do not redo them), finish the job and write the result file.\n\n";
+
+/** What a turn left in the worktree: HEAD, the status lines and the newest mtime of every changed path. */
+async function treeMark(exec: Exec, dir: string): Promise<string> {
+  const head = await exec(["git", "rev-parse", "HEAD"], { cwd: dir, timeoutS: 30 });
+  const st = await exec(["git", "status", "--porcelain=v1", "-uall", "-z"], { cwd: dir, timeoutS: 60 });
+  let newest = 0;
+  for (const entry of st.stdout.split("\0")) {
+    const path = entry.slice(3);
+    if (!path) continue;
+    try {
+      newest = Math.max(newest, statSync(join(dir, path)).mtimeMs);
+    } catch {
+      // removed meanwhile: the status line itself records it
+    }
+  }
+  return `${head.stdout.trim()}\n${st.stdout}\n${newest}`;
+}
+
+export type LostTurn = "finished" | "ended" | "deadline";
+
+/**
+ * After a lost connection: wait for the host's turn to end. `finished` = it wrote a fresh `.autopilot/result.json`
+ * and the worktree then stayed still for `settleS`; `ended` = nothing changed in the worktree for `quietS` without
+ * a fresh result (the turn died or never ran); `deadline` = still changing at the run's hard stop.
+ */
+export async function awaitLostTurn(
+  exec: Exec,
+  dir: string,
+  o: { since: number; quietS: number; deadline: number; sleep?: (ms: number) => Promise<void> },
+): Promise<LostTurn> {
+  const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const settleS = Math.min(60, o.quietS);
+  const pollMs = Math.max(250, Math.min(15_000, (settleS * 1000) / 4));
+  const result = join(dir, ".autopilot", "result.json");
+  let mark = await treeMark(exec, dir);
+  let stillSince = Date.now();
+  for (;;) {
+    if (Date.now() >= o.deadline) return "deadline";
+    await sleep(pollMs);
+    const next = await treeMark(exec, dir);
+    if (next !== mark) {
+      mark = next;
+      stillSince = Date.now();
+      continue;
+    }
+    const still = (Date.now() - stillSince) / 1000;
+    let fresh = false;
+    try {
+      fresh = statSync(result).mtimeMs >= o.since;
+    } catch {
+      fresh = false;
+    }
+    if (fresh && still >= settleS) return "finished";
+    if (still >= o.quietS) return "ended";
+  }
+}
+
+/** One agent session through the configured driver. The runner's own timeout is the last resort (exit 124). */
+export async function runAgent(s: Settings, exec: Exec, c: AgentCall): Promise<AgentRun> {
+  const dir = join(c.dir, ".autopilot");
+  mkdirSync(dir, { recursive: true });
+  const files = { prompt: join(dir, "prompt.md"), usage: join(dir, "usage.json") };
+  writeFileSync(files.prompt, c.prompt);
+  rmSync(files.usage, { force: true });
+  const r = await exec(shell(agentCommand(s, c, files)), {
+    cwd: c.dir,
+    env: {
+      ...s.agent.env,
+      KIT_RUN_ID: c.runId,
+      KIT_PRODUCT: s.product,
+      KIT_JOB: c.job.id,
+      KIT_AGENT_PROFILE: s.agent.profile ?? "",
+      KIT_AGENT_TOOLSETS: c.job.toolsets.join(","),
+      ...c.env,
+    },
+    // The host gets `{timeout_s}` and should stop first; this margin is the runner's hard stop of the whole tree.
+    timeoutS: c.timeoutS + Math.min(60, Math.ceil(c.timeoutS / 10)),
+    stdin: c.prompt,
+  });
+  const usage = existsSync(files.usage) ? readFileSync(files.usage, "utf8") : "";
+  const output = scrub(tail(`${r.stdout}\n${r.stderr}`, 60, 6000));
+  return {
+    code: r.code,
+    output,
+    usage: usage ? parseUsage(usage) : null,
+    quota: quotaSignal({ code: r.code, stdout: r.stdout, output, usage }, s.agent.quotaExitCodes),
+    lost: r.code !== 0 && isLost(output),
+  };
+}
+
+/**
+ * What the agent may tell the owner: two fields, read from `.autopilot/result.json`. Stored whole (the ledger, run
+ * file and hub keep the full ask; `RESULT_MAX` only stops a runaway file); only the chat line is shortened (`compose`).
+ */
+export const RESULT_MAX = 4000;
+
+export function readResult(dir: string): { summary: string; action: string } {
+  const one = (v: unknown, max: number) =>
+    typeof v === "string" ? scrub(v).replace(/\s+/g, " ").trim().slice(0, max) : "";
+  try {
+    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    // `needs: "owner(money)"` (or the tag inside `action`) marks the only asks that wait for the owner (`asks.ts`)
+    return { summary: one(j.summary, RESULT_MAX), action: tagAction(one(j.action, RESULT_MAX), j.needs) };
+  } catch {
+    return { summary: "", action: "" };
+  }
+}
+
+/** An issue id as watch prints it (`APP-76`). */
+const ISSUE_ID = /^[A-Z][A-Z0-9]*-\d+$/;
+
+/**
+ * Issues the agent closes without a code change (result.json `resolve: [{ id, note }]`): not reproducible, or a
+ * one-off of an incident already fixed, with the evidence in `note` (the job succeeded since, no new events since the
+ * fix). An entry without an id or a note is dropped. The runner resolves them in watch, which reopens on recurrence.
+ */
+export function readResolve(dir: string): { id: string; note: string }[] {
+  try {
+    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    if (!Array.isArray(j.resolve)) return [];
+    const out = new Map<string, string>();
+    for (const r of j.resolve as Record<string, unknown>[]) {
+      const id = typeof r?.id === "string" ? r.id.trim().toUpperCase() : "";
+      const note = typeof r?.note === "string" ? scrub(r.note).replace(/\s+/g, " ").trim().slice(0, 500) : "";
+      if (ISSUE_ID.test(id) && note) out.set(id, note);
+    }
+    return [...out].map(([id, note]) => ({ id, note }));
+  } catch {
+    return [];
+  }
+}
+
+/** A follow-up run's extra result fields: `done` (task run ids it settled) and `rerun` (job ids to start again). */
+export function readFollowup(dir: string): { done: string[] | null; rerun: string[] } {
+  const ids = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]{1,80}$/.test(x)) : null;
+  try {
+    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    return { done: ids(j.done), rerun: ids(j.rerun) ?? [] };
+  } catch {
+    return { done: null, rerun: [] };
+  }
+}
+
+/** What a `support-research` session found (`.autopilot/answer.json`): the reply for the user, how sure it is, where
+ * it comes from, follow-up actions for the responder (bug / feature) and a generalized Q&A to learn from. */
+export interface ResearchAnswer {
+  answer: string;
+  language: string;
+  confidence: number;
+  citations: string[];
+  findings: string;
+  draft: string;
+  actions: { type: "bug" | "feature"; title: string; body: string }[];
+  learned: { q: string; a: string } | null;
+}
+
+/** The answer file, checked and bounded; null when it is missing or has no usable shape. */
+export function readAnswer(dir: string): ResearchAnswer | null {
+  const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  try {
+    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "answer.json"), "utf8")) as Record<string, unknown>;
+    if (!j || typeof j !== "object") return null;
+    const c = Number(j.confidence);
+    const actions = (Array.isArray(j.actions) ? j.actions : [])
+      .filter((a): a is Record<string, unknown> => !!a && typeof a === "object")
+      .map(
+        (a) =>
+          ({
+            type: a.type === "feature" ? "feature" : "bug",
+            title: str(a.title, 160),
+            body: str(a.body, 1500),
+          }) as const,
+      )
+      .filter((a) => a.title)
+      .slice(0, 2);
+    const l = j.learned as Record<string, unknown> | null | undefined;
+    const learned =
+      l && typeof l === "object" && str(l.q, 300) && str(l.a, 1500) ? { q: str(l.q, 300), a: str(l.a, 1500) } : null;
+    return {
+      answer: str(j.answer, 2000),
+      language: str(j.language, 20),
+      confidence: Number.isFinite(c) ? Math.max(0, Math.min(1, c)) : 0,
+      citations: (Array.isArray(j.citations) ? j.citations : [])
+        .filter((x): x is string => typeof x === "string")
+        .map((x) => x.trim().slice(0, 200))
+        .filter(Boolean)
+        .slice(0, 10),
+      findings: scrub(str(j.findings, 1200)),
+      draft: str(j.draft, 2000),
+      actions,
+      learned,
+    };
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,578 @@
+{
+  "$schema": "../../schemas/pack.schema.json",
+  "id": "web",
+  "version": "0.1.0",
+  "title": "Web app on Cloudflare Workers",
+  "packages": {
+    "util": {
+      "default": "packages/util",
+      "role": "shared zod schemas, API contract and pure logic"
+    },
+    "server": {
+      "default": "packages/server",
+      "role": "API Worker (Hono, oRPC router for the apps): the only package touching D1, billing and email; owns the preview, deploy and smoke scripts"
+    },
+    "website": {
+      "default": "packages/website",
+      "role": "React Router SSR Worker: public marketing site (landing, pricing, legal, SEO files, /go links), sign-in, account"
+    },
+    "client": {
+      "default": "packages/client",
+      "role": "signed-in app: static React SPA (Vite, TanStack Query) calling the server through oRPC; delete it (and its manifest path) when the product has no app"
+    }
+  },
+  "requires": {
+    "modules": [
+      "watch",
+      "watch/js",
+      "cashbook",
+      "feedback",
+      "gates",
+      "config",
+      "rollout",
+      "attribution",
+      "support-chat"
+    ]
+  },
+  "detect": {
+    "files": ["packages/*/wrangler.jsonc"]
+  },
+  "gates": {
+    "fast": [
+      {
+        "id": "util:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{util}",
+        "inputs": ["{util}/**"],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "server:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "server:test",
+        "run": "bun run test",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ]
+      },
+      {
+        "id": "website:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{website}",
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "client:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ]
+      },
+      {
+        "id": "client:test",
+        "run": "bun run test",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ]
+      }
+    ],
+    "full": [
+      {
+        "id": "util:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{util}",
+        "inputs": ["{util}/**"],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "server:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "server:test",
+        "run": "bun run test",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ]
+      },
+      {
+        "id": "server:build",
+        "run": "bun run build",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "outputs": ["{server}/build/worker"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "website:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{website}",
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "website:build",
+        "run": "bun run build",
+        "cwd": "{website}",
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "outputs": ["{website}/build/client", "{website}/build/server"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "client:typecheck",
+        "run": "bun run typecheck",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ]
+      },
+      {
+        "id": "client:test",
+        "run": "bun run test",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ]
+      },
+      {
+        "id": "client:build",
+        "run": "bun run build",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ],
+        "outputs": ["{client}/dist"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "core:watch",
+        "run": "bun test ./kit/core/watch/js/contract.test.ts",
+        "cwd": ".",
+        "inputs": ["kit/core/watch/js/**"]
+      },
+      {
+        "id": "core:cashbook",
+        "run": "bun test ./kit/core/cashbook/contract.test.ts",
+        "cwd": ".",
+        "inputs": ["kit/core/cashbook/**"]
+      },
+      {
+        "id": "core:feedback",
+        "run": "bun test ./kit/core/feedback/contract.test.ts",
+        "cwd": ".",
+        "inputs": ["kit/core/feedback/**", "kit/core/support-chat/**", "kit/core/watch/js/**"]
+      }
+    ],
+    "deploy": [
+      {
+        "id": "server:build",
+        "run": "bun run build",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "outputs": ["{server}/build/worker"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "website:build",
+        "run": "bun run build",
+        "cwd": "{website}",
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "outputs": ["{website}/build/client", "{website}/build/server"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "website:bundle",
+        "run": "bun run bundle:check",
+        "cwd": "{website}",
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts"
+        ],
+        "timeoutSec": 300
+      },
+      {
+        "id": "client:build",
+        "run": "bun run build",
+        "cwd": "{client}",
+        "inputs": [
+          "{client}/**",
+          "{util}/**",
+          "{server}/lib/router.ts",
+          "{server}/lib/orpc.ts",
+          "{server}/lib/schema.ts",
+          "kit/core/watch/js/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!{client}/dist/**"
+        ],
+        "outputs": ["{client}/dist"],
+        "timeoutSec": 300
+      },
+      {
+        "id": "deploy:plan",
+        "run": "bun scripts/deploy.ts production --dry-run",
+        "cwd": "{server}",
+        "inputs": [
+          "{server}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/cashbook/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts",
+          "{website}/**",
+          "{client}/**",
+          "!{client}/dist/**"
+        ],
+        "timeoutSec": 300,
+        "after": ["server:build", "website:build"]
+      }
+    ]
+  },
+  "wire": {
+    "env": [
+      {
+        "name": "WATCH_KEY",
+        "kind": "var",
+        "required": true,
+        "package": "server",
+        "description": "Production vars only: public write-only ingest key of the watch project (same value in the website). Never in env.preview or dev files"
+      },
+      {
+        "name": "WATCH_HOST",
+        "kind": "var",
+        "required": true,
+        "package": "server",
+        "description": "watch ingest host of your own watch instance (same value in the website)"
+      },
+      {
+        "name": "WATCH_KEY",
+        "kind": "var",
+        "required": true,
+        "package": "website"
+      },
+      {
+        "name": "WATCH_HOST",
+        "kind": "var",
+        "required": true,
+        "package": "website"
+      },
+      {
+        "name": "BETTER_AUTH_SECRET",
+        "kind": "secret",
+        "required": true,
+        "package": "server",
+        "description": "Session signing secret: at least 32 random bytes from a cryptographic generator"
+      },
+      {
+        "name": "POLAR_ACCESS_TOKEN",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Checkout; required once a paid plan is sold"
+      },
+      {
+        "name": "POLAR_WEBHOOK_SECRET",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Signature check of /api/webhooks/polar"
+      },
+      {
+        "name": "POLAR_PRODUCT_PRO",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Polar product id of the Pro plan (sandbox id in env.preview)"
+      },
+      {
+        "name": "POLAR_ORGANIZATION_ID",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Polar organization of native apps' license keys (/api/license-keys/*; sandbox org in env.preview); empty = the route answers 503 and apps ask Polar directly"
+      },
+      {
+        "name": "CASHBOOK_URL",
+        "kind": "secret",
+        "required": true,
+        "package": "server",
+        "description": "cashbook base URL"
+      },
+      {
+        "name": "CASHBOOK_CLIENT",
+        "kind": "secret",
+        "required": true,
+        "package": "server",
+        "description": "cashbook client id (<product id>-worker)"
+      },
+      {
+        "name": "CASHBOOK_SECRET",
+        "kind": "secret",
+        "required": true,
+        "package": "server",
+        "description": "cashbook HMAC secret of that client"
+      },
+      {
+        "name": "FEEDBACK_URL",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Production vars only: base URL of your feedback service (services/feedback). Empty = reports are captured, not sent"
+      },
+      {
+        "name": "FEEDBACK_APP_ID",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Production vars only: app id of this product on the feedback service (public)"
+      },
+      {
+        "name": "FEEDBACK_SERVER_KEY",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Production only: server key of this app on the feedback service; never in preview or the website"
+      },
+      {
+        "name": "LIBREDESK_URL",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Production vars only: base URL of the support desk (live chat). Empty or none = no chat on the sites"
+      },
+      {
+        "name": "LIBREDESK_INBOX_ID",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Production vars only: UUID of this product's live chat inbox on the desk (public)"
+      },
+      {
+        "name": "LIBREDESK_INBOX_SECRET",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Production only: the inbox secret key that signs signed-in users' chat identity (HS256); unset = everyone chats anonymously"
+      },
+      {
+        "name": "SERVICE_TOKEN",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Shared with the product's own processes (the Discord bot's SERVICE_TOKEN) for service procedures (`lib/service-auth.ts`); unset = none accepted. At least 32 random bytes"
+      },
+      {
+        "name": "GOOGLE_CLIENT_ID",
+        "kind": "secret",
+        "required": false,
+        "package": "server"
+      },
+      {
+        "name": "GOOGLE_CLIENT_SECRET",
+        "kind": "secret",
+        "required": false,
+        "package": "server"
+      },
+      {
+        "name": "WATCH_URL",
+        "kind": "var",
+        "required": false,
+        "package": "server",
+        "description": "Deploy machine only: watch API base for the rollout error check"
+      },
+      {
+        "name": "WATCH_READ_TOKEN",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Deploy machine only: watch read token for the rollout error check"
+      },
+      {
+        "name": "WATCH_TOKEN",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "Deploy machine only: token that may upload source maps; a production deploy stops without it and WATCH_URL"
+      }
+    ],
+    "checks": [
+      "kit/core/watch/js/contract.test.ts",
+      "kit/core/cashbook/contract.test.ts",
+      "kit/core/feedback/contract.test.ts",
+      "kit/core/support-chat/contract.test.ts"
+    ]
+  },
+  "human": [
+    {
+      "id": "cloudflare-account",
+      "title": "Have a Cloudflare account and an API token that can deploy Workers, manage D1 databases and edit DNS for the product zone, available to the deploy machine. Follow the provider's current docs for the steps",
+      "url": "https://developers.cloudflare.com/",
+      "verify": "bun packages/server/scripts/deploy.ts production --dry-run"
+    },
+    {
+      "id": "domain",
+      "title": "The product domain is a zone in that account, so the apex, www, api and preview hosts can be custom domains of the Workers. Follow the provider's current docs for the steps"
+    },
+    {
+      "id": "d1",
+      "title": "Two D1 databases exist, <id>-prod and <id>-preview, and both database ids are in packages/server/wrangler.jsonc"
+    },
+    {
+      "id": "email-domain",
+      "title": "The product domain is onboarded for sending at the host's email service (DNS records verified) and inbound mail to team@<domain> is routed to the company mailbox. Follow the host's current docs for the steps"
+    },
+    {
+      "id": "polar",
+      "title": "The payment provider has the organization, the Pro product (live and sandbox) and a webhook to https://api.<domain>/api/webhooks/polar for paid and refunded orders, its API version set explicitly to the version the server imports (`server/lib/polar.ts`; an unset endpoint follows the provider's default, which changes every quarter). Follow the provider's current docs for the steps",
+      "url": "https://polar.sh/docs"
+    },
+    {
+      "id": "watch-project",
+      "title": "A watch project exists with the fleet id; its public ingest key and your watch host are in the production vars of both wrangler.jsonc files (never in env.preview); a token that may upload source maps is on the deploy machine"
+    },
+    {
+      "id": "cashbook-client",
+      "title": "The cashbook client <id>-worker is registered; CASHBOOK_URL, CASHBOOK_CLIENT and CASHBOOK_SECRET are Worker secrets"
+    }
+  ],
+  "autopilot": {
+    "jobs": ["bugfix", "release"]
+  }
+}

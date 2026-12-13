@@ -1,0 +1,365 @@
+/**
+ * Contract of feedback, both halves. SIGNAL: what the browser client posts is what the route accepts, and what the
+ * route forwards is one watch `$feedback` event on `POST /v1/batch` (a fake watch ingest records the wire). REPORT:
+ * browser client -> product route -> a fake feedback service (headers, identity, kinds, images, internal flag,
+ * capture outside production, rate limit) and the Discord helper.
+ */
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { withKitWatch } from "../watch/js/kit/worker.ts";
+import { fetchMyReports, sendReport } from "./src/report/client.ts";
+import { REPORT_PATH } from "./src/report/contract.ts";
+import { FEEDBACK_MODAL_ID, feedbackModal, modalKind, submitDiscordReport } from "./src/report/discord.ts";
+import { handleReport, perUserLimit, type ReportRouteOptions } from "./src/report/route.ts";
+import { captured, createFeedbackClient } from "./src/report/server.ts";
+import { supportPrecheck } from "./src/report/support-precheck.ts";
+import { submitSignal as submitFeedback } from "./src/signal/client.ts";
+import { SIGNAL_PATH as FEEDBACK_PATH, parseSignal as parseFeedback } from "./src/signal/contract.ts";
+import { signalRoute as feedbackRoute, handleSignal as handleFeedback } from "./src/signal/route.ts";
+
+type Item = { type: string; name?: string; distinct_id?: string; props?: Record<string, unknown> };
+const received: Item[] = [];
+const ingest = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(request) {
+    const raw = new Uint8Array(await request.arrayBuffer());
+    const bytes = request.headers.get("content-encoding") === "gzip" ? Bun.gunzipSync(raw) : raw;
+    if (new URL(request.url).pathname === "/v1/batch")
+      received.push(...(JSON.parse(new TextDecoder().decode(bytes)) as { items: Item[] }).items);
+    return Response.json({ ok: true });
+  },
+});
+afterAll(() => {
+  ingest.stop(true);
+  service.stop(true);
+});
+beforeEach(() => {
+  received.length = 0;
+  calls.length = 0;
+  captured.length = 0;
+});
+
+/** A fake feedback service: records each call (headers, meta, part names) and answers like API.md section 4. */
+type Call = {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  meta?: Record<string, unknown>;
+  parts: string[];
+};
+const calls: Call[] = [];
+const service = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(request) {
+    const url = new URL(request.url);
+    const headers = Object.fromEntries(
+      ["authorization", "x-app-id", "x-platform", "x-user-id"].map((h) => [h, request.headers.get(h) ?? ""]),
+    );
+    const call: Call = { method: request.method, path: url.pathname, headers, parts: [] };
+    calls.push(call);
+    if (request.method === "POST" && url.pathname === "/v1/feedback") {
+      const form = await request.formData();
+      call.parts = [...form.keys()].sort();
+      call.meta = JSON.parse(String(form.get("meta"))) as Record<string, unknown>;
+      return Response.json({ ok: true, id: call.meta.id, created: true }, { status: 201 });
+    }
+    if (url.pathname === "/v1/feedback/mine") {
+      const report = {
+        id: "r1",
+        created_at: 1,
+        updated_at: 2,
+        message: "Save fails",
+        status: "fixed",
+        fix: { note: "Works again." },
+      };
+      return Response.json({ reports: [report], has_open_reports: false, next_before: null });
+    }
+    return Response.json({ error: { code: "not_found" } }, { status: 404 });
+  },
+});
+const serviceUrl = () => `http://127.0.0.1:${service.port}`;
+const reportClient = (environment: string, platform: "web" | "discord" = "web", serverKey = "k".repeat(40)) =>
+  createFeedbackClient({ url: serviceUrl(), appId: "kitdemo", serverKey, environment, platform, appVersion: "1.2.0" });
+
+/**
+ * The product API as the web pack wires it: a Worker wrapped by watch, the route mounted at FEEDBACK_PATH. Only
+ * `production` sends (to the loopback fake above); every other environment has no watch client.
+ */
+const route = feedbackRoute({ distinctId: (request) => request.headers.get("x-test-user") ?? undefined });
+const apiIn = (environment: string) =>
+  withKitWatch(
+    () => ({ productId: "kitdemo", key: "pk_test_contract", host: `http://127.0.0.1:${ingest.port}`, environment }),
+    {
+      fetch: (request: Request) =>
+        new URL(request.url).pathname === FEEDBACK_PATH
+          ? route({ req: { raw: request } })
+          : new Response("not found", { status: 404 }),
+    },
+  );
+
+/** `fetch` for the browser client that calls the Worker in-process and waits for its `waitUntil` work. */
+const worker = (environment: string): typeof fetch => {
+  const api = apiIn(environment);
+  return Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const pending: Promise<unknown>[] = [];
+      const request = new Request(new URL(String(input), "https://api.kitdemo.test"), init);
+      request.headers.set("x-test-user", "user-7");
+      type WorkerFetch = (r: Request, env: unknown, ctx: { waitUntil(p: Promise<unknown>): void }) => Promise<Response>;
+      const response = await (api.fetch as WorkerFetch)(request, {}, { waitUntil: (p) => void pending.push(p) });
+      await Promise.all(pending);
+      return response;
+    },
+    { preconnect: () => undefined },
+  );
+};
+const viaWorker = worker("production");
+
+test("widget client -> route -> one watch $feedback event", async () => {
+  const result = await submitFeedback(
+    { kind: "thumbs", rating: -1, text: `  ${"y".repeat(700)}  `, surface: "pricing", path: "/pricing?utm_source=x" },
+    { fetch: viaWorker },
+  );
+  expect(result.ok).toBe(true);
+  expect(result.ok && typeof result.id).toBe("string");
+
+  const events = received.filter((it) => it.type === "event" && it.name === "$feedback");
+  expect(events).toHaveLength(1);
+  expect(events[0]?.distinct_id).toBe("user-7");
+  expect(events[0]?.props).toMatchObject({
+    kind: "thumbs",
+    rating: -1,
+    text: "y".repeat(500),
+    surface: "pricing",
+    path: "/pricing",
+    source: "web_widget",
+  });
+});
+
+test("telemetry off (preview, no watch client): a valid submission answers ok with id null and sends nothing", async () => {
+  const result = await submitFeedback({ kind: "thumbs", rating: 1, surface: "pricing" }, { fetch: worker("preview") });
+  expect(result).toEqual({ ok: true, id: null }); // `ok` is what the widget shows its confirmation on
+  expect(received).toHaveLength(0);
+});
+
+test("invalid, empty and honeypot bodies never reach watch", async () => {
+  const post = (body: unknown) =>
+    handleFeedback(
+      new Request(`https://api.kitdemo.test${FEEDBACK_PATH}`, { method: "POST", body: JSON.stringify(body) }),
+    );
+  expect((await post({ kind: "cancel_reason", reason: "x" })).status).toBe(400);
+  expect((await post({ kind: "free_text", text: "   " })).status).toBe(400);
+  expect((await post({ kind: "thumbs" })).status).toBe(400);
+  expect((await handleFeedback(new Request(`https://api.kitdemo.test${FEEDBACK_PATH}`))).status).toBe(405);
+  expect((await post({ kind: "free_text", text: "x".repeat(9000) })).status).toBe(413);
+
+  const bot = await submitFeedback(
+    { kind: "free_text", text: "buy now", website: "https://spam.example" },
+    { fetch: viaWorker },
+  );
+  expect(bot).toEqual({ ok: true, id: null });
+  expect(received.filter((it) => it.name === "$feedback")).toHaveLength(0);
+});
+
+test("unknown fields are dropped; a refused request answers 429; a failing sender never breaks the page", async () => {
+  const parsed = parseFeedback({ kind: "free_text", text: "hi", email: "a@b.c", surface: "Not A Slug" });
+  expect(parsed).toEqual({ ok: true, value: { kind: "free_text", text: "hi" } });
+
+  const request = () =>
+    new Request(`https://api.kitdemo.test${FEEDBACK_PATH}`, {
+      method: "POST",
+      body: JSON.stringify({ kind: "free_text", text: "hi" }),
+    });
+  expect((await handleFeedback(request(), { allow: () => false })).status).toBe(429);
+  const broken = await handleFeedback(request(), {
+    send: () => {
+      throw new Error("watch is down");
+    },
+  });
+  expect(await broken.json()).toEqual({ ok: true, id: null });
+});
+
+/** The web pack's route, called in-process by the browser client: the signed-in user comes from a test header. */
+const reportApi = (options: Partial<ReportRouteOptions> & { environment?: string } = {}): typeof fetch =>
+  Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(new URL(String(input), "https://api.kitdemo.test"), init);
+      return handleReport(request, {
+        service: reportClient(options.environment ?? "production"),
+        user: () => ({ id: "user_42", email: "u@example.com" }),
+        ...options,
+      });
+    },
+    { preconnect: () => undefined },
+  );
+const png = () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], { type: "image/png" });
+const META_KEYS = [
+  "id",
+  "app_id",
+  "platform",
+  "message",
+  "app_version",
+  "kind",
+  "internal",
+  "diagnostics",
+  "client_created_at",
+  "distinct_id",
+  "locale",
+  "contact_email",
+  "distribution",
+];
+
+test("report: widget client -> route -> service with the server key, user identity, kind, images and context", async () => {
+  const result = await sendReport(
+    { kind: "idea", message: "  Dark mode please  ", images: [png(), png()], notify: true, release: "1.2.0" },
+    { fetch: reportApi() },
+  );
+  expect(result).toMatchObject({ ok: true, captured: false });
+  const post = calls.find((call) => call.method === "POST");
+  expect(post?.headers).toEqual({
+    authorization: `Bearer ${"k".repeat(40)}`,
+    "x-app-id": "kitdemo",
+    "x-platform": "web",
+    "x-user-id": "user_42",
+  });
+  expect(post?.parts).toEqual(["image0", "image1", "meta"]);
+  expect(post?.meta).toMatchObject({
+    app_id: "kitdemo",
+    platform: "web",
+    kind: "idea",
+    message: "Dark mode please",
+    internal: false,
+    contact_email: "u@example.com",
+    app_version: "1.2.0",
+  });
+  expect(post?.meta?.diagnostics).toMatchObject({ release: "1.2.0" });
+  // The service rejects unknown meta fields: only names of API.md's meta may be sent.
+  expect(Object.keys(post?.meta ?? {}).filter((key) => !META_KEYS.includes(key))).toEqual([]);
+  expect(result.ok && post?.meta?.id).toBe(result.ok ? result.id : "");
+
+  const mine = await fetchMyReports({ fetch: reportApi() });
+  expect(mine).toEqual([
+    {
+      id: "r1",
+      created_at: 1,
+      updated_at: 2,
+      message: "Save fails",
+      status: "fixed",
+      closed_reason: null,
+      fix: { note: "Works again." },
+    },
+  ]);
+  expect(calls.at(-1)?.headers["x-user-id"]).toBe("user_42");
+});
+
+test("report: internal users are flagged; every environment but production captures and sends nothing", async () => {
+  const internal = handleReport(
+    new Request(`https://api.kitdemo.test${REPORT_PATH}`, {
+      method: "POST",
+      body: (() => {
+        const f = new FormData();
+        f.set("message", "x");
+        return f;
+      })(),
+    }),
+    { service: reportClient("production"), user: () => ({ id: "staff_1", internal: true }) },
+  );
+  expect((await internal).status).toBe(200);
+  expect(calls[0]?.meta?.internal).toBe(true);
+
+  calls.length = 0;
+  for (const environment of ["preview", "development", "test", undefined]) {
+    const client = createFeedbackClient({
+      url: serviceUrl(),
+      appId: "kitdemo",
+      serverKey: "k".repeat(40),
+      environment,
+      platform: "web",
+    });
+    expect(client.mode).toBe("capture");
+    expect(await client.submitReport({ userId: "user_42", message: "preview bug" })).toMatchObject({
+      ok: true,
+      captured: true,
+    });
+  }
+  expect(calls).toHaveLength(0);
+  expect(captured.map((report) => report.environment)).toEqual(["preview", "development", "test", "unknown"]);
+  // Production without its key is loud (503), never a silent send elsewhere.
+  const unkeyed = await sendReport(
+    { kind: "bug", message: "x" },
+    { fetch: reportApi({ service: reportClient("production", "web", "") }) },
+  );
+  expect(unkeyed).toEqual({ ok: false, error: "not_configured" });
+  // A company without a feedback service says so (`FEEDBACK_URL=none`): the same answer, and nothing to report.
+  const errors: string[] = [];
+  const off = createFeedbackClient({
+    url: "none",
+    appId: "",
+    serverKey: "",
+    environment: "production",
+    platform: "web",
+  });
+  expect(off.mode).toBe("off");
+  const quiet = await sendReport(
+    { kind: "bug", message: "x" },
+    { fetch: reportApi({ service: off, onError: (_error, context) => errors.push(context.code) }) },
+  );
+  expect([quiet, errors]).toEqual([{ ok: false, error: "not_configured" }, []]);
+});
+
+test("report: signed-out, bad kind, too many images, empty and the per-user limit are refused before the service", async () => {
+  const post = (fields: Record<string, string | Blob>, options: Partial<ReportRouteOptions> = {}) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    return reportApi(options)(REPORT_PATH, { method: "POST", body: form });
+  };
+  expect((await post({ message: "x" }, { user: () => null })).status).toBe(401);
+  expect((await post({ message: "x", kind: "rant" })).status).toBe(400);
+  expect((await post({ message: "", kind: "bug" })).status).toBe(400);
+  expect((await post({ message: "x", image0: png(), image1: png(), image2: png(), image3: png() })).status).toBe(400);
+  const allow = perUserLimit({ max: 1 });
+  expect((await post({ message: "first" }, { allow })).status).toBe(200);
+  const limited = await post({ message: "second" }, { allow });
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toEqual({ ok: false, error: "rate_limited" });
+  expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+});
+
+test("report: Discord modal -> submitDiscordReport with the Discord user id and platform discord", async () => {
+  const modal = feedbackModal("question");
+  expect(modal.custom_id).toBe(`${FEEDBACK_MODAL_ID}:question`);
+  expect(modalKind(modal.custom_id)).toBe("question");
+  expect(modalKind("other:bug")).toBeNull();
+  const result = await submitDiscordReport(reportClient("production", "discord"), {
+    userId: "123456789012345678",
+    kind: "question",
+    message: "How do I export?",
+    guildId: "987",
+  });
+  expect(result).toMatchObject({ ok: true, captured: false });
+  expect(calls[0]?.headers).toMatchObject({ "x-platform": "discord", "x-user-id": "123456789012345678" });
+  expect(calls[0]?.meta).toMatchObject({ platform: "discord", kind: "question", diagnostics: { guild_id: "987" } });
+});
+
+test("support precheck: runs only when a real user's report waits; a missing config or a failing service is loud", async () => {
+  const env = {
+    FEEDBACKCTL_URL: "https://feedback.example/",
+    FEEDBACKCTL_TOKEN: "t".repeat(32),
+    FEEDBACK_APP_ID: "demo",
+  };
+  const seen: string[] = [];
+  const fake = (reports: unknown[] | null, status = 200) =>
+    (async (url: URL | string | Request, init?: RequestInit) => {
+      seen.push(`${String(url)} ${new Headers(init?.headers).get("authorization")}`);
+      return Response.json(reports ? { reports } : {}, { status });
+    }) as typeof fetch;
+  expect((await supportPrecheck(env, fake([{ id: "r1" }]))).code).toBe(0);
+  expect(seen[0]).toBe(
+    `https://feedback.example/admin/v1/feedback?app=demo&status=new&internal=0&limit=1 Bearer ${"t".repeat(32)}`,
+  );
+  expect((await supportPrecheck(env, fake([]))).code).toBe(1);
+  expect((await supportPrecheck(env, fake(null))).code).toBe(2);
+  expect((await supportPrecheck(env, fake([], 503))).code).toBe(2);
+  expect((await supportPrecheck({ ...env, FEEDBACKCTL_TOKEN: undefined }, fake([{ id: "r1" }]))).code).toBe(2);
+});

@@ -1,0 +1,266 @@
+/**
+ * Gradual rollout of one deployable unit, independent of the host: upload a new version with no traffic, move
+ * traffic through `stages` (default 10 -> 100 percent), wait for health and observe at every stage below 100, and
+ * on any failure send all traffic back to the previous version. The host is a `RolloutDriver` (`./cloudflare.ts`
+ * for Workers; a fake in tests).
+ */
+import { budgetLeft, type MonitorBudget, monitoring, observationMs } from "./monitor.ts";
+
+export interface Split {
+  id: string;
+  percentage: number;
+}
+
+export interface RolloutDriver {
+  /** Version serving traffic now; undefined when the unit was never deployed. */
+  current(): string | undefined | Promise<string | undefined>;
+  /** Uploads the new version without traffic and returns its id. */
+  upload(): string | Promise<string>;
+  /** Sets the traffic split; false (or `ok: false` with the host's reason in `detail`) when the host refused it. */
+  split(parts: Split[], message: string): SplitAnswer | Promise<SplitAnswer>;
+  /** First deploy (no previous version): everything at once. Without it a first deploy fails. */
+  deployAll?(): void | Promise<void>;
+}
+
+export type SplitAnswer = boolean | { ok: boolean; detail?: string };
+const refusal = (answer: SplitAnswer): string | undefined =>
+  answer === true || (typeof answer === "object" && answer.ok)
+    ? undefined
+    : typeof answer === "object" && answer.detail
+      ? `: ${answer.detail}`
+      : "";
+
+export interface ErrorCheck {
+  errors: number;
+  /** False when the error source is not configured or did not answer: never read that as "no errors". */
+  checked: boolean;
+  detail: string;
+}
+
+export interface RolloutOptions {
+  /** Name used in log lines and split messages. */
+  name: string;
+  release: string;
+  driver: RolloutDriver;
+  /**
+   * Health of one version (pinned when `version` is set): `checkHealth` from `./health.ts` bound to a URL. A pinned
+   * answer that carries `otherVersion` (the old version answered: the pin has not reached that location yet) is
+   * asked again, `pinnedAttempts` times at most, `pinnedRetryMs` apart; any other failure counts at once.
+   */
+  health: (version?: string) => Promise<{ ok: boolean; detail: string; otherVersion?: string }>;
+  /** Error events for the release since `sinceMs`; omitted = decide on health alone. */
+  errors?: (sinceMs: number) => Promise<ErrorCheck>;
+  maxErrors?: number;
+  /** Incumbent code and HTML with the union of immutable assets. Verify before any candidate HTML is exposed. */
+  compatiblePrevious?: {
+    upload: () => string | Promise<string>;
+    verify: (bridge: string) => Promise<{ ok: boolean; detail: string }>;
+  };
+  /** Unpinned post-promotion smoke. A mismatch, timeout or exception rolls back. */
+  promoted?: (next: string) => Promise<{ ok: boolean; detail: string }>;
+  /** Traffic percentages in order; the last must be 100. Default `[10, 100]`. */
+  stages?: number[];
+  /** Observation per stage below 100 (default 120 s), checked every `pollMs` (default 15 s). */
+  observeMs?: number;
+  pollMs?: number;
+  /** How long a new version may take to answer healthy (default 120 s, within the shared deadline). */
+  waitMs?: number;
+  /** Pinned probes answered by another version: asked this many times in a row before it counts (default 8). */
+  pinnedAttempts?: number;
+  /** Pause between those probes (default 1500 ms). */
+  pinnedRetryMs?: number;
+  /** An earlier absolute deadline (same clock as `now`) shared with other components and post-release checks. */
+  deadlineMs?: number;
+  /**
+   * Monitoring time shared with the release's other components (`monitorBudget()` from `./monitor.ts`, one per
+   * release): this rollout may spend only what is left and charges what it used, from its first traffic move to its
+   * last proof. Uploads before and between components are not charged. Nothing is uploaded when it is used up.
+   */
+  budget?: MonitorBudget;
+  /** Print the plan, set splits through the driver, skip health and errors. */
+  dryRun?: boolean;
+  log?: (line: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+export interface RolloutResult {
+  outcome: "deployed" | "rolled-back" | "failed";
+  previous?: string;
+  next?: string;
+  /** Percentages the new version reached, in order. */
+  reached: number[];
+  detail: string;
+  rollbackFailed?: boolean;
+}
+
+export async function rollout(options: RolloutOptions): Promise<RolloutResult> {
+  const now = options.now ?? Date.now;
+  const clock: { started?: number } = {};
+  try {
+    return await rolloutOnce(options, clock);
+  } finally {
+    if (options.budget && clock.started !== undefined) options.budget.spentMs += Math.max(0, now() - clock.started);
+  }
+}
+
+async function rolloutOnce(options: RolloutOptions, clock: { started?: number }): Promise<RolloutResult> {
+  const { name, release, driver } = options;
+  const log = options.log ?? ((line: string) => console.log(line));
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  // The monitoring clock starts at the first traffic move; a shared budget gives only what earlier components left.
+  const startMonitoring = () => {
+    clock.started ??= now();
+    const left = options.budget ? clock.started + budgetLeft(options.budget) : Infinity;
+    return monitoring(now, sleep, Math.min(options.deadlineMs ?? Infinity, left));
+  };
+  const stages = options.stages ?? [10, 100];
+  if (stages.at(-1) !== 100 || stages.some((p, i) => p <= 0 || p > 100 || (i > 0 && p <= (stages[i - 1] ?? 0))))
+    throw new Error(`stages ${stages.join(",")}: increasing percentages ending at 100`);
+  const observeMs = observationMs(options.observeMs ?? 120_000, stages.length - 1);
+  const pollMs = options.pollMs ?? 15_000;
+  const maxErrors = options.maxErrors ?? 3;
+  const pinnedAttempts = Math.max(1, options.pinnedAttempts ?? 8);
+
+  // A pinned probe answered by another version is "try again", not a failed canary: the new split reaches the
+  // host's locations one by one, and a location without it ignores the pin. Bounded; a real failure returns at once.
+  const pinned = async (monitor: ReturnType<typeof monitoring>, version: string) => {
+    let health = await monitor.check(() => options.health(version));
+    for (let attempt = 1; attempt < pinnedAttempts && !health.ok && health.otherVersion; attempt++) {
+      await monitor.pause(options.pinnedRetryMs ?? 1500);
+      health = await monitor.check(() => options.health(version));
+    }
+    return !health.ok && health.otherVersion
+      ? { ...health, detail: `${health.detail}; the pin was ignored ${pinnedAttempts} times in a row` }
+      : health;
+  };
+
+  const waitHealthy = async (monitor: ReturnType<typeof monitoring>, version: string | undefined) => {
+    const deadline = now() + (options.waitMs ?? 120_000);
+    for (;;) {
+      const health = await monitor.check(() => options.health(version));
+      if (health.ok || now() >= deadline) return health;
+      await monitor.pause(Math.min(2000, pollMs, deadline - now()));
+    }
+  };
+
+  const incumbent = await driver.current();
+  if (!incumbent) {
+    if (!driver.deployAll)
+      return { outcome: "failed", reached: [], detail: `${name}: no live version to roll out from` };
+    log(`> ${name}: first deploy, all traffic at once`);
+    await driver.deployAll();
+    if (options.dryRun) return { outcome: "deployed", reached: [100], detail: "dry run" };
+    const health = await waitHealthy(startMonitoring(), undefined).catch((error) => ({
+      ok: false,
+      detail: String(error),
+    }));
+    return health.ok
+      ? { outcome: "deployed", reached: [100], detail: health.detail }
+      : { outcome: "failed", reached: [100], detail: `unhealthy after first deploy: ${health.detail}` };
+  }
+
+  if (options.budget && !options.dryRun && budgetLeft(options.budget) <= 0)
+    return {
+      outcome: "failed",
+      reached: [],
+      detail: `${name}: release monitoring budget used up by earlier components`,
+    };
+  let previous = incumbent;
+  log(`> ${name}: upload version`);
+  const next = await driver.upload();
+  const reached: number[] = [];
+  const back = async (problem: string): Promise<RolloutResult> => {
+    log(`${name}: ${problem}. Rolling back to ${previous}.`);
+    let ok = false;
+    try {
+      ok = refusal(await driver.split([{ id: previous, percentage: 100 }], `auto-rollback ${release}`)) === undefined;
+    } catch (error) {
+      log(`rollback error: ${String(error)}`);
+    }
+    if (!ok) log(`ROLLBACK FAILED for ${name}: send all traffic to ${previous} now.`);
+    return {
+      outcome: "rolled-back",
+      previous,
+      next,
+      reached,
+      detail: problem,
+      ...(ok ? {} : { rollbackFailed: true }),
+    };
+  };
+
+  let monitor: ReturnType<typeof monitoring> | undefined;
+  try {
+    if (options.compatiblePrevious) {
+      const bridge = await options.compatiblePrevious.upload();
+      if (bridge === previous || bridge === next)
+        return { outcome: "failed", reached, detail: "bridge must be a distinct version" };
+      if ((await driver.current()) !== previous)
+        return { outcome: "failed", reached, detail: "live version changed during preparation" };
+      log(`> ${name}: warm immutable assets on incumbent bridge ${bridge}`);
+      const bridged = refusal(await driver.split([{ id: bridge, percentage: 100 }], `asset bridge ${release}`));
+      if (bridged !== undefined) return back(`asset bridge deployment refused${bridged}`);
+      if (!options.dryRun) {
+        monitor = startMonitoring();
+        const verify = options.compatiblePrevious.verify;
+        const proof = await monitor.check(() => verify(bridge));
+        if (!proof.ok) return back(`asset bridge not ready: ${proof.detail}`);
+      }
+      previous = bridge;
+    }
+    for (const percentage of stages) {
+      monitor?.assertTime();
+      const parts =
+        percentage === 100
+          ? [{ id: next, percentage: 100 }]
+          : [
+              { id: next, percentage },
+              { id: previous, percentage: 100 - percentage },
+            ];
+      log(`> ${name}: ${percentage}% on ${next}${percentage < 100 ? `, ${100 - percentage}% on ${previous}` : ""}`);
+      const refused = refusal(
+        await driver.split(parts, `${percentage === 100 ? "release" : `stage ${percentage}%`} ${release}`),
+      );
+      if (refused !== undefined) return back(`traffic split to ${percentage}% was refused${refused}`);
+      reached.push(percentage);
+      if (!options.dryRun) {
+        monitor ??= startMonitoring();
+        monitor.assertTime();
+      }
+      if (percentage === 100) break;
+      if (options.dryRun) {
+        log(
+          `  [dry-run] poll health pinned to ${next}, observe ${observeMs / 1000} s, allow ${maxErrors} error events`,
+        );
+        continue;
+      }
+      const started = now();
+      if (!monitor) throw new Error("missing monitoring deadline");
+      const first = await waitHealthy(monitor, next);
+      if (!first.ok) return back(`new version never answered healthy: ${first.detail}`);
+      let warned = false;
+      do {
+        const remaining = started + observeMs - now();
+        if (remaining > 0) await monitor.pause(Math.min(pollMs, remaining));
+        const health = await pinned(monitor, next);
+        if (!health.ok) return back(`health check failed at ${percentage}%: ${health.detail}`);
+        const errors = await monitor.check(() => options.errors?.(started));
+        if (errors && !errors.checked && !warned) {
+          warned = true;
+          log(`  warning: error check skipped (${errors.detail}); deciding on health alone`);
+        }
+        if (errors?.checked && errors.errors > maxErrors)
+          return back(`${errors.errors} error events for ${release} (limit ${maxErrors})`);
+      } while (now() - started < observeMs);
+    }
+    if (!options.dryRun && monitor && options.promoted) {
+      const promoted = options.promoted;
+      const proof = await monitor.check(() => promoted(next));
+      if (!proof.ok) return back(`post-promotion smoke failed: ${proof.detail}`);
+    }
+  } catch (error) {
+    return back(`rollout check threw: ${String(error)}`);
+  }
+  return { outcome: "deployed", previous, next, reached, detail: `${next} serves 100%` };
+}

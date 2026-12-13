@@ -1,0 +1,17 @@
+{
+  "name": "@kit/rollout",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cloudflare": "./src/cloudflare.ts",
+    "./compose": "./src/compose.ts"
+  },
+  "bin": {
+    "kit-rollout": "./cli.ts"
+  },
+  "scripts": {
+    "test": "bun test contract.test.ts"
+  }
+}

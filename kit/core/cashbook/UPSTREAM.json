@@ -1,0 +1,15 @@
+{
+  "source": "services/cashbook (this repository)",
+  "note": "The client SDK is written in services/cashbook/sdk/ts and copied here unchanged, so products receive a plain source file. Edit it there, copy it here, update sha256; `bun run verify:vendored` compares the two.",
+  "sdkVersion": "2026-11-28 c",
+  "sdkVersionNote": "The SDK has no version constant; this is the newest CHANGELOG entry.",
+  "files": {
+    "src/spend-guard.ts": {
+      "from": "sdk/ts/spend-guard.ts",
+      "sha256": "82f4488d070575351476dfacf2f06cc9417f9e7c419451e2720372b5d61a052a"
+    },
+    "CHANGELOG.upstream.md": {
+      "from": "sdk/ts/CHANGELOG.md"
+    }
+  }
+}

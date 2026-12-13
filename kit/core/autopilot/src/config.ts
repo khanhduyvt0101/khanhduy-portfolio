@@ -1,0 +1,373 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { resolveEnvironment } from "../../config/src/environment.ts";
+import { hostCaps } from "../../gates/src/host.ts";
+import { hostSetting } from "./keywords.ts";
+import { type AutopilotConfig, JOB_KINDS, type Job, type JobConfig, type JobKind, type Settings } from "./types.ts";
+import { shellQuote } from "./util.ts";
+
+type Raw = {
+  autopilot?: AutopilotConfig;
+  services?: {
+    watch?: { url?: string; project?: string; tokenEnv?: string };
+    cashbook?: { url?: string };
+    spend?: { url?: string };
+  };
+};
+
+/** Per-kind defaults: effort and limits follow the job; the model stays the agent host's default unless set. */
+const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
+  bugfix: {
+    schedule: "13 */6 * * *",
+    effort: "medium",
+    maxTurns: 150,
+    maxBudgetUsd: 10,
+    timeoutMin: 90,
+    merge: "auto",
+    deploy: true,
+  },
+  // Coding jobs merge and deploy on a green gate (`autopilot.md` rule 12); `custom` and `kit-update` keep a PR.
+  feature: { effort: "high", maxTurns: 300, maxBudgetUsd: 40, timeoutMin: 240, merge: "auto", deploy: true },
+  release: { effort: "medium", maxTurns: 150, maxBudgetUsd: 15, timeoutMin: 150, merge: "auto", deploy: true },
+  blog: { effort: "medium", maxTurns: 120, maxBudgetUsd: 6, timeoutMin: 120, merge: "auto", deploy: true },
+  insights: { effort: "low", maxTurns: 60, maxBudgetUsd: 3, timeoutMin: 45, merge: "none", gate: "none" },
+  // Weekly review of channels and market research (`prompts/growth.md`): reads numbers and public pages, proposes at
+  // most 3 actions, posts nothing. Research (competitor pages, community search) needs the extra turns.
+  growth: {
+    schedule: "weekly mon 06:00",
+    effort: "low",
+    maxTurns: 90,
+    maxBudgetUsd: 4,
+    timeoutMin: 60,
+    merge: "none",
+    gate: "none",
+  },
+  // Weekly keyword research (`prompts/keywords.md`, `growth.md` rule 17): fills the blog's queue file
+  // `docs/seo/keywords.json` for the next week. Data only, so it merges on a green gate and never deploys. Sunday, so
+  // the blog week starts with a full queue. The research takes ~15 min, but the merge gate of a product with device
+  // lanes ran up to ~90 min: a 60 min limit killed finished runs before their merge.
+  keywords: {
+    schedule: "weekly sun 06:00",
+    effort: "medium",
+    maxTurns: 120,
+    maxBudgetUsd: 5,
+    timeoutMin: 150,
+    merge: "auto",
+    deploy: false,
+  },
+  // Daily intake of user reports (`support.md`): runs only when the precheck sees a real user's report waiting.
+  support: {
+    effort: "medium",
+    maxTurns: 120,
+    maxBudgetUsd: 8,
+    timeoutMin: 60,
+    merge: "auto",
+    deploy: true,
+    precheck: "bun kit/core/feedback/src/report/support-precheck.ts",
+  },
+  // One live-chat question the support responder could not answer from its knowledge pack (`support-research.md`):
+  // read-only research of the product (code at the released commit, docs, the pack, the user's own context), one
+  // answer file, no commit, no gate, no merge. Started on demand by the responder (`run support-research --input`),
+  // never scheduled; a built-in job, so a product needs no kit.config entry for it.
+  "support-research": {
+    effort: "medium",
+    maxTurns: 80,
+    maxBudgetUsd: 1,
+    timeoutMin: 10,
+    merge: "none",
+    gate: "none",
+    deploy: false,
+  },
+  "kit-update": { effort: "medium", maxTurns: 200, maxBudgetUsd: 15, timeoutMin: 120, merge: "pr" },
+  // Nightly `kit gate extended`: changes no code, so no gate and no merge after it.
+  extended: { effort: "low", maxTurns: 40, maxBudgetUsd: 2, timeoutMin: 180, merge: "none", gate: "none" },
+  custom: { effort: "medium", maxTurns: 100, maxBudgetUsd: 5, timeoutMin: 60, merge: "pr" },
+  // Self-handling (`asks.ts`): re-runs, host-side fixes and operator asks of the product's other jobs. A code fix
+  // merges on a green gate; a release goes out through the job it re-runs (result.json `rerun`), never from here.
+  followup: { effort: "medium", maxTurns: 150, maxBudgetUsd: 10, timeoutMin: 240, merge: "auto", deploy: false },
+};
+
+/** Id of the built-in follow-up job (added when self-handling is on and no job of kind `followup` is configured). */
+export const FOLLOWUP_JOB = "ops-followup";
+
+/**
+ * The runner's PR commands. Defaults go through `kit forge` (the CLI next to this module, so a runner on a newer Kit
+ * than the checkout still finds it), which picks GitHub or Forgejo from the repo's origin; `autopilot.pr` replaces
+ * them with a product's own commands. `open` must print the PR URL.
+ */
+export function prDefaults(moduleDir: string): { open: string; merge: string } {
+  const forge = `bun ${shellQuote(resolve(moduleDir, "..", "cli", "src", "main.ts"))} forge`;
+  return {
+    open: `${forge} pr create --base {base} --head {branch} --title {title} --body-file {body_file}`,
+    merge: `${forge} pr merge {url} {strategy} --delete-branch`,
+  };
+}
+
+const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/**
+ * Lean default of an unattended session (`autopilot.md` rule 11): a shell plus file read/write/patch/search, nothing
+ * else (no browser, web, memory, skills, messaging). Every enabled tool's schema is re-sent with each turn.
+ */
+export const LEAN_TOOLSETS: readonly string[] = ["terminal", "file"];
+
+export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string[] = LEAN_TOOLSETS): Job {
+  const j: JobConfig = typeof input === "string" ? { id: input, kind: input } : input;
+  if (!JOB_KINDS.includes(j.kind)) throw new Error(`autopilot job ${j.id}: unknown kind ${j.kind}`);
+  if (!ID.test(j.id)) throw new Error(`autopilot job id must match [a-z0-9-]: ${j.id}`);
+  const d = { ...KIND_DEFAULTS[j.kind], ...j };
+  if (
+    d.merge === "controller" &&
+    (typeof d.deploy !== "object" ||
+      !d.deploy ||
+      !("run" in d.deploy) ||
+      typeof d.deploy.run !== "string" ||
+      !d.deploy.run.trim())
+  )
+    throw new Error(`autopilot job ${j.id}: merge: controller requires deploy.run`);
+  if (d.merge === "controller" && d.gate === "none")
+    throw new Error(`autopilot job ${j.id}: merge: controller requires a gate`);
+  return {
+    id: j.id,
+    kind: j.kind,
+    schedule: d.schedule ?? null,
+    prompt: d.prompt ?? null,
+    model: d.model ?? null,
+    effort: d.effort ?? null,
+    maxTurns: d.maxTurns ?? 100,
+    maxBudgetUsd: d.maxBudgetUsd ?? 5,
+    timeoutMin: d.timeoutMin ?? 60,
+    needs: d.needs ?? [],
+    gate: d.gate ?? "full",
+    merge: d.merge ?? "pr",
+    precheck: d.precheck ?? null,
+    deploy: d.deploy ?? false,
+    verify: d.verify
+      ? { url: d.verify.url ?? null, run: d.verify.run ?? null, timeoutS: d.verify.timeoutS ?? 300 }
+      : null,
+    source: d.source ?? (j.kind === "bugfix" ? "watch-urgent" : "none"),
+    toolsets: [...(d.toolsets ?? toolsets)],
+  };
+}
+
+function productId(repoDir: string, fromConfig?: string): string {
+  if (fromConfig) return fromConfig;
+  const manifest = join(repoDir, ".kit", "manifest.json");
+  if (existsSync(manifest)) {
+    const id = (JSON.parse(readFileSync(manifest, "utf8")) as { product?: { id?: string } }).product?.id;
+    if (id) return id;
+  }
+  throw new Error("autopilot: no product id (set autopilot.product or run `kit adopt` to write .kit/manifest.json)");
+}
+
+/**
+ * Why this runner must not feed the production hub (`autopilot.run` events, check-ins, job inventory), or "" when it
+ * may. A run against a scratch ledger (`KIT_AUTOPILOT_STATE` pointing away from the machine's state dir: a trial of a
+ * driver, a copy of a product, an experiment) would show the hub runs that no ledger of the machine holds, so nobody
+ * there can settle them. `KIT_AUTOPILOT_EVENTS=1` allows it on purpose, `=0` turns it off for any runner.
+ */
+export function eventsOff(configured: string | undefined, env: Record<string, string | undefined>): string {
+  const flag = env.KIT_AUTOPILOT_EVENTS?.trim();
+  if (flag === "1") return "";
+  if (flag === "0") return "KIT_AUTOPILOT_EVENTS=0";
+  const scratch = env.KIT_AUTOPILOT_STATE?.trim();
+  if (configured || !scratch) return "";
+  const machine = resolve(join(homedir(), ".local", "state", "kit-autopilot"));
+  return resolve(scratch) === machine
+    ? ""
+    : `scratch state dir ${resolve(scratch)} (not ${machine}); KIT_AUTOPILOT_EVENTS=1 sends anyway`;
+}
+
+/** Turn the raw `kit.config` object into resolved settings. Pure apart from reading the manifest for the product id. */
+export function resolveSettings(
+  raw: Raw,
+  repoDir: string,
+  env: Record<string, string | undefined> = process.env,
+): Settings {
+  const a = raw.autopilot ?? {};
+  const product = productId(repoDir, a.product);
+  if (!ID.test(product)) throw new Error(`autopilot: product id must match [a-z0-9-]: ${product}`);
+  const toolsets = a.agent?.toolsets ?? LEAN_TOOLSETS;
+  const jobs = (a.jobs ?? []).map((j) => resolveJob(j, toolsets));
+  const stateDir = resolve(
+    a.stateDir ?? env.KIT_AUTOPILOT_STATE ?? join(homedir(), ".local", "state", "kit-autopilot"),
+  );
+  const followup =
+    a.followup ??
+    (env.KIT_AUTOPILOT_FOLLOWUP !== undefined && env.KIT_AUTOPILOT_FOLLOWUP !== ""
+      ? env.KIT_AUTOPILOT_FOLLOWUP === "1"
+      : existsSync(join(stateDir, "FOLLOWUP")));
+  if (followup && !jobs.some((j) => j.kind === "followup"))
+    jobs.push(resolveJob({ id: FOLLOWUP_JOB, kind: "followup" }, toolsets));
+  const dup = jobs.find((j, i) => jobs.findIndex((k) => k.id === j.id) !== i);
+  if (dup) throw new Error(`autopilot: duplicate job id ${dup.id}`);
+  // Same rule as `kit gate`: `KIT_HOST_CAPS` set = that list; unset = the OS plus the detected capabilities jobs need.
+  const caps =
+    a.hostCaps ??
+    hostCaps(
+      jobs.flatMap((j) => j.needs),
+      env,
+    ).caps;
+  const r = a.report ?? {};
+  const book = a.cashbook ?? a.spend;
+  const services = raw.services?.cashbook ?? raw.services?.spend;
+  const prDef = prDefaults(resolve(import.meta.dir, ".."));
+  return {
+    product,
+    repoDir,
+    moduleDir: resolve(import.meta.dir, ".."),
+    jobs,
+    agent: {
+      command: a.agent?.command ?? env.KIT_AUTOPILOT_AGENT ?? null,
+      env: a.agent?.env ?? {},
+      profile: a.agent?.profile ?? env.KIT_AGENT_PROFILE ?? null,
+      toolsets: [...toolsets],
+      quotaExitCodes: a.agent?.quotaExitCodes ?? [75],
+      lostQuietS: Math.max(1, a.agent?.lostQuietS ?? (Number(env.KIT_AGENT_LOST_QUIET_S) || 600)),
+    },
+    environment: resolveEnvironment(a.environment ?? env.KIT_AUTOPILOT_ENV),
+    pr: { open: a.pr?.open ?? prDef.open, merge: a.pr?.merge ?? prDef.merge },
+    stateDir,
+    dailyBudgetUsd: a.dailyBudgetUsd ?? null,
+    quotaPauseMin: a.quotaPauseMin ?? 60,
+    ...agentRuns(a.maxAgentRuns, env),
+    hostCaps: caps.filter(Boolean),
+    host: env.KIT_HOST ?? hostname(),
+    baseBranch: a.baseBranch ?? "main",
+    warmCommand: a.warmCommand ?? "bun install --frozen-lockfile",
+    worktrees: { dir: resolve(a.worktrees?.dir ?? join(stateDir, "worktrees")), owner: a.worktrees?.owner || null },
+    kitCommand: a.kitCommand ?? "bun kit/core/cli/src/main.ts",
+    watch: {
+      url: a.watch?.url ?? raw.services?.watch?.url ?? env.WATCH_URL ?? null,
+      project: a.watch?.project ?? raw.services?.watch?.project ?? product,
+      tokenEnv: a.watch?.tokenEnv ?? "WATCH_WRITE_TOKEN",
+      readTokenEnv: a.watch?.readTokenEnv ?? "WATCH_TOKEN",
+      keyEnv: a.watch?.keyEnv ?? "WATCH_KEY",
+      eventsOff: eventsOff(a.stateDir, env),
+    },
+    // Transitional: the old `spend` key and `SPEND_*` names are still read (the live server is not renamed yet).
+    cashbook: {
+      url: book?.url ?? services?.url ?? env.CASHBOOK_URL ?? env.SPEND_URL ?? null,
+      client: book?.client ?? env.CASHBOOK_CLIENT ?? env.SPEND_CLIENT ?? "autopilot",
+      secretEnv: book?.secretEnv ?? (env.CASHBOOK_SECRET || !env.SPEND_SECRET ? "CASHBOOK_SECRET" : "SPEND_SECRET"),
+      op: book?.op ?? "agent-run",
+      project: book?.project ?? product,
+    },
+    report: {
+      language: r.language ?? "en",
+      phrases: r.phrases ?? {},
+      sinks: r.sinks ?? [],
+      maxChars: r.maxChars ?? 600,
+      dedupeWindowH: r.dedupeWindowH ?? 24,
+      quietHours: r.quietHours ?? null,
+      timezone: r.timezone ?? "UTC",
+      digestAt: r.digestAt ?? "daily 01:45",
+    },
+    trigger: a.trigger
+      ? {
+          job: a.trigger.job,
+          cooldownMin: a.trigger.cooldownMin ?? 10,
+          maxPerHour: a.trigger.maxPerHour ?? 4,
+          maxConcurrent: a.trigger.maxConcurrent ?? 2,
+          dedupeHours: a.trigger.dedupeHours ?? 6,
+          projects: a.trigger.projects?.length
+            ? a.trigger.projects
+            : [a.watch?.project ?? raw.services?.watch?.project ?? product],
+        }
+      : null,
+    followup,
+    search:
+      a.search?.schedule || a.search?.submit
+        ? {
+            schedule: a.search.schedule ?? null,
+            command: a.search.command ?? "bun kit/core/autopilot/scripts/search.ts collect",
+            submit: a.search.submit ?? null,
+          }
+        : null,
+    blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
+  };
+}
+
+/**
+ * Agent-session leases (`autopilot.md` rule 9). The leases are the machine's, shared by every product and start path,
+ * so their number is ONE host value: `KIT_MAX_AGENT_RUNS` (environment, else the host file `/etc/kit/host.env`). A
+ * product's `maxAgentRuns` can only lower its own share of them. Without a host value the product's own number (default
+ * 2) is the cap, as before: two products with different numbers then try different lease ranges, and the one with the
+ * smaller number ends `busy` while the other's leases above it are free.
+ */
+export function agentRuns(
+  product: number | undefined,
+  env: Record<string, string | undefined>,
+): { maxAgentRuns: number; agentShare: number; agentCapFrom: "host" | "product" } {
+  const fromHost = Math.floor(Number(hostSetting("KIT_MAX_AGENT_RUNS", env)));
+  const own = product === undefined ? undefined : Math.max(1, Math.floor(product));
+  if (Number.isFinite(fromHost) && fromHost >= 1)
+    return { maxAgentRuns: fromHost, agentShare: Math.min(own ?? fromHost, fromHost), agentCapFrom: "host" };
+  const cap = own ?? 2;
+  return { maxAgentRuns: cap, agentShare: cap, agentCapFrom: "product" };
+}
+
+/** Standard `blog.md` rule 7: config, else the environment, else the host file (KEY=VALUE lines); "" = none. */
+export function blogImageCommand(
+  configured: string | undefined,
+  env: Record<string, string | undefined>,
+): string | null {
+  if (configured !== undefined) return configured.trim() || null;
+  if (env.KIT_BLOG_IMAGE_CMD !== undefined) return env.KIT_BLOG_IMAGE_CMD.trim() || null;
+  const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
+  if (!existsSync(file)) return null;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const m = /^\s*KIT_BLOG_IMAGE_CMD\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) return m[1]?.replace(/^(["'])(.*)\1$/, "$2").trim() || null;
+  }
+  return null;
+}
+
+/** Load `kit.config.ts` (or `.json`) from the repo root. */
+export async function loadSettings(repoDir: string): Promise<Settings> {
+  const dir = resolve(repoDir);
+  for (const name of ["kit.config.ts", "kit.config.js", "kit.config.json"]) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    const raw = name.endsWith(".json")
+      ? (JSON.parse(readFileSync(path, "utf8")) as Raw)
+      : ((await import(path)) as { default: Raw }).default;
+    return resolveSettings(raw, dir);
+  }
+  throw new Error(`autopilot: no kit.config.ts in ${dir}`);
+}
+
+/** Id of the built-in on-demand research job of the live-chat responder (no kit.config entry needed). */
+export const RESEARCH_JOB = "support-research";
+
+export function findJob(s: Settings, id: string): Job {
+  const job =
+    s.jobs.find((j) => j.id === id) ??
+    (id === RESEARCH_JOB ? resolveJob({ id, kind: "support-research" }, s.agent.toolsets) : undefined);
+  if (!job) throw new Error(`autopilot: no job "${id}" in kit.config (have: ${s.jobs.map((j) => j.id).join(", ")})`);
+  return job;
+}
+
+const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/** The kit schedule grammar as a 5-field cron expression (UTC), which every scheduler understands. */
+export function toCron(schedule: string): string {
+  const s = schedule.trim().toLowerCase();
+  let m = /^daily (\d{1,2}):(\d{2})$/.exec(s);
+  if (m) return `${Number(m[2])} ${Number(m[1])} * * *`;
+  m = /^weekly (sun|mon|tue|wed|thu|fri|sat) (\d{1,2}):(\d{2})$/.exec(s);
+  if (m) return `${Number(m[3])} ${Number(m[2])} * * ${DAYS.indexOf(m[1] ?? "")}`;
+  m = /^hourly :(\d{2})$/.exec(s);
+  if (m) return `${Number(m[1])} * * * *`;
+  m = /^every (\d{1,2})m$/.exec(s);
+  if (m) {
+    // `*/N` restarts every hour: only a divisor of 60 really means "every N minutes".
+    const n = Number(m[1]);
+    if (n < 1 || n >= 60 || 60 % n !== 0)
+      throw new Error(`autopilot: schedule "${schedule}": N must divide 60 (else \`hourly :MM\` or a cron expression)`);
+    return `*/${n} * * * *`;
+  }
+  if (s.split(/\s+/).length === 5) return s;
+  throw new Error(`autopilot: cannot read schedule "${schedule}"`);
+}

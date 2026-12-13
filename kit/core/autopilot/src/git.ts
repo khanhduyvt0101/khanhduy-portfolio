@@ -1,0 +1,337 @@
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseFixes } from "./issues.ts";
+import type { Exec, Job, Settings } from "./types.ts";
+import { render, shell } from "./util.ts";
+
+/**
+ * Git steps around the agent: a worktree per run, the work it left, the PR and the merge. The runner makes the
+ * worktree itself (three git commands) because the gate, the merge and the deploy must run on exactly the tree
+ * the agent produced, at a path the runner knows. PR commands come from `autopilot.pr` (config.ts has defaults).
+ */
+async function out(exec: Exec, cmd: string[], cwd: string, timeoutS = 300): Promise<string> {
+  const r = await exec(cmd, { cwd, timeoutS });
+  if (r.code !== 0)
+    throw new Error(`${cmd.slice(0, 3).join(" ")}: exit ${r.code}: ${(r.stderr || r.stdout).trim().slice(-300)}`);
+  return r.stdout.trim();
+}
+
+export interface Worktree {
+  dir: string;
+  branch: string;
+  /** Remove the directory; the branch (with everything committed) stays unless `dropBranch`. */
+  remove(dropBranch: boolean): Promise<void>;
+  /** Give the tree and its git admin dir to `autopilot.worktrees.owner` (no-op when unset). */
+  handOver(): Promise<void>;
+}
+
+async function baseRef(s: Settings, exec: Exec, cwd: string): Promise<string> {
+  const fetched = await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd, timeoutS: 300 });
+  return fetched.code === 0 ? `origin/${s.baseBranch}` : s.baseBranch;
+}
+
+/**
+ * Put the run's commits on the newest base before the PR: concurrent runs and humans move the base while an
+ * agent works, and a gate result on an old base proves nothing about the merge. `same`: the base did not move;
+ * `rebased`: it moved and the work still applies (the caller gates again); `applied`: it moved and already holds the
+ * whole change (nothing left to merge); `conflict`: it no longer applies.
+ * A plain rebase that conflicts is tried once more commit by commit, dropping the run's housekeeping commits that no
+ * longer apply (a `docs: lessons` line main rewrote meanwhile, files the gate regenerated) and commits main already
+ * holds: a lessons-only conflict failed a whole bugfix run as `merge_conflict` although its change was on main.
+ */
+export async function onNewestBase(
+  s: Settings,
+  exec: Exec,
+  dir: string,
+): Promise<"same" | "rebased" | "applied" | "conflict"> {
+  const ref = await baseRef(s, exec, dir);
+  const tip = await out(exec, ["git", "rev-parse", ref], dir);
+  if ((await out(exec, ["git", "merge-base", "HEAD", ref], dir)) === tip) return "same";
+  const ahead = async () => Number(await out(exec, ["git", "rev-list", "--count", `${ref}..HEAD`], dir));
+  if ((await exec(["git", "rebase", "--quiet", ref], { cwd: dir, timeoutS: 300 })).code === 0)
+    return (await ahead()) ? "rebased" : "applied";
+  await exec(["git", "rebase", "--abort"], { cwd: dir });
+  const replay = await replayDroppingStale(exec, dir, ref);
+  if (replay !== "ok") return "conflict";
+  return (await ahead()) ? "rebased" : "applied";
+}
+
+/** Housekeeping a run may lose when the base moved under it: lessons lines and files the gate regenerated. */
+const STALE_DROPPABLE = /^(docs(\([^)]*\))?: (update )?lessons?$|autopilot\([^)]*\): files the gate regenerated)/i;
+
+/**
+ * Replay the run's commits onto `ref` one by one. A commit that no longer applies is dropped when it is droppable
+ * housekeeping or brings nothing the base lacks (empty once picked); any other conflict restores the branch as it was.
+ */
+async function replayDroppingStale(exec: Exec, dir: string, ref: string): Promise<"ok" | "conflict"> {
+  const orig = await out(exec, ["git", "rev-parse", "HEAD"], dir);
+  // the run's own commits, oldest first, without those whose patch the base already has
+  const list = await out(
+    exec,
+    ["git", "log", "--reverse", "--no-merges", "--right-only", "--cherry-pick", "--format=%H%x01%s", `${ref}...HEAD`],
+    dir,
+  );
+  await out(exec, ["git", "reset", "--quiet", "--hard", ref], dir);
+  for (const line of list.split("\n").filter(Boolean)) {
+    const [sha = "", subject = ""] = line.split("\x01");
+    if ((await exec(["git", "cherry-pick", "--allow-empty", sha], { cwd: dir, timeoutS: 300 })).code === 0) {
+      // picked but empty: the base already holds it
+      if ((await exec(["git", "diff", "--quiet", "HEAD~1", "HEAD"], { cwd: dir })).code === 0)
+        await out(exec, ["git", "reset", "--quiet", "--hard", "HEAD~1"], dir);
+      continue;
+    }
+    const unmerged = (await exec(["git", "diff", "--name-only", "--diff-filter=U"], { cwd: dir })).stdout.trim();
+    await exec(["git", "cherry-pick", "--abort"], { cwd: dir });
+    if (!unmerged || STALE_DROPPABLE.test(subject.trim())) continue;
+    await out(exec, ["git", "reset", "--quiet", "--hard", orig], dir);
+    return "conflict";
+  }
+  return "ok";
+}
+
+const BRANCH_KEEP_DAYS = 14;
+
+/**
+ * Leftovers of runs that died (killed, host restart): worktree folders no live run owns, and local run branches
+ * older than two weeks. Runs at the start of every run, so a crash never needs a manual clean-up.
+ */
+export async function sweepLeftovers(s: Settings, exec: Exec, isLive: (runId: string) => boolean): Promise<void> {
+  const root = join(s.worktrees.dir, s.product);
+  for (const runId of existsSync(root) ? readdirSync(root) : []) {
+    if (isLive(runId)) continue;
+    await exec(["git", "worktree", "remove", "--force", join(root, runId)], { cwd: s.repoDir });
+    rmSync(join(root, runId), { recursive: true, force: true });
+  }
+  await exec(["git", "worktree", "prune"], { cwd: s.repoDir });
+  const refs = await exec(
+    ["git", "for-each-ref", "--format=%(refname:short) %(committerdate:unix)", "refs/heads/ap/"],
+    {
+      cwd: s.repoDir,
+    },
+  );
+  const old = Date.now() / 1000 - BRANCH_KEEP_DAYS * 86400;
+  for (const line of refs.stdout.split("\n").filter(Boolean)) {
+    const [branch = "", at = "0"] = line.split(" ");
+    if (Number(at) < old && !isLive(branch.split("/").at(-1) ?? ""))
+      await exec(["git", "branch", "-D", branch], { cwd: s.repoDir });
+  }
+}
+
+/**
+ * A fresh worktree on branch `ap/<job>/<run_id>` at the tip of the base branch, dependencies installed. `resume`:
+ * the branch of an earlier run instead (its commits, its PR), fetched from origin when it is not here.
+ */
+export async function addWorktree(
+  s: Settings,
+  exec: Exec,
+  job: string,
+  runId: string,
+  resume?: string,
+): Promise<Worktree> {
+  const dir = join(s.worktrees.dir, s.product, runId);
+  const branch = resume ? `ap/${job}/${resume}` : `ap/${job}/${runId}`;
+  mkdirSync(join(s.worktrees.dir, s.product), { recursive: true });
+  await exec(["git", "worktree", "prune"], { cwd: s.repoDir });
+  if (resume) {
+    await baseRef(s, exec, s.repoDir); // collectWork counts the commits against the fetched base
+    const remote = await exec(
+      ["git", "fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+      {
+        cwd: s.repoDir,
+        timeoutS: 300,
+      },
+    );
+    const local = await exec(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: s.repoDir });
+    if (local.code !== 0 && remote.code !== 0) throw new Error(`branch ${branch} of run ${resume} is gone`);
+    // the pushed branch is the PR: start from it when it is there
+    const from = remote.code === 0 ? `origin/${branch}` : branch;
+    await out(exec, ["git", "worktree", "add", "--quiet", "-B", branch, dir, from], s.repoDir);
+  } else
+    await out(
+      exec,
+      ["git", "worktree", "add", "--quiet", "-b", branch, dir, await baseRef(s, exec, s.repoDir)],
+      s.repoDir,
+    );
+  mkdirSync(join(dir, ".autopilot"), { recursive: true });
+  writeFileSync(join(dir, ".autopilot", ".gitignore"), "*\n");
+  const tree: Worktree = {
+    dir,
+    branch,
+    async remove(dropBranch) {
+      await exec(["git", "worktree", "remove", "--force", dir], { cwd: s.repoDir });
+      rmSync(dir, { recursive: true, force: true });
+      if (dropBranch) await exec(["git", "branch", "-D", branch], { cwd: s.repoDir });
+    },
+    // A repo owned by another user than the runner: its tools (release, install) must enter and write the tree.
+    async handOver() {
+      if (!s.worktrees.owner) return;
+      const admin = await out(exec, ["git", "rev-parse", "--absolute-git-dir"], dir);
+      // the runner's fetch/commit/rebase also wrote objects and refs into the shared git dir: a root-owned
+      // .git/objects/xx made the owner's own `git fetch` fail in its release tool
+      const common = await out(exec, ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], dir);
+      await out(exec, ["chown", "-R", s.worktrees.owner, dir, admin, common], dir);
+    },
+  };
+  try {
+    if (s.warmCommand) {
+      const r = await exec(shell(s.warmCommand), { cwd: dir, timeoutS: 1800 });
+      if (r.code !== 0) throw new Error(`warm command failed (exit ${r.code}): ${r.stderr.trim().slice(-300)}`);
+    }
+    await tree.handOver();
+  } catch (e) {
+    await tree.remove(true);
+    throw e;
+  }
+  return tree;
+}
+
+export interface Work {
+  commits: number;
+  head: string;
+  subject: string;
+  issues: string[];
+}
+
+/** Housekeeping commits that never name a run's work: lessons, the runner's own commits of left-over / regenerated files. */
+const HOUSEKEEPING_SUBJECT =
+  /^(docs(\([^)]*\))?: (update )?lessons?$|autopilot\([^)]*\): (uncommitted work of run |files the gate regenerated))/i;
+
+/**
+ * PR title = the branch's first commit that is not housekeeping (else the first). GitHub titles the squash after the PR,
+ * and product release tools read the squash subject: a release branch that committed `docs: lessons` before
+ * `release: 1.10.2` landed as `docs: lessons (#53)` and the release tool refused to ship it (an iOS
+ * handoff refused `docs: lessons (#35)` the same way).
+ */
+export function prSubject(subjects: string[]): string {
+  const real = subjects.map((x) => x.trim()).filter(Boolean);
+  return real.find((x) => !HOUSEKEEPING_SUBJECT.test(x)) ?? real[0] ?? "";
+}
+
+/**
+ * What the agent produced on the branch. Work left uncommitted is committed by the runner, so the gate checks
+ * exactly the tree that gets pushed and nothing is lost when the worktree is removed. The commit runs the repo's hooks
+ * like any other (hooks are never bypassed; a host git may refuse the skip flag outright).
+ */
+export async function collectWork(s: Settings, exec: Exec, dir: string, job: Job, runId: string): Promise<Work> {
+  if (await out(exec, ["git", "status", "--porcelain"], dir)) {
+    await out(exec, ["git", "add", "-A"], dir);
+    await out(exec, ["git", "commit", "--quiet", "-m", `autopilot(${job.id}): uncommitted work of run ${runId}`], dir);
+  }
+  const has = await exec(["git", "rev-parse", "--verify", "--quiet", `origin/${s.baseBranch}`], { cwd: dir });
+  const range = `${has.code === 0 ? `origin/${s.baseBranch}` : s.baseBranch}..HEAD`;
+  const commits = Number(await out(exec, ["git", "rev-list", "--count", range], dir));
+  const log = commits ? await out(exec, ["git", "log", "--format=%B%x00", range], dir) : "";
+  const subjects = commits ? await out(exec, ["git", "log", "--format=%s", "--reverse", range], dir) : "";
+  return {
+    commits,
+    head: await out(exec, ["git", "rev-parse", "HEAD"], dir),
+    subject: prSubject(subjects.split("\n")),
+    issues: parseFixes(log.replaceAll("\0", "\n")),
+  };
+}
+
+/**
+ * Seconds a `git push` may take: the rest of the run's time limit, at least 5 min. The product's pre-push hook runs
+ * (never skipped) and can be its full check incl. a native lane (~26 min with a Mac lane), so a fixed
+ * 300 s killed the push of a gated, finished run.
+ */
+export function pushBudgetS(deadline: number, now = Date.now()): number {
+  return Math.max(300, Math.floor((deadline - now) / 1000));
+}
+
+/** Push a resumed run's branch to its open PR (rebased onto the moved base: with lease, never blind). */
+export async function pushResumed(exec: Exec, wt: Worktree, pushTimeoutS = 300): Promise<void> {
+  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
+}
+
+/** Push the branch and open the PR with the configured command. Returns the PR URL it printed. */
+export async function openPr(
+  s: Settings,
+  exec: Exec,
+  wt: Worktree,
+  job: Job,
+  runId: string,
+  w: Work,
+  pushTimeoutS = 300,
+): Promise<string> {
+  if (job.merge === "controller" && (await out(exec, ["git", "rev-parse", "HEAD"], wt.dir)) !== w.head)
+    throw new Error("worktree HEAD changed after the gate");
+  await out(exec, ["git", "push", "--quiet", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
+  const body = [
+    `Autopilot job \`${job.id}\` (${job.kind}), run \`${runId}\`. Gate \`${job.gate}\` passed on ${w.head.slice(0, 10)}.`,
+    ...w.issues.map((id) => `Fixes: ${id}`),
+  ].join("\n\n");
+  const bodyFile = join(wt.dir, ".autopilot", "pr-body.md");
+  writeFileSync(bodyFile, `${body}\n`);
+  const title = w.subject || `autopilot(${job.id}): run ${runId}`;
+  const cmd = render(s.pr.open, { base: s.baseBranch, branch: wt.branch, title, body_file: bodyFile });
+  const m = /https?:\/\/\S+/.exec(await out(exec, shell(cmd), wt.dir));
+  if (!m) throw new Error("the pr.open command printed no URL");
+  return m[0];
+}
+
+/**
+ * Merge with the configured command, then read the merged commit from the base branch itself. The command may wait for
+ * the product's own checks (one product waits for its validation verdict, ~5-15 min under load), so it gets the
+ * run's remaining time like a push (at least 5 min); a fixed 300 s made that product's bugfix runs merge_failed.
+ */
+/**
+ * A product's merge command that hands the merge to its own validator (the PR merges itself once the product's
+ * checks pass, after the run's merge window) prints `KIT_MERGE_QUEUED: <who merges and when>` on stdout or stderr,
+ * whatever its exit code. That is not a failed merge: the run ends `ok` / `merge_queued`, the PR stays open and its
+ * issues stay `pr_open` until the product records the merge (`kit-record ... --settles <run>`).
+ */
+export class MergeQueued extends Error {}
+
+const QUEUED = /^KIT_MERGE_QUEUED:[ \t]*(\S.*)$/m;
+
+export async function mergePr(
+  s: Settings,
+  exec: Exec,
+  wt: Worktree,
+  prUrl: string,
+  job: Job,
+  timeoutS = 300,
+): Promise<string> {
+  const strategy = job.kind === "bugfix" ? "--rebase" : "--squash";
+  const merge = (st: string) => shell(render(s.pr.merge, { url: prUrl, branch: wt.branch, strategy: st }));
+  const first = await exec(merge(strategy), { cwd: wt.dir, timeoutS });
+  const queued = QUEUED.exec(`${first.stdout}\n${first.stderr}`)?.[1]?.trim();
+  if (queued) throw new MergeQueued(queued.slice(0, 200));
+  if (first.code !== 0) {
+    const why = (first.stderr || first.stdout).trim();
+    // A repo that allows squash merges only must not fail every bugfix: `kit forge` reports it as
+    // `merge-style-not-allowed` on any host; a product's own merge command may still print GitHub's text.
+    // A missing/red required status (`status-checks-missing`) is never a style problem: squash would be refused too.
+    if (
+      strategy !== "--rebase" ||
+      /status-checks-missing|required status check/i.test(why) ||
+      !/merge-style-not-allowed|rebase merges are not allowed/i.test(why)
+    )
+      throw new Error(`${merge(strategy).slice(0, 3).join(" ")}: exit ${first.code}: ${why.slice(-300)}`);
+    await out(exec, merge("--squash"), wt.dir, timeoutS);
+  }
+  const ref = await baseRef(s, exec, wt.dir);
+  await out(exec, ["git", "checkout", "--quiet", "--detach", ref], wt.dir);
+  return out(exec, ["git", "rev-parse", "HEAD"], wt.dir);
+}
+
+/** Confirm the reported merge on the freshly fetched base, even if that base has since advanced. */
+export async function confirmControllerMerge(
+  s: Settings,
+  exec: Exec,
+  dir: string,
+  stdout: string,
+  head: string,
+): Promise<string> {
+  const sha = stdout.trimEnd().split("\n").at(-1)?.trim() ?? "";
+  if (!/^[0-9a-f]+$/.test(sha) || sha.length !== head.length)
+    throw new Error("controller did not report a full merge SHA");
+  await out(exec, ["git", "fetch", "--quiet", "origin", `refs/heads/${s.baseBranch}`], dir);
+  const ancestor = await exec(["git", "merge-base", "--is-ancestor", sha, "FETCH_HEAD"], { cwd: dir });
+  if (ancestor.code !== 0) throw new Error("controller merge SHA is not on the fetched base");
+  const tree = (commit: string) => out(exec, ["git", "rev-parse", "--verify", `${commit}^{tree}`], dir);
+  if ((await tree(sha)) !== (await tree(head))) throw new Error("controller merged tree does not match the gated tree");
+  await out(exec, ["git", "checkout", "--quiet", "--detach", sha], dir);
+  return sha;
+}

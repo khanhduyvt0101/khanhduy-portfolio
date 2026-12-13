@@ -1,0 +1,59 @@
+#!/bin/bash
+# from-main-checkout.sh <release command...>: run a product's release command in its clean main checkout at origin/main.
+#
+# For `autopilot.jobs.<id>.deploy.run` in kit.config.ts:
+#   deploy: { run: "bash kit/core/autopilot/scripts/from-main-checkout.sh bun run deploy:prod" }
+# The runner calls the deploy command inside the run's worktree, whose HEAD is the PR branch, not the squash-merged
+# origin/main that a production release must ship. This script, instead of a per-product wrapper:
+#   1. finds the main checkout: $KIT_MAIN_CHECKOUT, else the worktree that has <branch> checked out, else $KIT_REPO_DIR
+#      (the runner checkout), else the directory of the shared git dir;
+#   2. takes the release lock ($KIT_RELEASE_LOCK, default <git common dir>/release.lock; waits $KIT_RELEASE_LOCK_WAIT_S,
+#      default 3600) so two releases of one checkout never overlap (the runner's own product lock is separate);
+#   3. refuses (exit 3) a checkout that is not on <branch> or has uncommitted changes to tracked files;
+#   4. fetches origin, fast-forwards to origin/<branch>, and refuses (exit 4) when $KIT_COMMIT (the run's merge commit,
+#      set by the runner) is not on it;
+#   5. runs `bun install --frozen-lockfile` when bun.lock or a package.json moved;
+#   6. exports KIT_RELEASE_FROM (the checkout's commit before the fast-forward: diff it to deploy only what changed) and
+#      execs the command there. Its exit code is the result.
+# Env: KIT_COMMIT (required), KIT_MAIN_BRANCH (default main), HEAVY (optional command prefix for installs and the command,
+# e.g. `heavy build`).
+set -euo pipefail
+[ $# -gt 0 ] || { echo "usage: from-main-checkout.sh <release command...>" >&2; exit 2; }
+: "${KIT_COMMIT:?KIT_COMMIT not set (the autopilot runner sets it to the merge commit of the run)}"
+BRANCH="${KIT_MAIN_BRANCH:-main}"
+say() { echo "from-main-checkout: $*" >&2; }
+
+MAIN="${KIT_MAIN_CHECKOUT:-}"
+if [ -z "$MAIN" ]; then
+  MAIN="$(git worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b && !m{print w; m=1}')"
+fi
+[ -n "$MAIN" ] || MAIN="${KIT_REPO_DIR:-}"
+[ -n "$MAIN" ] || MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+git -C "$MAIN" rev-parse --git-dir >/dev/null 2>&1 || { say "$MAIN is not a git checkout"; exit 3; }
+
+LOCK="${KIT_RELEASE_LOCK:-$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir)/release.lock}"
+exec 9>>"$LOCK"
+WAIT_S="${KIT_RELEASE_LOCK_WAIT_S:-3600}"
+# flock(2) on fd 9: the lock belongs to the open file, so it holds until this script and the command it execs exit.
+# macOS has no flock(1); perl's flock takes the same lock on the inherited fd.
+if command -v flock >/dev/null 2>&1; then
+  flock -w "$WAIT_S" 9 || { say "release lock $LOCK is busy"; exit 3; }
+else
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; my $end = time + $ARGV[0];
+    until (flock($f, LOCK_EX | LOCK_NB)) { exit 1 if time >= $end; select(undef, undef, undef, 0.2) }' "$WAIT_S" ||
+    { say "release lock $LOCK is busy"; exit 3; }
+fi
+
+cd "$MAIN"
+[ "$(git symbolic-ref -q --short HEAD || true)" = "$BRANCH" ] || { say "$MAIN is not on $BRANCH"; exit 3; }
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { say "$MAIN has uncommitted changes"; exit 3; }
+git fetch -q origin "$BRANCH"
+OLD="$(git rev-parse HEAD)"
+git merge -q --ff-only "origin/$BRANCH" || { say "$MAIN cannot fast-forward to origin/$BRANCH"; exit 3; }
+git merge-base --is-ancestor "$KIT_COMMIT" HEAD || { say "merge commit $KIT_COMMIT is not on origin/$BRANCH"; exit 4; }
+if ! git diff --quiet "$OLD" HEAD -- bun.lock package.json 'packages/*/package.json' 2>/dev/null; then
+  ${HEAVY:-} bun install --frozen-lockfile >/dev/null
+fi
+say "$MAIN at $(git rev-parse --short HEAD) (was $(git rev-parse --short "$OLD"))"
+export KIT_RELEASE_FROM="$OLD"
+exec ${HEAVY:-} "$@"

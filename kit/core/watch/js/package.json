@@ -1,0 +1,94 @@
+{
+  "name": "@kit/watch",
+  "version": "0.2.0",
+  "description": "watch SDK (vendored source, see ../UPSTREAM.json) plus the kit entry points kit/{worker,browser,node}",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    "./kit/config": "./kit/config.ts",
+    "./kit/events": "./kit/events.ts",
+    "./kit/worker": "./kit/worker.ts",
+    "./kit/browser": "./kit/browser.ts",
+    "./kit/node": "./kit/node.ts",
+    "./kit/proxy": "./kit/proxy.ts",
+    "./browser": {
+      "types": "./types/browser/index.d.ts",
+      "default": "./src/browser/index.ts"
+    },
+    "./replay": {
+      "types": "./types/browser/replay.d.ts",
+      "default": "./src/browser/replay.ts"
+    },
+    "./worker": {
+      "types": "./types/worker.d.ts",
+      "default": "./src/worker.ts"
+    },
+    "./node": {
+      "types": "./types/node.d.ts",
+      "default": "./src/node.ts"
+    },
+    "./ai": {
+      "types": "./types/ai.d.ts",
+      "default": "./src/ai.ts"
+    },
+    "./react": {
+      "types": "./types/react.d.ts",
+      "default": "./src/react.ts"
+    },
+    "./electron/main": {
+      "types": "./types/electron/main.d.ts",
+      "default": "./src/electron/main.ts"
+    },
+    "./electron/preload": {
+      "types": "./types/electron/preload.d.ts",
+      "default": "./src/electron/preload.ts"
+    },
+    "./electron/renderer": {
+      "types": "./types/electron/renderer.d.ts",
+      "default": "./src/electron/renderer.ts"
+    },
+    "./tanstack-start": {
+      "types": "./types/tanstack-start.d.ts",
+      "default": "./src/tanstack-start.ts"
+    },
+    "./dsym": {
+      "types": "./types/dsym.d.ts",
+      "default": "./src/dsym.ts"
+    },
+    "./vite": {
+      "types": "./types/vite.d.ts",
+      "default": "./src/vite.ts"
+    },
+    "./core": {
+      "types": "./types/core/index.d.ts",
+      "default": "./src/core/index.ts"
+    },
+    "./sourcemaps": {
+      "types": "./types/sourcemaps.d.ts",
+      "default": "./src/sourcemaps.ts"
+    }
+  },
+  "scripts": {
+    "test": "bun test contract.test.ts"
+  },
+  "dependencies": {
+    "web-vitals": "6.2.3"
+  },
+  "optionalDependencies": {
+    "@rrweb/record": "2.2.2"
+  },
+  "peerDependencies": {
+    "react": ">=17",
+    "ai": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    }
+  }
+}

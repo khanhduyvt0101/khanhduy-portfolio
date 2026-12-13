@@ -1,0 +1,13 @@
+{
+  "name": "@kit/cashbook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/kit.ts",
+    "./client": "./src/spend-guard.ts"
+  },
+  "scripts": {
+    "test": "bun test contract.test.ts"
+  }
+}

@@ -1,0 +1,208 @@
+// `autopilot monitors` (src/monitors.ts): the scheduled jobs' watch monitor config, registered without a check-in.
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveSettings } from "./src/config.ts";
+import { monitorConfig, syncMonitors } from "./src/monitors.ts";
+import type { AutopilotConfig } from "./src/types.ts";
+
+const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "kit-monitors-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+type Mon = Record<string, unknown> & { slug: string };
+const calls: { method: string; path: string; body: Record<string, unknown> | null; auth: string | null }[] = [];
+let monitors: Mon[] = [];
+let old = false; // a watch from before PUT /v1/monitors
+let busy = 0; // PUTs answered 503 (storage busy) before the next one succeeds
+const watch = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const body = req.method === "PUT" ? ((await req.json()) as Record<string, unknown>) : null;
+    calls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
+    if (req.method === "GET" && u.pathname === "/v1/monitors") return Response.json(monitors);
+    if (req.method === "PUT" && busy > 0) {
+      busy--;
+      return Response.json({ error: "storage busy, retry later" }, { status: 503 });
+    }
+    if (req.method === "PUT" && !old) return Response.json({ slug: u.pathname.split("/").pop(), status: "ok" });
+    return Response.json({ error: "not found" }, { status: 404 });
+  },
+});
+afterAll(() => watch.stop(true));
+
+const settings = (extra: Partial<AutopilotConfig> = {}, env: Record<string, string> = {}) =>
+  resolveSettings(
+    {
+      autopilot: {
+        product: "acme",
+        stateDir: join(dir, "state"),
+        environment: "production",
+        hostCaps: ["linux"],
+        watch: { url: `http://localhost:${watch.port}` },
+        jobs: [
+          { id: "marketing", kind: "custom", schedule: "30 3 * * 1,4", timeoutMin: 75, merge: "none" },
+          { id: "bugfix", kind: "bugfix", schedule: "daily 01:13" },
+          { id: "ios-release", kind: "release", schedule: "hourly :07", needs: ["xcode"] },
+          { id: "ondemand", kind: "custom", merge: "none" },
+        ],
+        ...extra,
+      },
+    },
+    dir,
+    env,
+  );
+const env = { WATCH_WRITE_TOKEN: "wt_acme" };
+const remote = (slug: string, schedule: string, margin: number, extra: Record<string, unknown> = {}): Mon => ({
+  slug,
+  schedule,
+  schedule_type: "crontab",
+  timezone: "UTC",
+  checkin_margin: margin,
+  max_runtime: margin,
+  disabled: false,
+  status: "ok",
+  ...extra,
+});
+
+test("the check-in and the sync carry one config", () => {
+  const s = settings();
+  expect(monitorConfig(s.jobs[0]!)).toEqual({
+    schedule: "30 3 * * 1,4",
+    timezone: "UTC",
+    checkin_margin: 105,
+    max_runtime: 105,
+  });
+});
+
+test("changed and missing monitors are put, up-to-date ones kept, removed jobs disabled (only ones this runner ran)", async () => {
+  const s = settings();
+  // this runner has started marketing, bugfix and a job that has since been removed from kit.config
+  mkdirSync(join(s.stateDir, "last"), { recursive: true });
+  for (const j of ["marketing", "bugfix", "old-job", "ondemand"])
+    writeFileSync(join(s.stateDir, "last", `acme.${j}.json`), "{}");
+  // another product's file with this product's id as a prefix: never read as ours
+  writeFileSync(join(s.stateDir, "last", "acme-platform.care.json"), "{}");
+  monitors = [
+    remote("autopilot-acme-marketing", "30 3 * * *", 105, { status: "missed" }), // the old daily schedule
+    remote("autopilot-acme-bugfix", "13 1 * * *", monitorConfig(s.jobs[1]!).checkin_margin), // up to date
+    remote("autopilot-acme-old-job", "0 2 * * 1", 90),
+    remote("autopilot-acme-platform-care", "3 23 * * *", 90), // another runner's slug with our prefix
+    remote("autopilot-acme-ios-release", "7 * * * *", 90), // needs xcode: another host runs it
+  ];
+  calls.length = 0;
+  const dry = await syncMonitors(s, env, { dryRun: true, prune: true });
+  expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  expect(dry.actions.filter((a) => a.action !== "keep").map((a) => [a.action, a.slug])).toEqual([
+    ["update", "autopilot-acme-marketing"],
+    ["disable", "autopilot-acme-old-job"],
+  ]);
+
+  calls.length = 0;
+  const r = await syncMonitors(s, env, { prune: true });
+  expect(r.errors).toBe(0);
+  const puts = calls.filter((c) => c.method === "PUT");
+  expect(puts.map((c) => [c.path, c.body])).toEqual([
+    [
+      "/v1/monitors/autopilot-acme-marketing?project=acme",
+      { schedule: "30 3 * * 1,4", timezone: "UTC", checkin_margin: 105, max_runtime: 105, environment: "production" },
+    ],
+    ["/v1/monitors/autopilot-acme-old-job?project=acme", { schedule: "0 2 * * 1", disabled: true }],
+  ]);
+  expect(puts.every((c) => c.auth === "Bearer wt_acme")).toBe(true);
+  // nothing that is a check-in, ever
+  expect(calls.some((c) => c.path.startsWith("/v1/batch"))).toBe(false);
+
+  // --off (the host stops scheduling the product): every monitor this runner started is disabled, no other
+  calls.length = 0;
+  const off = await syncMonitors(s, env, { off: true });
+  expect(off.actions.map((a) => [a.action, a.slug]).sort()).toEqual([
+    ["disable", "autopilot-acme-bugfix"],
+    ["disable", "autopilot-acme-marketing"],
+    ["disable", "autopilot-acme-old-job"],
+  ]);
+
+  // a job never started gets its monitor before its first run; without --prune nothing is disabled
+  monitors = monitors.filter((m) => m.slug !== "autopilot-acme-bugfix");
+  calls.length = 0;
+  const c = await syncMonitors(s, env);
+  expect(c.actions.find((a) => a.slug === "autopilot-acme-bugfix")?.action).toBe("create");
+  expect(calls.filter((x) => x.method === "PUT").map((x) => x.path.split("?")[0])).toEqual([
+    "/v1/monitors/autopilot-acme-marketing",
+    "/v1/monitors/autopilot-acme-bugfix",
+  ]);
+});
+
+test("old watch: reported as unsupported, never replaced by a check-in; non-production runners skip", async () => {
+  monitors = [remote("autopilot-acme-marketing", "30 3 * * *", 105)];
+  old = true;
+  calls.length = 0;
+  const r = await syncMonitors(settings(), env, { prune: true });
+  old = false;
+  expect(r.unsupported).toBe(true);
+  expect(r.errors).toBeGreaterThan(0);
+  expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1); // stops asking after the first 404
+  expect(calls.some((c) => c.path.startsWith("/v1/batch"))).toBe(false);
+
+  calls.length = 0;
+  expect((await syncMonitors(settings({ environment: "development" }), env)).skipped).toContain("production only");
+  expect((await syncMonitors(settings(), {})).skipped).toContain("WATCH_WRITE_TOKEN");
+  expect(calls).toHaveLength(0);
+});
+
+test("watch storage busy (503): retried once, then counted as failed", async () => {
+  monitors = [remote("autopilot-acme-marketing", "30 3 * * *", 105)];
+  const s = settings();
+  busy = 1;
+  calls.length = 0;
+  const ok = await syncMonitors(s, env, { retryMs: 1 });
+  expect(ok.errors).toBe(0);
+  expect(calls.filter((c) => c.method === "PUT")).toHaveLength(3); // marketing twice, bugfix once (create)
+  busy = 2;
+  const bad = await syncMonitors(s, env, { retryMs: 1 });
+  expect(bad.errors).toBe(1);
+  expect(bad.actions.find((a) => a.slug === "autopilot-acme-marketing")?.error).toContain("HTTP 503");
+  busy = 0;
+});
+
+test("a job the scheduler holds paused gets its monitor disabled (no false missed); the sync after resume enables it", async () => {
+  const s = settings();
+  const bugfix = monitorConfig(s.jobs[1]!);
+  monitors = [
+    remote("autopilot-acme-marketing", "30 3 * * 1,4", 105, { status: "missed" }),
+    remote("autopilot-acme-bugfix", "13 1 * * *", bugfix.checkin_margin),
+  ];
+  calls.length = 0;
+  const paused = await syncMonitors(s, env, { prune: true, paused: ["marketing"] });
+  expect(paused.errors).toBe(0);
+  expect(paused.actions.filter((a) => a.action !== "keep").map((a) => [a.action, a.slug])).toEqual([
+    ["pause", "autopilot-acme-marketing"],
+  ]);
+  expect(calls.filter((c) => c.method === "PUT").map((c) => [c.path.split("?")[0], c.body])).toEqual([
+    [
+      "/v1/monitors/autopilot-acme-marketing",
+      {
+        schedule: "30 3 * * 1,4",
+        timezone: "UTC",
+        checkin_margin: 105,
+        max_runtime: 105,
+        environment: "production",
+        disabled: true,
+      },
+    ],
+  ]);
+  // still paused: nothing to change; the nightly sync must not enable it while the job stays paused
+  monitors[0] = { ...monitors[0]!, disabled: true, status: "disabled" };
+  calls.length = 0;
+  const again = await syncMonitors(s, env, { prune: true, paused: ["marketing"] });
+  expect(again.actions.every((a) => a.action === "keep")).toBe(true);
+  expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  // resumed (no longer in the paused list): enabled again with its config
+  calls.length = 0;
+  const resumed = await syncMonitors(s, env, { prune: true });
+  expect(resumed.actions.filter((a) => a.action !== "keep").map((a) => [a.action, a.slug])).toEqual([
+    ["update", "autopilot-acme-marketing"],
+  ]);
+  expect(calls.find((c) => c.method === "PUT")?.body?.disabled).toBe(false);
+});

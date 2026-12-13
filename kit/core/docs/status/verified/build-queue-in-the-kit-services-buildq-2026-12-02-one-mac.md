@@ -1,0 +1,3 @@
+# Build queue in the kit (`services/buildq`, 2026-12-02, one Mac)
+
+Imported from the standalone buildq repo at be37d03 with only the Go module path renamed (`kit/buildq`; a script compares the tree file by file: 267 identical, 324 module path only, 2 import order only). `go build` and `go vet` for darwin, linux and windows; `make dist` gives the same 6 binaries; on the Mac the old suite passed once: all Go packages (sharded, `-race`), 298 Python tests on python3 and on /usr/bin/python3 (3.9). Not run in the kit: `make it` (stopped part-way, no failure seen), the Linux and Windows host suites. The kit root `check` does not build it (`check:buildq` does)

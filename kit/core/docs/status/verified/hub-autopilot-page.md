@@ -1,0 +1,3 @@
+# Hub Autopilot page (2026-12-03, one Mac; note 0.1.0-114)
+
+`bun test services/hub`: status rule (failing streak, missed from the dead-man monitor, over budget, paused, healthy; problems first), cron slots, owner's day; every page route typed. `bun test ./core/autopilot`: the job inventory is sent once and not again while unchanged. Loopback: real watch seeded through the runner's own `sendJobsInventory` and `sendCheckIn` for 3 products plus 30 days of `autopilot.run` events; after watch's minute loop `/api/autopilot` lists all 11 jobs as needs you 1, failing 1, missed 1 (scheduler stopped 50 h ago), over budget 1, paused 2, healthy 5; screenshots at 1440 and 390 px opened and decluttered. Not run on a live runner or hub

@@ -1,0 +1,22 @@
+{
+  "name": "@khanhduy-portfolio/util",
+  "version": "0.1.0",
+  "description": "Khanh Duy shared schemas and pure logic",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./*": "./lib/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@kit/watch": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

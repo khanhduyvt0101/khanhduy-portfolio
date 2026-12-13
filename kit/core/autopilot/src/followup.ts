@@ -1,0 +1,349 @@
+import { join } from "node:path";
+import { askOf, housekeepingOnly, NEXT_RUN } from "./asks.ts";
+import { kit } from "./kit.ts";
+import type { Ledger } from "./ledger.ts";
+import { WORDS } from "./locale.ts";
+import { closeDecision, queueRunEvent } from "./outbox.ts";
+import type { Exec, RunRecord, Settings } from "./types.ts";
+import { shell } from "./util.ts";
+
+/**
+ * The follow-up job's work list (self-handling, `asks.ts`): runs of the product's other jobs that were handed to it
+ * and are not settled yet (no `<run_id>.closed` or `<run_id>.unsettled` row).
+ * - `retry`: an environmental failure; the job is re-run once, no agent session.
+ * - `fix`: a real failure; one agent session fixes the cause, then the job is re-run (result.json `rerun`).
+ * - `operator`: an ask that is not the owner's; the agent session does it with the host's permissions.
+ * An ask a runner recorded before self-handling (no `handoff`, the hub still shows it as waiting) is an `operator`
+ * task too unless it is owner-tagged: that is how open asks are re-classified once the host turns the job on.
+ */
+export type TaskType = "retry" | "fix" | "operator";
+export interface Task {
+  run: RunRecord;
+  type: TaskType;
+}
+
+const DAY = 86_400_000;
+const synthetic = (r: RunRecord) => r.kind === "decision" || r.run_id.includes(".");
+const counted = (r: RunRecord) => !synthetic(r) && r.status !== "skipped" && r.status !== "running";
+/** An ask a run left before the follow-up job took it (recorded without `handoff`, or `next_run`). */
+const legacyWaits = (r: RunRecord) =>
+  r.status !== "skipped" && (r.outcome === "human_needed" || (!!r.action && !housekeepingOnly(r)));
+
+export function openTasks(
+  ledger: Ledger,
+  s: Settings,
+  now = Date.now(),
+  sinceMs = now - 7 * DAY,
+): { tasks: Task[]; superseded: RunRecord[] } {
+  const runs = ledger.listRuns(sinceMs, 3000, s.product); // newest first
+  const ids = new Set(runs.map((r) => r.run_id));
+  const tasks: Task[] = [];
+  const superseded: RunRecord[] = [];
+  for (const r of runs) {
+    // a live-chat research run answers one user; the responder handles its failure (owner escalation), not this job
+    if (synthetic(r) || r.kind === "followup" || r.kind === "support-research" || r.status === "running") continue;
+    if (ids.has(`${r.run_id}.closed`) || ids.has(`${r.run_id}.unsettled`)) continue;
+    const later = runs.filter((x) => x.job === r.job && x.started_at > r.started_at && counted(x));
+    if (r.handoff === "retry" || r.handoff === "followup") {
+      if (r.status === "ok") tasks.push({ run: r, type: "operator" });
+      // a newer run of the job already tried again: this failure is history (the newer one speaks for the job)
+      else if (later.length) superseded.push(r);
+      else tasks.push({ run: r, type: r.handoff === "retry" ? "retry" : "fix" });
+    } else if ((!r.handoff || r.handoff === NEXT_RUN) && legacyWaits(r) && askOf(r) !== "owner") {
+      // also an ask handed to the job's next run while the follow-up job was off (`next_run`)
+      // only the job's newest decision is waiting on the hub (a later ok or asking run replaced it)
+      if (later.some((x) => x.status === "ok" || legacyWaits(x))) continue;
+      tasks.push({ run: r, type: "operator" });
+    }
+  }
+  return { tasks: tasks.reverse(), superseded }; // oldest first
+}
+
+/**
+ * The follow-up job tried and the task is still open: one `<run_id>.unsettled` row under the task's own job
+ * (`failed`, zero cost), so the hub shows that job as failing with the reason, and the task leaves the work list
+ * (one attempt per task: no agent loop on something it cannot do). Idempotent.
+ */
+export function markUnsettled(
+  ledger: Ledger,
+  s: Settings,
+  task: Task,
+  note: string,
+  now = Date.now(),
+  outcome?: string,
+): RunRecord {
+  const r = task.run;
+  const id = `${r.run_id}.unsettled`;
+  const row: RunRecord = ledger.getRun(id) ?? {
+    ...r,
+    run_id: id,
+    host: s.host,
+    model: null,
+    status: "failed",
+    outcome: outcome ?? (task.type === "operator" ? "followup_left" : r.outcome || "failed"),
+    detail: note.slice(0, 500),
+    started_at: now,
+    ended_at: now,
+    timeout_s: 0,
+    sessions: 0,
+    turns: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    cost_usd: 0,
+    phases: {},
+    summary: (r.summary || note).slice(0, 300),
+    action: "",
+    handoff: "",
+  };
+  ledger.upsertRun(row);
+  queueRunEvent(ledger, s, row);
+  return row;
+}
+
+/** Hand-offs of one job's leftovers within this window before the next one is shown as a failure of the job. */
+export const HANDOFF_LIMIT = 2;
+const HANDOFF_WINDOW = 3 * DAY;
+
+/**
+ * The follow-up session could not finish an ask that is not the owner's (wait for a release, a busy build host, a
+ * check to repeat later): the leftover goes to the task's own job, whose next run gets it in its prompt (`openAsk`).
+ * One `<run_id>.unsettled` row, `ok` with handoff `next_run` and the leftover as its `action`, so the hub shows the
+ * job healthy instead of failing on a wait. Only when the same job's leftovers were already handed on
+ * `HANDOFF_LIMIT` times within three days is it a real failure of the job (`markUnsettled`, `followup_stuck`), so a
+ * leftover that nobody can finish still reaches the hub. Idempotent.
+ */
+export function handOff(
+  ledger: Ledger,
+  s: Settings,
+  task: Task,
+  leftover: string,
+  note: string,
+  now = Date.now(),
+): RunRecord {
+  const r = task.run;
+  const id = `${r.run_id}.unsettled`;
+  const existing = ledger.getRun(id);
+  if (existing) return existing;
+  const earlier = ledger
+    .listRuns(now - HANDOFF_WINDOW, 3000, s.product)
+    .filter((x) => x.job === r.job && x.run_id.endsWith(".unsettled") && x.outcome === "handed_off");
+  if (earlier.length >= HANDOFF_LIMIT)
+    return markUnsettled(
+      ledger,
+      s,
+      task,
+      `${note} (handed on ${earlier.length} times in 3 days)`,
+      now,
+      "followup_stuck",
+    );
+  const row: RunRecord = {
+    ...r,
+    run_id: id,
+    host: s.host,
+    model: null,
+    status: "ok",
+    outcome: "handed_off",
+    detail: note.slice(0, 500),
+    started_at: now,
+    ended_at: now,
+    timeout_s: 0,
+    sessions: 0,
+    turns: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    cost_usd: 0,
+    phases: {},
+    summary: (r.summary || note).slice(0, 300),
+    action: leftover.slice(0, 2000),
+    handoff: NEXT_RUN,
+  };
+  ledger.upsertRun(row);
+  queueRunEvent(ledger, s, row);
+  return row;
+}
+
+export function settle(ledger: Ledger, s: Settings, task: Task, note: string, now = Date.now()) {
+  return closeDecision(ledger, s, task.run.run_id, note, now);
+}
+
+/**
+ * Re-run a job of the product through its own runner (the product's vendored Kit, its kit.config and locks), as
+ * the scheduler would. Its own run row and report follow the normal rules: a second failure right after the one it
+ * retries is not handed off again, so the hub shows it.
+ * The host's env files (`KIT_ENV_FILES`, colon-separated, exported by the scheduler shim) are read again first: a fix
+ * the session made in a runner env file must reach the re-run, not the values this process started with (a blog
+ * job's re-run inherited the old wrapper path and failed again right after a "fixed" close).
+ */
+export async function rerunJob(
+  s: Settings,
+  exec: Exec,
+  jobId: string,
+  timeoutS: number,
+  env: Record<string, string | undefined> = process.env,
+  resume?: string,
+): Promise<RerunResult> {
+  const main = join("kit", "core", "autopilot", "src", "main.ts");
+  const files = (env.KIT_ENV_FILES ?? "").split(":").filter(Boolean);
+  const reload = files.length ? `set -a; ${files.map((f) => `. ${shellQuote(f)}`).join("; ")}; set +a; ` : "";
+  const again = resume ? ` --resume ${shellQuote(resume)}` : "";
+  const r = await exec(shell(`${reload}bun ${main} run ${jobId}${again} --json`), {
+    cwd: s.repoDir,
+    env: { KIT_AUTOPILOT_RERUN: "1" },
+    timeoutS,
+  });
+  return { code: r.code, tail: `${r.stdout}${r.stderr}`.trim().slice(-300), ...rerunOutcome(r.stdout) };
+}
+
+export interface RerunResult {
+  code: number;
+  tail: string;
+  /** The re-run's own run id, status and outcome from its `--json` line (null when it printed none). */
+  runId: string | null;
+  status: string | null;
+  outcome: string | null;
+}
+
+const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+
+/** The last `--json` line of `autopilot run`: `{status, data: {run_id, run_status, outcome}}`. */
+export function rerunOutcome(stdout: string): Pick<RerunResult, "runId" | "status" | "outcome"> {
+  for (const line of stdout.trim().split("\n").reverse()) {
+    try {
+      const j = JSON.parse(line) as { data?: { run_id?: unknown; run_status?: unknown; outcome?: unknown } };
+      const d = j?.data;
+      if (d && typeof d.run_status === "string")
+        return {
+          runId: typeof d.run_id === "string" ? d.run_id : null,
+          status: d.run_status,
+          outcome: typeof d.outcome === "string" ? d.outcome : null,
+        };
+    } catch {}
+  }
+  return { runId: null, status: null, outcome: null };
+}
+
+/**
+ * Proof that a failure is fixed: the failing job ran again and passed (exit 0, its run `ok`). A re-run that was
+ * skipped while busy or held, or printed no result, proves nothing, so the task is not closed on it.
+ * A re-run whose precheck found nothing to do (`nothing_to_do`) proves a failure that stopped before anything was
+ * shipped (no `deploy` phase: agent, gate, push or merge): the input that run failed on is gone (an urgent issue the
+ * follow-up's fix resolved or claimed), so the job has nothing left to fail on. A run that failed in or after its
+ * deploy is never proven this way: an empty precheck says nothing about the unshipped fix.
+ */
+export const rerunProves = (r: RerunResult, failed?: RunRecord) =>
+  r.code === 0 &&
+  (r.status === "ok" ||
+    (!!failed && r.status === "skipped" && r.outcome === "nothing_to_do" && !("deploy" in (failed.phases ?? {}))));
+
+/** Outcomes of a failed run whose change still sits unmerged on its branch and PR (`autopilot run --resume`). */
+export const UNMERGED_FAILURES = new Set(["deploy_failed", "merge_failed", "merge_conflict", "base_red", "gate_queue"]);
+
+/** A run's PR as the forge sees it (via the product's `kit forge`), null when it cannot tell. */
+export async function prOf(
+  s: Settings,
+  exec: Exec,
+  url: string,
+): Promise<{ state: string; mergeCommit: string | null } | null> {
+  const r = await kit(s, exec, s.repoDir, `forge pr view ${JSON.stringify(url)}`, 60).catch(() => null);
+  const pr = (r?.data as { pr?: { state?: string; mergeCommit?: string | null } } | undefined)?.pr;
+  return r?.code === 0 && pr?.state ? { state: pr.state, mergeCommit: pr.mergeCommit ?? null } : null;
+}
+
+/**
+ * Commits this product released since `sinceMs`, from its `released` runs in the ledger: the commit the run event
+ * carried, else a sha its summary names (`released R231 at 13ff93c9d752`, recorded by a product release tool).
+ */
+export function releasedCommits(ledger: Ledger, s: Settings, sinceMs: number): string[] {
+  const out = new Set<string>();
+  for (const r of ledger.listRuns(sinceMs, 500, s.product)) {
+    if (r.status !== "ok" || r.outcome !== "released") continue;
+    if (r.commit) out.add(r.commit);
+    const row = ledger.db
+      .query<{ payload: string }, [string]>("select payload from outbox where id = ?")
+      .get(`${r.run_id.replace(/\.closed$/, "")}:autopilot.run`);
+    try {
+      const props = (JSON.parse(row?.payload ?? "{}") as { items?: { props?: { commit?: string | null } }[] })
+        .items?.[0]?.props;
+      if (props?.commit) out.add(props.commit);
+    } catch {}
+    for (const m of r.summary.matchAll(/\bat ([0-9a-f]{7,40})\b/g)) if (m[1]) out.add(m[1]);
+  }
+  return [...out];
+}
+
+/**
+ * Proof from history, without a re-run, that a failed run's change is done: its PR is merged and (for a job that
+ * deploys) the merge commit is an ancestor of a commit the product released since. A follow-up re-run that finds
+ * nothing to do proves nothing on its own, but this does (\"fix not proven\" stayed red for a change already live).
+ */
+export async function shippedProof(
+  s: Settings,
+  exec: Exec,
+  ledger: Ledger,
+  failed: RunRecord,
+  deploys: boolean,
+): Promise<string | null> {
+  if (!failed.pr_url) return null;
+  const pr = await prOf(s, exec, failed.pr_url);
+  if (pr?.state !== "merged" || !pr.mergeCommit) return null;
+  const merged = pr.mergeCommit;
+  if (!deploys) return `its PR is merged at ${merged.slice(0, 12)}`;
+  await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd: s.repoDir, timeoutS: 300 });
+  for (const sha of releasedCommits(ledger, s, failed.started_at)) {
+    const has = await exec(["git", "-c", "safe.directory=*", "merge-base", "--is-ancestor", merged, sha], {
+      cwd: s.repoDir,
+      timeoutS: 60,
+    });
+    if (has.code === 0) return `its PR merged at ${merged.slice(0, 12)} is in the release at ${sha.slice(0, 12)}`;
+  }
+  return null;
+}
+
+export const rerunText = (jobId: string, r: RerunResult) =>
+  `re-run of ${jobId}${r.runId ? ` ${r.runId}` : ""} ended ${r.status ?? "without a result"}${r.outcome ? `/${r.outcome}` : ""} (exit ${r.code})`;
+
+/** A leftover that is only a release/deploy/submit step (English, plus the words of `locales/*.json`). */
+const RELEASE_WORDS = WORDS.release;
+
+/**
+ * The job of the product that does what a leftover asks when that is a release (follow-up sessions never release):
+ * the task's own job when it is a release job, else the release job the text names (`ios-release`, or its `ios`),
+ * else the only release job. Null when the leftover is not a release step or the job is ambiguous.
+ */
+export function releaseJobFor(s: Settings, task: Task, leftover: string): string | null {
+  if (!RELEASE_WORDS.test(leftover)) return null;
+  const releases = s.jobs.filter((j) => j.kind === "release");
+  const own = releases.find((j) => j.id === task.run.job);
+  if (own) return own.id;
+  const text = leftover.toLowerCase();
+  const named = releases.filter((j) => text.includes(j.id.toLowerCase()) || text.includes(j.id.split("-")[0] ?? "\0"));
+  if (named.length === 1) return named[0]?.id ?? null;
+  return releases.length === 1 ? (releases[0]?.id ?? null) : null;
+}
+
+/** A `rerun` name as a configured job id: exact, else the one job whose id contains it (`release` -> `ios-release`). */
+export function resolveJobId(s: Settings, name: string): string | null {
+  const jobs = s.jobs.filter((j) => j.kind !== "followup");
+  if (jobs.some((j) => j.id === name)) return name;
+  const hits = jobs.filter((j) => j.id.includes(name) || name.includes(j.id));
+  return hits.length === 1 ? (hits[0]?.id ?? null) : null;
+}
+
+/** Prompt lines of the follow-up session: one per task, with the run file that has the whole ask or failure. */
+export function taskLines(s: Settings, tasks: Task[]): string {
+  return tasks
+    .map((t) => {
+      const r = t.run;
+      const what =
+        t.type === "operator"
+          ? `ask: ${r.action || r.detail}`
+          : `failed ${r.status}/${r.outcome}${r.detail ? `: ${r.detail}` : ""}`;
+      const file = join(s.stateDir, "runs", s.product, `${r.run_id}.md`);
+      return `- task ${r.run_id} · job ${r.job} (${r.kind}) · ${t.type} · ${what.replace(/\s+/g, " ").slice(0, 1200)}\n  run file: ${file}`;
+    })
+    .join("\n");
+}

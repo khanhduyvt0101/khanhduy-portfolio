@@ -1,0 +1,35 @@
+{
+  "name": "@kit/feedback",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Reports to the feedback service (report) and thumbs/short-text signals to watch (signal)",
+  "exports": {
+    "./report": "./src/report/contract.ts",
+    "./report/client": "./src/report/client.ts",
+    "./report/server": "./src/report/server.ts",
+    "./report/route": "./src/report/route.ts",
+    "./report/widget": "./src/report/widget.tsx",
+    "./report/discord": "./src/report/discord.ts",
+    "./signal": "./src/signal/contract.ts",
+    "./signal/client": "./src/signal/client.ts",
+    "./signal/route": "./src/signal/route.ts",
+    "./signal/widget": "./src/signal/widget.tsx"
+  },
+  "scripts": {
+    "test": "bun test contract.test.ts"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "react": "^19.2.8"
+  }
+}

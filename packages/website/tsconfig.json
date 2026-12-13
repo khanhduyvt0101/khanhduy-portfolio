@@ -1,0 +1,23 @@
+{
+  "extends": "../../kit/core/config/tsconfig.base.json",
+  "include": [
+    "vite.config.ts",
+    "react-router.config.ts",
+    "worker-configuration.d.ts",
+    "env.d.ts",
+    ".react-router/types",
+    "app",
+    "components",
+    "lib",
+    "workers"
+  ],
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"],
+    "jsx": "react-jsx",
+    "rootDirs": [".", "./.react-router/types"],
+    "paths": {
+      "~/*": ["./*"]
+    }
+  }
+}

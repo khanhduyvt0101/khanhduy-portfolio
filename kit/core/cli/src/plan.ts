@@ -1,0 +1,208 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { hashFile, readJson, subdirs } from "./fsx.ts";
+import { git } from "./git.ts";
+import { type Kit, moduleFiles, SKILLS } from "./kitsource.ts";
+import { type ManagedItem, syncManaged } from "./managed.ts";
+import { type FileState, fileState, type Manifest } from "./manifest.ts";
+import { type Change, readReleaseNotes } from "./release-notes.ts";
+import { compareVersions, versionsBetween } from "./semver.ts";
+
+/**
+ * Who handles a change: `script` (done by --apply-pristine), `agent` (re-apply the intent by hand), `human`
+ * (touches db/env/secrets), `optional` (opt-in, e.g. a new pack), `not-applicable` (nothing of it is installed).
+ */
+export type ChangeAction = "script" | "agent" | "human" | "optional" | "not-applicable";
+
+export interface PlannedChange extends Change {
+  release: string;
+  action: ChangeAction;
+  note: string;
+}
+
+export interface PlannedFile {
+  path: string;
+  module: string;
+  local: FileState | "absent";
+  upstream: "changed" | "unchanged" | "removed" | "new";
+  action: "replace" | "add" | "remove" | "none" | "agent";
+  /** Hash of the file in the target kit; null when the target no longer ships it. */
+  hash: string | null;
+  /** The file in the target kit checkout. */
+  source: string | null;
+}
+
+export interface Plan {
+  from: string;
+  to: string;
+  releases: string[];
+  changes: PlannedChange[];
+  files: PlannedFile[];
+  managed: ManagedItem[];
+  /** Modules the repo has after the update. */
+  modules: string[];
+}
+
+function planFile(
+  root: string,
+  module: string,
+  path: string,
+  installed?: string,
+  target?: { hash: string; abs: string },
+) {
+  const base = { path, module, hash: target?.hash ?? null, source: target?.abs ?? null };
+  const current = hashFile(join(root, path));
+  if (installed === undefined) {
+    // New upstream. A different file already sitting at that path is the product's own: leave it to the agent.
+    if (current === null) return { ...base, local: "absent", upstream: "new", action: "add" } as PlannedFile;
+    const same = current === target?.hash;
+    return {
+      ...base,
+      local: same ? "pristine" : "customized",
+      upstream: "new",
+      action: same ? "none" : "agent",
+    } as PlannedFile;
+  }
+  const local = fileState(root, path, installed);
+  if (!target) {
+    const action = local === "pristine" ? "remove" : local === "customized" ? "agent" : "none";
+    return { ...base, local, upstream: "removed", action } as PlannedFile;
+  }
+  if (target.hash === installed) return { ...base, local, upstream: "unchanged", action: "none" } as PlannedFile;
+  if (local === "pristine") return { ...base, local, upstream: "changed", action: "replace" } as PlannedFile;
+  // Customized to exactly what upstream now ships: nothing left to do.
+  const action = current === target.hash ? "none" : "agent";
+  return { ...base, local, upstream: "changed", action } as PlannedFile;
+}
+
+function planFiles(root: string, manifest: Manifest, kit: Kit, modules: string[]): PlannedFile[] {
+  const files: PlannedFile[] = [];
+  for (const id of modules) {
+    const installed = manifest.modules[id]?.files ?? {};
+    const upstream = new Map<string, { hash: string; abs: string }>();
+    if (kit.modules.includes(id))
+      for (const file of moduleFiles(kit, id))
+        upstream.set(file.rel, { hash: hashFile(file.abs) ?? "", abs: file.abs });
+    for (const path of [...new Set([...Object.keys(installed), ...upstream.keys()])].sort())
+      files.push(planFile(root, id, path, installed[path], upstream.get(path)));
+  }
+  return files;
+}
+
+function classify(change: Change, manifest: Manifest, files: PlannedFile[], managed: ManagedItem[]) {
+  const installedPlatforms = change.platforms.filter((id) => manifest.platforms[id]);
+  const needsAgent = (modules: string[]) => files.some((f) => f.action === "agent" && modules.includes(f.module));
+  const decide = (): [ChangeAction, string] => {
+    if (change.class === "platform" && change.optIn && installedPlatforms.length === 0)
+      return ["optional", `opt-in: kit add platform ${change.platforms[0] ?? "<id>"}`];
+    if (change.platforms.length && installedPlatforms.length === 0)
+      return ["not-applicable", `platform not installed: ${change.platforms.join(", ")}`];
+    if (change.class === "core") {
+      const installed = change.modules.filter((id) => manifest.modules[id]);
+      if (change.modules.length && installed.length === 0)
+        return ["not-applicable", `module not installed: ${change.modules.join(", ")}`];
+      return needsAgent(installed)
+        ? ["agent", "customized or deleted core files need the intent re-applied"]
+        : ["script", ""];
+    }
+    if (change.class === "agents") {
+      const missing = managed.some((item) => item.state === "missing");
+      return needsAgent([SKILLS]) || missing
+        ? ["agent", "customized skills or missing managed blocks"]
+        : ["script", ""];
+    }
+    return ["agent", "scaffold code is never synced; apply the intent where it makes sense"];
+  };
+  const [action, note] = decide();
+  const touched = Object.entries(change.touches)
+    .filter(([, yes]) => yes)
+    .map(([what]) => what);
+  if (touched.length && action !== "not-applicable" && action !== "optional")
+    return { action: "human" as const, note: `touches ${touched.join(", ")}: a human must approve` };
+  return { action, note };
+}
+
+/**
+ * Note ids of release `version` as they were at `commit` of the kit checkout (`notes/<id>.json` files and the legacy
+ * `changes.json`). Null when the checkout lacks that commit: then no note of the same version is offered (as before).
+ */
+export function notesAt(kitRoot: string, commit: string, version: string): Set<string> | null {
+  if (!/^[0-9a-f]{7,40}$/.test(commit) || !git(["cat-file", "-e", `${commit}^{commit}`], kitRoot).ok) return null;
+  const dir = `releases/${version}`;
+  const ids = new Set<string>();
+  const listed = git(["ls-tree", "-r", "--name-only", commit, "--", `${dir}/notes`, `${dir}/changes`], kitRoot);
+  for (const path of listed.out.split("\n"))
+    if (path.endsWith(".json")) ids.add(path.split("/").pop()?.slice(0, -5) ?? "");
+  const legacy = git(["show", `${commit}:${dir}/changes.json`], kitRoot);
+  if (legacy.ok) {
+    try {
+      for (const note of (JSON.parse(legacy.out) as { changes?: { id: string }[] }).changes ?? []) ids.add(note.id);
+    } catch {}
+  }
+  return ids;
+}
+
+/** Everything `kit update` needs to know, computed without writing anything. */
+export function buildPlan(root: string, manifest: Manifest, kit: Kit): Plan {
+  const from = manifest.kit.version;
+  const releases = versionsBetween(subdirs(join(kit.root, "releases")), from, kit.version);
+  const required = Object.keys(manifest.platforms).flatMap((id) => {
+    const pack = join(kit.root, "platforms", id, "pack.json");
+    return existsSync(pack) ? (readJson<{ requires?: { modules?: string[] } }>(pack).requires?.modules ?? []) : [];
+  });
+  const base = manifest.kind === "platform" ? kit.platformModules : kit.baseModules;
+  const modules = [
+    ...new Set([...Object.keys(manifest.modules), ...base, ...required.filter((id) => kit.modules.includes(id))]),
+  ].sort();
+  const files = planFiles(root, manifest, kit, modules);
+  const managed = syncManaged(kit, root, manifest, false);
+  const done = new Set([...manifest.changes.applied, ...Object.keys(manifest.changes.skipped)]);
+  // Notes of the installed version added after the installed commit are changes too: a newer commit of that version,
+  // or a newer version whose predecessor still got notes after this product's commit (a branch merged after a tag).
+  const known =
+    compareVersions(kit.version, from) >= 0 && kit.commit !== manifest.kit.commit
+      ? notesAt(kit.root, manifest.kit.commit, from)
+      : null;
+  if (known && readReleaseNotes(kit.root, from).some((n) => !known.has(n.id))) releases.unshift(from);
+  const changes = releases.flatMap((release) =>
+    readReleaseNotes(kit.root, release)
+      .filter((change) => !done.has(change.id) && !(release === from && known?.has(change.id)))
+      .map((change) => ({ ...change, release, ...classify(change, manifest, files, managed) })),
+  );
+  return { from, to: kit.version, releases, changes, files, managed, modules };
+}
+
+/** The plan as command output: counts for everything, details only where something happens. */
+export function planData(plan: Plan): Record<string, unknown> {
+  const paths = (action: PlannedFile["action"]) => plan.files.filter((f) => f.action === action).map((f) => f.path);
+  const known = plan.files.filter((f) => f.upstream !== "new");
+  const count = (state: string) => known.filter((f) => f.local === state).length;
+  const byAction = (action: ChangeAction) => plan.changes.filter((c) => c.action === action).length;
+  return {
+    from: plan.from,
+    to: plan.to,
+    releases: plan.releases,
+    summary: {
+      script: byAction("script"),
+      agent: byAction("agent"),
+      human: byAction("human"),
+      optional: byAction("optional"),
+      notApplicable: byAction("not-applicable"),
+    },
+    changes: plan.changes.map((c) =>
+      c.action === "not-applicable" ? { id: c.id, title: c.title, class: c.class, action: c.action, note: c.note } : c,
+    ),
+    files: {
+      counts: { pristine: count("pristine"), customized: count("customized"), deleted: count("deleted") },
+      replace: paths("replace"),
+      add: paths("add"),
+      remove: paths("remove"),
+      agent: plan.files
+        .filter((f) => f.action === "agent")
+        .map(({ path, module, local, upstream }) => ({ path, module, local, upstream })),
+      customized: known.filter((f) => f.local === "customized").map((f) => f.path),
+      deleted: known.filter((f) => f.local === "deleted").map((f) => f.path),
+    },
+    managed: plan.managed.filter((item) => item.state !== "unchanged"),
+  };
+}

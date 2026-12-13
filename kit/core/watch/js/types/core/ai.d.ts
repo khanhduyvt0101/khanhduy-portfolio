@@ -1,0 +1,33 @@
+import type { Client } from "./client.js";
+export type AIProps = {
+    kind?: "generation" | "span" | "trace" | "embedding";
+    traceId?: string;
+    spanId?: string;
+    parentId?: string;
+    distinctId?: string;
+    sessionId?: string;
+    name?: string;
+    model?: string;
+    provider?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
+    latency?: number;
+    ttft?: number;
+    cost?: number;
+    isError?: boolean;
+    error?: unknown;
+    httpStatus?: number;
+    input?: unknown;
+    output?: unknown;
+    captureContent?: boolean;
+    privacyMode?: boolean;
+    redact?: (value: unknown) => unknown;
+    properties?: Record<string, unknown>;
+};
+export type AIClient = Pick<Client, "base" | "enqueue">;
+export declare function scrubAI(value: unknown): unknown;
+/** Never throws (including redactor/getter/serialization failures). Latency/TTFT are SECONDS. */
+export declare function captureAI(client: AIClient | null | undefined, o: AIProps): string | undefined;
