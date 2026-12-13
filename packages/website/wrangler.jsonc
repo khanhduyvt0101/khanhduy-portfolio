@@ -16,6 +16,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "khanhduy-portfolio-web",
+  // The Cloudflare login sees several accounts; without this, non-interactive deploys stop and ask.
+  "account_id": "4619630cc2fa4da9fb7919dc1bc36889",
   "compatibility_date": "2026-10-23",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
