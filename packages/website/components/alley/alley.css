@@ -338,15 +338,25 @@ html:has(.hem) body {
     width: 100vw;
   }
 }
+/* wide strip (reduced motion or short desktop windows): start the street at the left edge, not half a screen in */
+@media (min-width: 900px) and (not ((min-height: 560px) and (prefers-reduced-motion: no-preference))) {
+  .hem .street {
+    padding-inline: max(4vw, var(--safe-l)) calc(var(--hh) * 0.3);
+  }
+}
 @media (max-height: 520px) and (orientation: landscape) {
   .hem {
-    --hh: calc(var(--vh) * 52);
+    --hh: calc(var(--vh) * 44);
+  }
+  /* phone landscape: the h1 already names the place; the eyebrow would push the copy into the rooftops */
+  .hero-copy .eyebrow {
+    display: none;
   }
   .hem .street {
     padding-inline-start: max(var(--safe-l), 4vw);
   }
   .hero-copy {
-    top: calc(env(safe-area-inset-top) + 54px);
+    top: calc(env(safe-area-inset-top) + 50px);
     max-width: 62vw;
     margin-inline: 0;
   }
