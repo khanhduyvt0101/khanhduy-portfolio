@@ -1,5 +1,4 @@
 import { env } from "cloudflare:workers";
-import { proxyHost } from "@kit/watch/kit/proxy";
 import type { ReactNode } from "react";
 import {
   isRouteErrorResponse,
@@ -16,7 +15,7 @@ import { SiteHeader } from "~/components/site-header.tsx";
 import { ThemeProvider } from "~/components/theme-provider.tsx";
 import { Button } from "~/components/ui/button.tsx";
 import { WatchInit } from "~/components/watch-init.tsx";
-import type { PublicConfig } from "~/lib/public-config.ts";
+import { type PublicConfig, publicConfig } from "~/lib/public-config.ts";
 import { notFoundMeta } from "~/lib/seo.ts";
 import { captureException } from "~/lib/telemetry.ts";
 import type { Route } from "./+types/root";
@@ -31,19 +30,7 @@ export const links: Route.LinksFunction = () => [
 
 /** Public config for the browser: release and the watch ingest (production only; the site's only analytics). */
 export function loader(): PublicConfig {
-  return {
-    environment: env.APP_ENV,
-    release: env.APP_RELEASE,
-    siteUrl: env.WEBSITE_URL,
-    watch:
-      env.APP_ENV === "production" && env.WATCH_KEY && env.WATCH_HOST
-        ? {
-            key: env.WATCH_KEY,
-            // first-party ingest path (workers/app.ts) when it is on and has its secret, else watch's own host
-            host: env.WATCH_PROXY === "1" && env.WATCH_PROXY_SECRET ? proxyHost(env.WEBSITE_URL) : env.WATCH_HOST,
-          }
-        : null,
-  };
+  return publicConfig(env);
 }
 
 export function shouldRevalidate() {
