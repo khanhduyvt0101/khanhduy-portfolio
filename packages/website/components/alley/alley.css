@@ -92,9 +92,7 @@ html:has(.hem) body {
 .nav[data-on="paper"] a:hover {
   color: #c0263f;
 }
-.nav[data-on="paper"] .nav-home img {
-  filter: invert(0.85) hue-rotate(180deg);
-}
+
 .nav a {
   pointer-events: auto;
   display: inline-flex;

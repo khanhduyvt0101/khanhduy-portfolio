@@ -63,7 +63,15 @@ export function Postmark({
             {date}
           </textPath>
         </text>
-        <text fill="currentColor" fontSize="15" fontWeight="700" stroke="none" textAnchor="middle" x="90" y="86">
+        <text
+          fill="currentColor"
+          fontSize={title.length > 10 ? 12.5 : 15}
+          fontWeight="700"
+          stroke="none"
+          textAnchor="middle"
+          x="90"
+          y="86"
+        >
           {title.toUpperCase()}
         </text>
         <text fill="currentColor" fontSize="17" stroke="none" textAnchor="middle" x="90" y="108">

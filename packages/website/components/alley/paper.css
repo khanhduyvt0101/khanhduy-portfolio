@@ -97,9 +97,10 @@
 }
 .stamp-top {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
 }
 .stamp-denom {
   display: grid;
@@ -213,11 +214,11 @@
   top: -18px;
   right: -34px;
   z-index: 1;
-  color: var(--post);
-  opacity: 0.55;
+  /* cancellation red reads on both the cream paper and the dark picture panel */
+  color: #d23a4f;
+  opacity: 0.72;
   transform: rotate(-12deg);
   pointer-events: none;
-  mix-blend-mode: multiply;
 }
 .stamp-cancel .postmark-svg {
   max-width: none;
@@ -256,6 +257,9 @@
   .stamp-shot img,
   .stamp:not([data-portrait]) .stamp-shot img {
     max-height: 38vh;
+  }
+  .stamp-denom {
+    font-size: 1.15rem;
   }
   .stamp-cancel {
     top: -10px;
