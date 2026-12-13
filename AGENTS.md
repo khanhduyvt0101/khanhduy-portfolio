@@ -1,6 +1,6 @@
 # Khanh Duy
 
-Replace this line with one sentence saying what the product does and for whom.
+Khanh Duy's personal portfolio (https://www.khanhduy.com): a 3D desk that shows his apps to visitors.
 
 ## Commands
 
@@ -65,4 +65,4 @@ Detail: `kit/core/docs/standards/<topic>.md`, read on demand.
 
 ## Product notes
 
-Decisions and gotchas specific to Khanh Duy go here. Keep it short; move detail into package `AGENTS.md`.
+Website only (`packages/website`); deviations: `.kit/customizations.md`. No CI: gates run locally.
