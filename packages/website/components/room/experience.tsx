@@ -21,6 +21,7 @@ import wakearcLogo from "~/assets/products/wakearc.webp";
 import { Loader } from "~/components/room/loader";
 import type { ScreenItem } from "~/components/room/room-scene";
 import { type CameraKey, cameraKeys, room } from "~/components/room/room-state";
+import { privacyNote } from "~/lib/privacy.ts";
 import { appLinks, developerProjects, voiceProducts } from "~/lib/profile";
 
 // Client only: rendered after mount (`mounted`), so the server never loads three.js.
@@ -435,6 +436,9 @@ export function RoomExperience(): ReactNode {
             ))}
           </nav>
           <p className="room-foot">Khanh Duy, Ho Chi Minh City. 3D models by Kenney (CC0).</p>
+          <p className="room-foot room-privacy" id="privacy">
+            <strong>Privacy.</strong> {privacyNote}
+          </p>
         </div>
       </section>
     </div>

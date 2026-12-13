@@ -57,6 +57,22 @@ export function workerConfig(base: Json, target: Target, kind: WorkerKind, relea
 }
 
 /**
+ * The watch ingest key is not committed (public repo; portfolio customization): `wrangler.jsonc` keeps `WATCH_KEY`
+ * empty and the deploy machine passes it as the `WATCH_KEY` environment variable. Only a config whose vars name a
+ * `WATCH_HOST` (production) takes it; with a host and no key the deploy stops, so telemetry is never silently off.
+ * Previews carry no `WATCH_HOST`, so they never get the key.
+ */
+export function withWatchKey(config: Json, key: string | undefined): Json {
+  const vars = isObject(config.vars) ? config.vars : null;
+  if (!vars?.WATCH_HOST || vars.WATCH_KEY) return config;
+  if (!key)
+    throw new Error(
+      "WATCH_HOST is set but WATCH_KEY is empty: export WATCH_KEY (the watch ingest key of khanhduy-portfolio) before deploying",
+    );
+  return { ...config, vars: { ...vars, WATCH_KEY: key } };
+}
+
+/**
  * Writes the concrete config next to its source and returns where. The website is built by the Cloudflare Vite
  * plugin, which emits `build/server/wrangler.json`; its preview overrides come from the source `wrangler.jsonc`.
  */
@@ -76,7 +92,7 @@ export function writeWorkerConfig(
     base = { ...(JSON.parse(readFileSync(generated, "utf8")) as Json), env: source.env };
     outDir = dirname(generated);
   }
-  const config = workerConfig(base, target, kind, release, workersDev);
+  const config = withWatchKey(workerConfig(base, target, kind, release, workersDev), process.env.WATCH_KEY);
   const path = join(outDir, `wrangler.${target.kind === "production" ? "production" : target.slot}.gen.json`);
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
   const vars = isObject(config.vars) ? config.vars : {};

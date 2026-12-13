@@ -30,10 +30,10 @@ export { captureException, captureHandled, identifyUser, isTrackingAllowed, rese
 export const track: Track<Events> = kitTrack;
 
 /**
- * Starts telemetry once: page views, window errors, unhandled rejections, web vitals. It sends only when the
- * environment is `production`, a key and host are present and the page is on the production origin; the browser's
- * Do Not Track setting is respected. Session replay is off; if a product turns it on (`sdk.replay`), text, inputs
- * and images are masked by default.
+ * Starts telemetry once: page views, clicks, window errors, unhandled rejections, web vitals. It sends only when the
+ * environment is `production`, a key and host are present and the page is on the production origin; Do Not Track
+ * and Global Privacy Control turn it off. Session replay is off; if a product turns it on (`sdk.replay`), text,
+ * inputs and images are masked by default.
  */
 export function initTelemetry(config: PublicConfig): void {
   initKit({
@@ -44,13 +44,20 @@ export function initTelemetry(config: PublicConfig): void {
     environment: config.environment,
     service: "web",
     productionOrigins: [hostsFor({ kind: "production" }).website],
+    // Portfolio privacy choice (`.kit/customizations.md`, `docs/analytics.md`): no analytics cookie, so no consent
+    // banner. The anonymous id lives in sessionStorage (one tab, gone when it closes) instead of the SDK default
+    // (localStorage + a 365-day cookie); Global Privacy Control opts out like Do Not Track. Replay stays off.
+    sdk: { persistence: "sessionStorage", optOutByDefault: typeof navigator !== "undefined" && declined() },
   });
   rememberFirstTouch();
 }
 
 /** Do Not Track or Global Privacy Control is on: no first-touch cookie. */
-const declined = (): boolean =>
-  navigator.doNotTrack === "1" || (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true;
+function declined(): boolean {
+  return (
+    navigator.doNotTrack === "1" || (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true
+  );
+}
 
 /** `; domain=<product domain>` on the product's hosts, so the API host reads the cookie too; none on localhost. */
 const cookieDomain = (): string =>

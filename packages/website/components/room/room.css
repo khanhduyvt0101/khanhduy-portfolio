@@ -406,6 +406,12 @@ html.lenis.lenis-smooth body {
   font-size: 0.8rem;
   color: var(--mist);
 }
+.room-privacy {
+  margin-top: 0.75rem;
+  max-width: 34rem;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
 
 .room a:focus-visible {
   outline: 2px solid var(--amber);

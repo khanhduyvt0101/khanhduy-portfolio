@@ -1,29 +1,52 @@
-# Optional website measurement
+# Website analytics
 
-Public production values are the website Worker's production vars in `packages/website/wrangler.jsonc`: `GA_MEASUREMENT_ID` and `WEBSITE_URL` (handed to the page by the root loader). Previews carry an empty id, so collection is off there. Never use server Measurement Protocol secrets in a website build.
+The site's only analytics is the kit's self-hosted **watch** service, run by the owner on his own hardware. There is
+no Google Analytics / GA4 / Tag Manager, PostHog, Cloudflare Web Analytics or any other third-party analytics, and
+none may be added (owner order, 2026-12-13). Rules: `kit/core/docs/standards/tracking.md`.
 
-Collection starts automatically only on HTTPS `www.khanhduy.com`, pathname `/`, without Do Not Track / Global Privacy Control. This is a site-owner collection policy, not visitor consent. No Analytics choices panel is rendered and no automatic consent grant is saved. Existing `website-analytics-v1=denied` preferences are still honored; inaccessible storage fails closed. Other hosts, previews, technical paths and unknown routes fail closed. Disabling collection removes the isolated collector and its host-only `public_analytics_*` cookies. Cookie lifetime is configured to 30 days. Cross-tab storage changes, focus and visibility changes recheck eligibility.
+## What is sent
 
-Google runs only inside the inert same-origin `public/analytics-frame.html`, created only when collection is eligible with `referrerpolicy=no-referrer`. It sees no parent-page form/link/title/history surface. Every manual event has canonical origin + allowlisted pathname, static title, empty referrer and no query/fragment. The frame is an automatic-measurement isolation/lifecycle boundary, not a security sandbox against malicious same-origin scripts. Do not move the Google tag into the main document. Deploy the frame file with the static export.
+- Page views (`$pageview`, the core `page_viewed`), clicks (SDK autocapture and heatmaps), browser errors and web
+  vitals, from the watch browser SDK started in `packages/website/lib/telemetry.ts` (`components/watch-init.tsx`).
+- `product_link_clicked` (`item_id`, `content_type=owner_product|developer_project`,
+  `placement=owner_showcase|developer_showcase|footer`) and `contact_link_clicked` (`method=email|linkedin`,
+  `placement=contact|footer`): `lib/link-events.ts`, catalogue `packages/util/lib/events.ts`. A link counts only when
+  its `data-analytics-cta` key and its literal href both match an entry; no URL, mail address or link text is put in
+  these events. They replace the GA4 `select_content` and `contact_click` events; the GA4 history stays in the GA4
+  property (not deleted).
+- `link_clicked` from the Worker on `/go/` links (`app/routes/go.ts`), and server errors (`workers/app.ts`).
 
-## Fixed event schema
+## Privacy (the statement shown on the site: `packages/website/lib/privacy.ts`)
 
-- `page_view`: one initial/public pathname view; no query/hash-only views. Revisiting a different approved page would be a new view. Portfolio currently has only `/`.
-- `select_content`: fixed `content_type=owner_product|developer_project`, slug `item_id`, `link_placement=owner_showcase|developer_showcase|footer`.
-- `contact_click`: fixed `contact_method=email|linkedin`, `link_placement=hero|footer`.
+- No analytics cookie and nothing in localStorage: the SDK runs with `persistence: "sessionStorage"`, so the
+  anonymous id lives in one tab and is gone when it closes. No consent banner is needed or rendered.
+- Do Not Track and Global Privacy Control turn all browser analytics off. Session replay is off.
+- watch stores no IP address; no cross-site tracking; nothing is shared.
+- Attribution: arriving from another site or a tagged link (`/go/`, UTM) sets the kit's two first-party cookies
+  `first_touch` / `last_touch` (set by this site's Worker, up to 90 days, never shared; none with DNT/GPC).
+- Sending happens only from production on `https://www.khanhduy.com` (previews, dev and tests send nothing).
 
-There are 21 approved CTA keys in `lib/analytics-config.ts` (7 owner cards, 3 developer cards, 7 footer product links, 4 email/LinkedIn placements). Matching literal href and key are required. Other social links and unknown metadata are ignored. No URL, mail destination, DOM text or arbitrary attribute is sent. Product referrals and contact clicks are intent, not purchases, installs, messages sent or leads accepted. Vercel telemetry mounts were removed; their unused dependencies were not churned.
+## Configuration
 
-## Local validation (no deploy)
+- `WATCH_HOST` (ingest base URL, today `https://hub.khanhduy.com`) is a production var in
+  `packages/website/wrangler.jsonc`.
+- `WATCH_KEY` (write-only ingest key, public by design) is NOT committed (public repo): it stays empty in
+  `wrangler.jsonc` and the deploy fills it from the deploy machine's `WATCH_KEY` environment variable
+  (`scripts/lib/worker-config.ts`); a production deploy stops without it. With the key set, the deploy also needs
+  `WATCH_URL` + `WATCH_TOKEN` (source maps) and uses `WATCH_READ_TOKEN` (rollout error check). On the owner's Mac mini:
 
-```sh
-bun install --frozen-lockfile
-bun run gate:full
-```
+  ```sh
+  export WATCH_KEY="$(security find-generic-password -s watch-ingest-key-khanhduy-portfolio -w)" \
+    WATCH_URL=https://hub.khanhduy.com \
+    WATCH_TOKEN="$(security find-generic-password -s watch-ci-token -w)" \
+    WATCH_READ_TOKEN="$(security find-generic-password -s watch-read-token -w)"
+  ```
 
-Browser validation must use Chrome Headless Shell (`chrome-headless` / `CHROME_PATH`, puppeteer-core from `/data/tools/node_modules`) with request interception installed before navigation. Capture/fulfill collection locally and block unknown external requests; never generate production analytics events for QA. Verify automatic startup without a saved grant, DNT/GPC, existing denial, alias/preview/private exclusion, and sanitized payloads. The historical `deploy/analytics-browser.mjs` expects opt-in controls and is not compatible with this policy; do not run it. Browser checks do not prove Google reporting ingestion.
+- The first-party ingest path `/k` (tracking.md rule 13) is wired in `workers/app.ts` but OFF (`WATCH_PROXY` empty):
+  turn it on only after `WATCH_PROXY_SECRET` is set on both the Worker and watch.
 
-**Historical acceptance finding:** the runtime downloaded during the original opt-in rollout emitted automatic `scroll`; strict browser QA correctly rejected it. Parent subsequently confirmed authenticated readback of Enhanced Measurement OFF, redaction, key events and dimensions. Use a current, explicitly pinned runtime fixture for real-SDK verification. Retain disabled ad signals/personalization.
+## Reading the numbers
 
-The owner explicitly authorized manual publication of the automatic-analytics policy change. The release path is `bun run deploy:production` in `packages/website` (kit-deploy). The id is a Worker var: changing it needs a deploy. Historical evidence: `/home/hermes/work/project-migrations/ga-implementation-reference.md`.
-
+`POST https://hub.khanhduy.com/v1/sql` with `{"project":"khanhduy-portfolio","query":"..."}` and a watch read token,
+or the hub UI. Never generate production events for QA: tests use the loopback fake ingest
+(`packages/website/test/link-events.test.ts`).

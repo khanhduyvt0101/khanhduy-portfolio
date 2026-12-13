@@ -5,9 +5,11 @@
  * derive the slot's name and domain; `bun run preview <slot> --workers-dev <subdomain>` uses workers.dev instead). The top level holds shared settings only and has no `main`, so a command
  * without an environment has nothing to deploy; a build without `CLOUDFLARE_ENV` uses `preview` (vite.config.ts).
  * No D1, email, payment or AI bindings and no secrets: the portfolio has no API.
- * GA_MEASUREMENT_ID: public GA4 id, production only (lib/analytics.ts collects on the production host only).
- * WATCH_KEY (public, write-only ingest key) and WATCH_HOST exist in the production vars only: telemetry is sent
- * from production alone, so `env.preview` must never carry them (`kit doctor` reports a key there).
+ * Analytics: the kit's self-hosted watch only (no third-party analytics). WATCH_HOST (ingest base URL) and WATCH_KEY
+ * (write-only ingest key) exist in the production vars only: telemetry is sent from production alone, so `env.preview`
+ * must never carry them (`kit doctor` reports a key there). WATCH_KEY stays empty here (public repo): the deploy
+ * fills it from the deploy machine's `WATCH_KEY` environment variable (scripts/lib/worker-config.ts) and stops
+ * without it while WATCH_HOST is set.
  * WATCH_PROXY `1` = the page sends telemetry to this site's `/k` path (first-party ingest, tracking.md rule 13); needs
  * the secret WATCH_PROXY_SECRET here and on watch (`wrangler secret put WATCH_PROXY_SECRET --env production`).
  * INDEXNOW_KEY (public by design, any 8-128 letters, digits or dashes) is served at /indexnow.txt; the deploy
@@ -23,9 +25,6 @@
   "workers_dev": false,
   "observability": { "enabled": true, "logs": { "enabled": true, "head_sampling_rate": 1 } },
   "upload_source_maps": true,
-  // `/analytics-frame.html` goes to the Worker first: it answers 308 to `/analytics-frame` (Pages behaviour; the assets
-  // binding alone would send 307). The frame itself is still served from public/ at `/analytics-frame`.
-  "assets": { "run_worker_first": ["/analytics-frame.html"] },
   "env": {
     "production": {
       "name": "khanhduy-portfolio-web",
@@ -38,8 +37,7 @@
         "APP_ENV": "production",
         "APP_RELEASE": "dev",
         "WEBSITE_URL": "https://www.khanhduy.com",
-        "GA_MEASUREMENT_ID": "G-GZ67X0J4MD",
-        "WATCH_HOST": "",
+        "WATCH_HOST": "https://hub.khanhduy.com",
         "WATCH_KEY": "",
         "WATCH_PROXY": "",
         "INDEXNOW_KEY": ""
@@ -53,8 +51,7 @@
       "vars": {
         "APP_ENV": "preview",
         "APP_RELEASE": "dev",
-        "WEBSITE_URL": "https://staging.khanhduy.com",
-        "GA_MEASUREMENT_ID": ""
+        "WEBSITE_URL": "https://staging.khanhduy.com"
       },
       "version_metadata": { "binding": "CF_VERSION_METADATA" }
     }

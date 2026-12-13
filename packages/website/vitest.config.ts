@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 /**
- * Tests run in Node (`analytics.test.ts` in jsdom): `cloudflare:workers` resolves to a small stub with a mutable `env`
+ * Tests run in Node (`link-events.test.ts` in jsdom): `cloudflare:workers` resolves to a small stub with a mutable `env`
  * (test/support/cloudflare-workers.ts), so loaders run as plain functions.
  */
 export default defineConfig({
