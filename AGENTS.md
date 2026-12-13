@@ -66,3 +66,4 @@ Detail: `kit/core/docs/standards/<topic>.md`, read on demand.
 ## Product notes
 
 Website only (`packages/website`); deviations: `.kit/customizations.md`. No CI: gates run locally.
+No automated e2e tests (owner rule): unit tests only in gates; check flows by hand in the app or simulator.
