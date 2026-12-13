@@ -14,9 +14,12 @@ export interface StatusApp {
 }
 
 export interface StatusLogEntry {
+  /** kd-01..kd-09 = a house; kd-00 = this site. */
   id: string;
   version: string;
   date: string;
+  /** "web" = a production web deploy (counted in `releasesBreakdown.web`), "app" = an app release. */
+  kind: "app" | "web";
 }
 
 export interface Status {
@@ -40,6 +43,7 @@ const str = (v: unknown, max = 40) => (typeof v === "string" ? v.slice(0, max) :
 const validDate = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : "");
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 const appId = (v: unknown) => (typeof v === "string" && /^kd-0[1-9]$/.test(v) ? v : "");
+const logId = (v: unknown) => (typeof v === "string" && /^kd-0[0-9]$/.test(v) ? v : "");
 
 /** "2026-12" of an ISO time, in Saigon. */
 function saigonMonth(iso: string): string {
@@ -84,8 +88,8 @@ export function parseStatus(raw: unknown): Status | null {
     return [{ id: appId(a.id), status, version: str(a.version), lastRelease: validDate(a.lastRelease) }];
   });
   const log = (Array.isArray(raw.log) ? raw.log : []).flatMap((e): StatusLogEntry[] =>
-    isRecord(e) && appId(e.id) && validDate(e.date)
-      ? [{ id: appId(e.id), version: str(e.version), date: str(e.date) }]
+    isRecord(e) && logId(e.id) && validDate(e.date)
+      ? [{ id: logId(e.id), version: str(e.version), date: str(e.date), kind: e.kind === "web" ? "web" : "app" }]
       : [],
   );
   return {
@@ -104,7 +108,7 @@ export function parseStatus(raw: unknown): Status | null {
         }
       : null,
     apps,
-    log: log.slice(0, 16),
+    log: log.slice(0, 24),
   };
 }
 

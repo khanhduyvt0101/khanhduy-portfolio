@@ -55,11 +55,19 @@ export function Nav(): ReactNode {
   );
 }
 
-const appName = (id: string) => alleyApps.find((a) => a.id === id)?.label ?? id.toUpperCase();
+const SITE_ID = "kd-00";
+const appName = (id: string) =>
+  id === SITE_ID ? "khanhduy.com" : (alleyApps.find((a) => a.id === id)?.label ?? id.toUpperCase());
+/** Each app stamps in its own sign colour; this site in post-office blue. */
+const inkOf = (id: string) => alleyApps.find((a) => a.id === id)?.ink ?? "var(--post)";
+/** Postmarks shown before "Show all": two rows on wide screens. */
+const FIRST_MARKS = 8;
 
 /** The post office sheet: one postmark per release the Mac mini reported. Nothing is shown that it did not report. */
 export function ShipLog({ status }: { status: Status | null }): ReactNode {
-  const log = status?.log ?? [];
+  const all = status?.log ?? [];
+  const [showAll, setShowAll] = useState(false);
+  const log = showAll ? all : all.slice(0, FIRST_MARKS);
   return (
     <section aria-labelledby="log-title" className="log" id="log">
       <div className="log-inner">
@@ -82,12 +90,14 @@ export function ShipLog({ status }: { status: Status | null }): ReactNode {
         {log.length ? (
           <ol className="log-grid">
             {log.map((entry, i) => {
-              const key = `${entry.id}-${entry.version}-${entry.date}`;
+              const key = `${entry.id}-${entry.kind}-${entry.version}-${entry.date}`;
               const rotate = seeded(key, 9);
+              const web = entry.kind === "web";
               return (
                 <li key={key}>
                   <m.div
                     className="log-mark"
+                    style={{ color: inkOf(entry.id) }}
                     initial={{ opacity: 0, scale: 1.15, rotate: rotate - 6 }}
                     transition={{ type: "spring", stiffness: 380, damping: 18, delay: (i % 4) * 0.06 }}
                     viewport={{ once: true, margin: "0px 0px -12% 0px" }}
@@ -96,18 +106,31 @@ export function ShipLog({ status }: { status: Status | null }): ReactNode {
                     <Postmark
                       date={shortDate(entry.date).toUpperCase()}
                       id={`log-${i}`}
+                      line={web ? (entry.version ? `WEB ${entry.version}` : "WEB") : undefined}
                       title={appName(entry.id)}
                       version={entry.version}
                     />
                   </m.div>
                   <p className="log-caption">
-                    {appName(entry.id)} {entry.version ? `v${entry.version}` : ""} · {shortDate(entry.date)}
+                    {appName(entry.id)}{" "}
+                    {web
+                      ? `web deploy${entry.version ? ` ${entry.version}` : ""}`
+                      : entry.version
+                        ? `v${entry.version}`
+                        : ""}{" "}
+                    · {shortDate(entry.date)}
                   </p>
                 </li>
               );
             })}
           </ol>
-        ) : (
+        ) : null}
+        {all.length > FIRST_MARKS ? (
+          <button aria-expanded={showAll} className="log-more" onClick={() => setShowAll((v) => !v)} type="button">
+            {showAll ? "Show fewer" : `Show all ${all.length} postmarks`}
+          </button>
+        ) : null}
+        {all.length ? null : (
           <p className="log-empty">The post office has no releases on file right now. Check back soon.</p>
         )}
       </div>

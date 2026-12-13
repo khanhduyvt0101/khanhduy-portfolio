@@ -49,7 +49,7 @@ const shots: Record<string, { w: number; h: number }> = {
   lofihood: { w: 960, h: 601 },
   cafesignal: { w: 960, h: 504 },
   campuscue: { w: 540, h: 1171 },
-  spotterfuel: { w: 540, h: 1169 },
+  spotterfuel: { w: 540, h: 1117 },
   wakearc: { w: 540, h: 1173 },
   movehalo: { w: 540, h: 1173 },
   commentvia: { w: 960, h: 581 },

@@ -43,21 +43,31 @@ export function StampCard({
             src={app.shot.src}
             width={app.shot.w}
           />
+          {live?.lastRelease ? (
+            // a cancellation struck across the corner of the picture, as on a real used stamp
+            <div className="stamp-cancel">
+              <Postmark
+                cancel={false}
+                date={shortDate(live.lastRelease)}
+                id={`card-${app.id}`}
+                size={132}
+                title={app.label}
+                version={live.version}
+              />
+            </div>
+          ) : null}
         </m.div>
         <div className="stamp-body">
+          {/* Model and platform live in the spec table, the price in the denomination corner: each fact once. */}
           <div className="stamp-top">
-            <p className="stamp-model">{app.model}</p>
+            <div className="stamp-title">
+              <img alt="" className="stamp-icon" height={56} src={app.icon} width={56} />
+              <h2 id={headingId}>{app.label}</h2>
+            </div>
             <p className="stamp-denom" data-price={app.price}>
               <span>{app.price}</span>
               {app.note ? <small>{app.note.replace(/^Beta · /, "")}</small> : null}
             </p>
-          </div>
-          <div className="stamp-title">
-            <img alt="" className="stamp-icon" height={56} src={app.icon} width={56} />
-            <div>
-              <h2 id={headingId}>{app.label}</h2>
-              <p>{app.platform}</p>
-            </div>
           </div>
           <p className="stamp-desc">{app.description}</p>
           <dl className="spec">
@@ -68,10 +78,6 @@ export function StampCard({
             <div>
               <dt>Platform</dt>
               <dd>{app.platform}</dd>
-            </div>
-            <div>
-              <dt>Price</dt>
-              <dd>{app.note ? `${app.price} · ${app.note.replace(/^Beta · /, "")}` : app.price}</dd>
             </div>
             <div>
               <dt>Status</dt>
@@ -99,18 +105,6 @@ export function StampCard({
             Visit {app.host} <span aria-hidden="true">↗</span>
           </a>
         </div>
-        {live?.lastRelease ? (
-          <div className="stamp-cancel">
-            <Postmark
-              cancel={false}
-              date={shortDate(live.lastRelease)}
-              id={`card-${app.id}`}
-              size={104}
-              title={app.label}
-              version={live.version}
-            />
-          </div>
-        ) : null}
       </div>
     </article>
   );

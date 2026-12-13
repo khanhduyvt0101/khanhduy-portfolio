@@ -39,6 +39,19 @@ test("a status document keeps known apps and valid fields only", () => {
   expect(parseStatus({ ...good, uptimeDays: -4 })?.uptimeDays).toBe(0);
 });
 
+test("web deploys and this site's own deploys are postmarks too, so the log matches the release count", () => {
+  const status = parseStatus({
+    ...good,
+    log: [
+      { id: "kd-00", version: "", date: "2026-12-13T16:53:42Z", kind: "web" },
+      { id: "kd-04", version: "0.1.3", date: "2026-12-13T14:35:47Z", kind: "web" },
+      { id: "kd-01", version: "1.5.0", date: "2026-11-16T18:20:58Z", kind: "nonsense" },
+    ],
+  });
+  expect(status?.log.map((e) => `${e.id}:${e.kind}`)).toEqual(["kd-00:web", "kd-04:web", "kd-01:app"]);
+  expect(parseStatus(good)?.apps.some((a) => a.id === "kd-00")).toBe(false);
+});
+
 test("data older than 24 hours, or none at all, is stale", () => {
   const status = parseStatus(good);
   const at = Date.parse(good.updatedAt);

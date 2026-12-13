@@ -18,10 +18,13 @@ export function Postmark({
   date,
   size = 168,
   cancel = true,
+  line,
 }: {
   id: string;
   title: string;
   version: string;
+  /** Replaces the version line (e.g. "WEB" for a web deploy). */
+  line?: string;
   date: string;
   size?: number;
   cancel?: boolean;
@@ -64,7 +67,7 @@ export function Postmark({
           {title.toUpperCase()}
         </text>
         <text fill="currentColor" fontSize="17" stroke="none" textAnchor="middle" x="90" y="108">
-          {version ? `v${version}` : "—"}
+          {line ?? (version ? `v${version}` : "—")}
         </text>
         {cancel
           ? [0, 1, 2, 3, 4].map((i) => (
