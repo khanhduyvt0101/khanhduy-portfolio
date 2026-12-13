@@ -49,5 +49,25 @@ export default defineConfig({
   //   dailyBudgetUsd: /* owner-approved cap */,
   //   jobs: [{ id: "bugfix", kind: "bugfix", schedule: "13 */6 * * *", deploy: false }],
   // },
-  autopilot: { jobs: [] },
+  // Declared and dry-run only; no scheduler entry exists (enabling is a human step: .kit/human-checklist.md).
+  // Owner rule: nothing reaches production without his OK, so jobs stop at a PR (merge "pr", no deploy).
+  autopilot: {
+    agent: {
+      // Hermes Agent one-shot mode (kit-agent-host); the runner runs this through a shell.
+      command: 'hermes -z "$(cat {prompt_file})" --usage-file {usage_file} -t {toolsets}',
+      toolsets: ["terminal", "file"],
+    },
+    jobs: [
+      {
+        id: "bugfix",
+        kind: "bugfix",
+        schedule: "13 */6 * * *",
+        merge: "pr",
+        deploy: false,
+        maxTurns: 100,
+        timeoutMin: 60,
+      },
+      { id: "kit-update", kind: "kit-update", schedule: "weekly mon 02:41", merge: "pr" },
+    ],
+  },
 });
