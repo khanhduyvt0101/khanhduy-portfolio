@@ -6,7 +6,8 @@ html.lenis,
 html.lenis body {
   height: auto;
 }
-html.lenis.lenis-smooth {
+/* Lenis animates the scroll itself (anchors too): native smooth scrolling on top would fight it */
+html.lenis {
   scroll-behavior: auto !important;
 }
 html.lenis.lenis-stopped {
@@ -130,6 +131,8 @@ html:has(.hem) body {
   height: calc(var(--vh) * 100);
   min-height: 340px;
   overflow: hidden;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: clip (no programmatic scrolling, e.g. focus or scrollIntoView) where supported */
+  overflow: clip;
   isolation: isolate;
   contain: paint;
 }
@@ -190,7 +193,7 @@ html:has(.hem) body {
   opacity: 0.85;
   pointer-events: none;
 }
-/* phones: a half-size skyline (16 KB) so the largest paint lands early on slow links; the layer is hazy anyway */
+/* phones: a half-size skyline (28 KB, with alpha) so the largest paint lands early on slow links; the layer is hazy anyway */
 @media (max-width: 899px) {
   .skyline {
     background-image: image-set(
