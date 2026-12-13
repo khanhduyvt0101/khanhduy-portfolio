@@ -1,16 +1,38 @@
 import { defineConfig } from "./kit/core/config/src/index.ts";
 
 // What is installed lives in .kit/manifest.json. This file holds choices and overrides only.
+// The web pack tests no website flow and its deploy plan step lives in the deleted server package
+// (.kit/customizations.md): the website's tests and deploy dry run are declared here.
+const websiteInputs = [
+  "packages/website/**",
+  "packages/util/**",
+  "kit/core/watch/js/**",
+  "kit/core/rollout/**",
+  "!**/worker-configuration.d.ts",
+];
+const websiteTest = { id: "website:test", run: "bun run test", cwd: "packages/website", inputs: websiteInputs };
+
 export default defineConfig({
   gates: {
+    fast: [websiteTest],
     full: [
       {
         id: "typecheck",
         run: "bunx tsc --noEmit",
         inputs: ["kit.config.ts", "tsconfig.json", "kit/core/config/**"],
       },
+      websiteTest,
     ],
-    deploy: [],
+    deploy: [
+      {
+        id: "website:deploy-plan",
+        run: "bun scripts/deploy.ts production --dry-run",
+        cwd: "packages/website",
+        inputs: websiteInputs,
+        timeoutSec: 300,
+        after: ["web:website:build"],
+      },
+    ],
   },
   // services: { watch: { url: "https://watch.khanhduy.com", tokenEnv: "WATCH_READ_TOKEN" } },
   // Owner-facing text of cashbook (alerts, daily report, CLI results): OWNER_LOCALE=en|vi in its env (default en).

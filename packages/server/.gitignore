@@ -1,5 +1,0 @@
-build
-.wrangler
-.dev.vars
-*.gen.json
-worker-configuration.d.ts

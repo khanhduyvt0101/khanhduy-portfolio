@@ -17,7 +17,9 @@
       },
       "valid": {
         "path": "valid",
-        "values": ["true"]
+        "values": [
+          "true"
+        ]
       }
     },
     "latestReleaseUrl": "https://autopilotkit.dev/releases/latest.json",
@@ -650,9 +652,7 @@
       "version": "0.1.0",
       "paths": {
         "util": "packages/util",
-        "server": "packages/server",
-        "website": "packages/website",
-        "client": "packages/client"
+        "website": "packages/website"
       }
     }
   },
