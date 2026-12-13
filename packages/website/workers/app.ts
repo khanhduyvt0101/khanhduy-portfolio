@@ -12,7 +12,43 @@ const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "strict-transport-security": "max-age=31536000",
+  "x-frame-options": "DENY",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
 };
+
+/**
+ * Content-Security-Policy of every Worker response (all HTML is server-rendered here; static assets carry no CSP).
+ * React Router's hydration and the theme script are inline; the 3D desk decodes meshopt GLBs with WebAssembly and
+ * blob: URLs. The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
+ * the `/k` first-party path is covered by `'self'`.
+ */
+export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: string }): string {
+  let watch = "";
+  if (env.APP_ENV === "production" && env.WATCH_HOST) {
+    try {
+      const url = new URL(env.WATCH_HOST);
+      if (url.protocol === "https:") watch = ` ${url.origin}`;
+    } catch {
+      // a malformed host gets no CSP exception; the page still renders and its telemetry is blocked
+    }
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src 'self' data: blob:${watch}`,
+    "worker-src 'self' blob:",
+    "media-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "upgrade-insecure-requests",
+  ].join("; ");
+}
 
 /** Static-export paths that moved, answered 308 to the new path (relative, as Cloudflare Pages did). */
 const OLD_PATHS: Record<string, string> = { "/index.html": "/" };
@@ -35,11 +71,13 @@ export function apexRedirect(request: Request): Response | null {
   return new Response(null, { status: 308, headers: { location: url.toString(), ...SECURITY_HEADERS } });
 }
 
-export function withSecurityHeaders(response: Response, env: { APP_ENV?: string }): Response {
+export function withSecurityHeaders(response: Response, env: { APP_ENV?: string; WATCH_HOST?: string }): Response {
   // Redirects from `Response.redirect` and some platform responses have immutable headers: copy first.
   const out = new Response(response.body, response);
   for (const [name, value] of Object.entries(SECURITY_HEADERS))
     if (!out.headers.has(name)) out.headers.set(name, value);
+  if (!out.headers.has("content-security-policy"))
+    out.headers.set("content-security-policy", contentSecurityPolicy(env));
   if (env.APP_ENV !== "production") out.headers.set("x-robots-tag", "noindex, nofollow");
   if (!out.headers.has("cache-control") && out.headers.get("content-type")?.startsWith("text/html"))
     out.headers.set("cache-control", "public, max-age=0, must-revalidate");
