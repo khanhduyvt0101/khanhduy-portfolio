@@ -13,6 +13,14 @@ import {
 } from "~/lib/seo.ts";
 import { readStatus, skyAt } from "~/lib/status.ts";
 
+/**
+ * The skyline (a CSS background, the largest paint on phones) is found only after the CSS loads; preloading it at high
+ * priority keeps it ahead of the JS on slow mobile links (LCP).
+ */
+export const links = () => [
+  { rel: "preload", as: "image", href: "/alley/skyline.avif", type: "image/avif", fetchPriority: "high" },
+];
+
 /** The landing page: Hẻm KD, the miniature Saigon alley (components/alley). */
 export const meta = () =>
   pageMeta({
