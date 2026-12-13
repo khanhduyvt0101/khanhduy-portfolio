@@ -95,7 +95,3 @@ export const alleyApps: AlleyApp[] = [...appLinks, ...webProducts].map((app, i) 
     ink: inks[i % inks.length]!,
   };
 });
-
-/** Tiny blurred composite of the hero, inlined behind the headline while the layers load. */
-export const posterDataUrl =
-  "data:image/webp;base64,UklGRvYAAABXRUJQVlA4IOoAAABwBgCdASogABIAPrVInUmnJCKhMAgA4BaJYgC1F5A4ECkjlyINpe21b39KWYR/epUtXvVwY8o8ZaWYUEQA/vhLs41ms2fvL0NysbfpRalVPcrfxbjd0x9qL6tt/9Mkhq7IzPOkFGOXanZ0g6n32Rsx/F8XfpN8Y3umX2IxSX3Mv3pH2mF/VXy2l+8nIvNBEE1yKRZVkc2i+w/Q2DvlW3DAO6tZccsb3ObH0sUxMb4dg8QL2tdqM+U8SzlxdHGfae02vN/oLwapsarenY3EvHYvl2vAD/9z4NeUGaBjqoBKYY2OekGWHaEAAAA=";

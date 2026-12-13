@@ -75,6 +75,25 @@ html:has(.hem) body {
   padding: calc(env(safe-area-inset-top) + 6px) var(--safe-r) 6px var(--safe-l);
   background: linear-gradient(rgb(11 16 32 / 0.88), rgb(11 16 32 / 0));
   pointer-events: none;
+  transition:
+    background-color 0.3s,
+    box-shadow 0.3s;
+}
+/* over the cream paper (ship log, envelope): a paper bar with ink text instead of a dark smear (sections.tsx Nav) */
+.nav[data-on="paper"] {
+  background: rgb(244 232 200 / 0.92);
+  box-shadow: 0 1px 0 rgb(27 35 64 / 0.12);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.nav[data-on="paper"] a {
+  color: #1b2340;
+}
+.nav[data-on="paper"] a:hover {
+  color: #c0263f;
+}
+.nav[data-on="paper"] .nav-home img {
+  filter: invert(0.85) hue-rotate(180deg);
 }
 .nav a {
   pointer-events: auto;
@@ -135,18 +154,13 @@ html:has(.hem) body {
   overflow: clip;
   isolation: isolate;
   contain: paint;
+  /* the night sky's own colours while sky.avif loads */
+  background: linear-gradient(#070a1a, #111a3a 55%, #2a2440 80%, #0b1020);
 }
-.poster,
 .sky,
 .grade {
   position: absolute;
   inset: 0;
-}
-.poster {
-  background-size: cover;
-  background-position: center;
-  filter: blur(24px);
-  transform: scale(1.12);
 }
 .sky img {
   width: 100%;
@@ -232,15 +246,29 @@ html:has(.hem) body {
   color: rgb(237 230 214 / 0.8);
   text-wrap: balance;
 }
+/* a pill on the road, clear of the headline and the wires */
 .hero-hint {
+  position: absolute;
+  z-index: 9;
+  left: 50%;
+  bottom: calc(max(6px, var(--road) * 0.5 - 15px) + env(safe-area-inset-bottom) * 0.5);
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  margin: 1.1em 0 0;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgb(10 13 30 / 0.6);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 0.75rem;
-  letter-spacing: 0.08em;
-  color: rgb(237 230 214 / 0.6);
+  font-size: 0.78rem;
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  color: rgb(237 230 214 / 0.85);
+  translate: -50% 0;
+  pointer-events: none;
 }
 .hero-hint i {
   width: 34px;
@@ -258,10 +286,9 @@ html:has(.hem) body {
   z-index: 4;
   inset: auto 0 0;
   height: calc(var(--road) + 2px);
+  border-top: 1px solid rgb(255 200 140 / 0.12);
   background:
-    radial-gradient(60% 120% at 50% 0%, rgb(255 180 84 / 0.12), transparent 70%),
-    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.02) 0 2px, transparent 2px 9px),
-    linear-gradient(#161c2e, #06080f);
+    radial-gradient(60% 120% at 50% 0%, rgb(255 180 84 / 0.1), transparent 70%), linear-gradient(#141a30, #080a16);
 }
 
 .street {
@@ -403,6 +430,11 @@ html:has(.hem) body {
   }
   .hem .hint-pan {
     display: inline;
+  }
+  /* in line with the headline, clear of the scooter */
+  .hem .hero-hint {
+    left: max(var(--safe-l), calc(50% - 590px));
+    translate: none;
   }
   .hem .hud {
     display: block;

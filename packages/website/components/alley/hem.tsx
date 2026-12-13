@@ -12,8 +12,8 @@ import Lenis from "lenis";
 import { LazyMotion, MotionConfig, m, useMotionValue, useScroll, useTransform } from "motion/react";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CardSheet } from "~/components/alley/card-sheet.tsx";
-import { alleyApps, posterDataUrl, workshop } from "~/components/alley/data.ts";
-import { Cutout, House, rectStyle } from "~/components/alley/house.tsx";
+import { alleyApps, workshop } from "~/components/alley/data.ts";
+import { Cutout, House, rectStyle, useDecoded } from "~/components/alley/house.tsx";
 import { Envelope, Nav, ShipLog } from "~/components/alley/sections.tsx";
 import { developerProjects } from "~/lib/profile.ts";
 import { type Sky, type Status, isStale, releasesLabel, stampTime } from "~/lib/status.ts";
@@ -174,7 +174,6 @@ export function HemKd({ status, now, sky }: HemProps): ReactNode {
           <Nav />
           <section aria-labelledby="hero-title" className="alley" id="alley" ref={sectionRef} style={sectionStyle}>
             <div className="stage" ref={stageRef} style={layerStyle}>
-              <div aria-hidden="true" className="poster" style={{ backgroundImage: `url(${posterDataUrl})` }} />
               <picture aria-hidden="true" className="sky layer">
                 <source srcSet="/alley/sky.avif" type="image/avif" />
                 <img alt="" decoding="async" fetchPriority="high" height={941} src="/alley/sky.webp" width={1672} />
@@ -189,12 +188,12 @@ export function HemKd({ status, now, sky }: HemProps): ReactNode {
                   Một người. Một Mac mini. Bảy app đang chạy.
                 </h1>
                 <p className="hero-sub">One person. One Mac mini. Seven apps in production.</p>
-                <p aria-hidden="true" className="hero-hint">
-                  <span className="hint-pan">Scroll to walk the alley</span>
-                  <span className="hint-strip">Swipe the alley, tap a house</span>
-                  <i />
-                </p>
               </m.div>
+              <m.p aria-hidden="true" className="hero-hint" style={pan ? { opacity: copyOpacity } : undefined}>
+                <span className="hint-pan">Scroll to walk the alley</span>
+                <span className="hint-strip">Swipe the alley, tap a house</span>
+                <i />
+              </m.p>
               {pan ? (
                 <m.div aria-hidden="true" className="hud" style={{ opacity: hudOpacity }}>
                   <p lang="vi">Hẻm KD · bảy căn nhà, bảy app</p>
@@ -255,6 +254,7 @@ export function HemKd({ status, now, sky }: HemProps): ReactNode {
 
 /** The last building: the workshop with the Mac mini, its live plate and the "also work on" line. */
 function Workshop({ status, stale, now }: { status: Status | null; stale: boolean; now: number }): ReactNode {
+  const [imgRef, ready, settle] = useDecoded();
   const plate = !status ? (
     <>
       <b>No word from the Mac mini.</b>
@@ -280,10 +280,19 @@ function Workshop({ status, stale, now }: { status: Status | null; stale: boolea
     <>
       <li
         className={`workshop${stale ? " is-stale" : ""}`}
+        data-ready={ready || undefined}
         id="workshop"
         style={{ "--w": workshop.w, "--h": workshop.h } as CSSProperties}
       >
-        <Cutout base="/alley/workshop" h={workshop.h} sizes="(min-width: 900px) 40vh, min(40vh, 80vw)" w={workshop.w} />
+        <Cutout
+          base="/alley/workshop"
+          eager
+          h={workshop.h}
+          imgRef={imgRef}
+          onSettle={settle}
+          sizes="(min-width: 900px) 40vh, min(40vh, 80vw)"
+          w={workshop.w}
+        />
         <span aria-hidden="true" className="ws-board" style={rectStyle(workshop.board)}>
           <span>Xưởng KD</span>
         </span>

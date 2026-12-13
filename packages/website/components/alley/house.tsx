@@ -1,5 +1,14 @@
 import { m, useReducedMotion } from "motion/react";
-import type { CSSProperties, ReactNode, Ref } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AlleyApp, Rect } from "~/components/alley/data.ts";
 import type { StatusApp } from "~/lib/status.ts";
 
@@ -10,24 +19,54 @@ export const rectStyle = ([left, top, width, height]: Rect): CSSProperties => ({
   height: `${height}%`,
 });
 
+/**
+ * True once the image has loaded and decoded (or failed: then the overlays show anyway rather than never). Covers an
+ * image that finished before hydration, where React never sees its `load` event.
+ */
+export function useDecoded(): [RefObject<HTMLImageElement | null>, boolean, () => void] {
+  const ref = useRef<HTMLImageElement>(null);
+  const [ready, setReady] = useState(false);
+  const settle = useCallback(() => {
+    const img = ref.current;
+    if (!img) return;
+    // decode() can reject for a broken file; either way the image is as ready as it will get.
+    img
+      .decode()
+      .catch(() => undefined)
+      .then(() => setReady(true));
+  }, []);
+  useEffect(() => {
+    if (ref.current?.complete) settle();
+  }, [settle]);
+  return [ref, ready, settle];
+}
+
 /** `<picture>` of an alley cut-out: AVIF first, WebP fallback, a small and a large file. */
 export function Cutout({
   base,
   w,
   h,
   eager,
+  priority,
   sizes,
   className,
   heights = [640, 1200],
+  imgRef,
+  onSettle,
 }: {
   base: string;
   w: number;
   h: number;
   eager?: boolean;
+  /** Fetch ahead of other images (houses on screen at rest). */
+  priority?: boolean;
   sizes: string;
   className?: string;
   /** Pixel heights of the `-sm` and the full file. */
   heights?: readonly [number, number];
+  imgRef?: Ref<HTMLImageElement>;
+  /** Called on load or error (see `useDecoded`). */
+  onSettle?: () => void;
 }): ReactNode {
   const small = Math.round((w * heights[0]) / h);
   const large = Math.round((w * heights[1]) / h);
@@ -39,8 +78,12 @@ export function Cutout({
         alt=""
         decoding="async"
         draggable={false}
+        fetchPriority={priority ? "high" : undefined}
         height={h}
         loading={eager ? "eager" : "lazy"}
+        onError={onSettle}
+        onLoad={onSettle}
+        ref={imgRef}
         sizes={sizes}
         src={`${base}-sm.webp`}
         srcSet={set("webp")}
@@ -80,11 +123,12 @@ export function House({
   buttonRef: Ref<HTMLButtonElement>;
 }): ReactNode {
   const reduce = useReducedMotion();
+  const [imgRef, ready, settle] = useDecoded();
   const down = live?.status === "down";
   const { house } = app;
   const style = { "--w": house.w, "--h": house.h, "--s": house.scale, "--i": index, "--ink": app.ink } as CSSProperties;
   return (
-    <li className={`house${down ? " is-down" : ""}`} data-app={app.id} style={style}>
+    <li className={`house${down ? " is-down" : ""}`} data-app={app.id} data-ready={ready || undefined} style={style}>
       <button
         aria-describedby={`${app.id}-desc`}
         aria-expanded={cardOpen}
@@ -102,7 +146,18 @@ export function House({
         ref={buttonRef}
         type="button"
       >
-        <Cutout base={house.src} eager={index < 3} h={house.h} sizes={houseSizes} w={house.w} />
+        {/* Every house loads eagerly (about 22 KB each): native lazy loading left on-screen houses blank, with their
+            sign, shutter and plate floating over the skyline. The house shows as one piece once decoded. */}
+        <Cutout
+          base={house.src}
+          eager
+          h={house.h}
+          imgRef={imgRef}
+          onSettle={settle}
+          priority={index < 4}
+          sizes={houseSizes}
+          w={house.w}
+        />
         <span aria-hidden="true" className="sign" style={rectStyle(house.sign)}>
           <span className="sign-text">{app.label}</span>
         </span>

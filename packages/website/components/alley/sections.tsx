@@ -1,5 +1,5 @@
 import { m } from "motion/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { alleyApps } from "~/components/alley/data.ts";
 import { Postmark, seeded } from "~/components/alley/postmark.tsx";
 import { privacyNote } from "~/lib/privacy.ts";
@@ -17,9 +17,31 @@ const socials = [
   ["Hevy", "https://hevy.com/user/khanhduyvt0101"],
 ] as const;
 
+/** Over the cream paper sections the nav turns into a paper bar with ink text (`data-on="paper"`). */
 export function Nav(): ReactNode {
+  const ref = useRef<HTMLElement>(null);
+  const [onPaper, setOnPaper] = useState(false);
+  useEffect(() => {
+    const nav = ref.current;
+    const papers = document.querySelectorAll(".log, .envelope");
+    if (!nav || !papers.length) return;
+    const under = new Set<Element>();
+    // a strip as tall as the nav at the top of the viewport
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) under.add(e.target);
+          else under.delete(e.target);
+        }
+        setOnPaper(under.size > 0);
+      },
+      { rootMargin: `0px 0px -${Math.max(0, window.innerHeight - nav.offsetHeight)}px 0px` },
+    );
+    for (const p of papers) io.observe(p);
+    return () => io.disconnect();
+  }, []);
   return (
-    <header className="nav">
+    <header className="nav" data-on={onPaper ? "paper" : undefined} ref={ref}>
       <a aria-label="Khanh Duy, top of the page" className="nav-home" href="#top">
         <img alt="" height={28} src="/brand/kd-signature-icon.svg" width={28} />
         <span>Khanh Duy</span>
