@@ -21,6 +21,9 @@
   "workers_dev": false,
   "observability": { "enabled": true, "logs": { "enabled": true, "head_sampling_rate": 1 } },
   "upload_source_maps": true,
+  // `/analytics-frame.html` goes to the Worker first: it answers 308 to `/analytics-frame` (Pages behaviour; the assets
+  // binding alone would send 307). The frame itself is still served from public/ at `/analytics-frame`.
+  "assets": { "run_worker_first": ["/analytics-frame.html"] },
   "env": {
     "production": {
       "name": "khanhduy-portfolio-web",

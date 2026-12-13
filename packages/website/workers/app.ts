@@ -14,17 +14,20 @@ const SECURITY_HEADERS: Record<string, string> = {
   "strict-transport-security": "max-age=31536000",
 };
 
+/** Static-export paths that moved, answered 308 to the new path (relative, as Cloudflare Pages did). */
+const OLD_PATHS: Record<string, string> = { "/index.html": "/", "/analytics-frame.html": "/analytics-frame" };
+
 /**
  * The canonical origin is `https://www.khanhduy.com` (as on the Next.js site). The apex answers 308 to the same path
  * and query on www: this replaces the separate `khanhduy-redirect` Pages project.
  */
 export function apexRedirect(request: Request): Response | null {
   const url = new URL(request.url);
-  // The static export's `/index.html` answered 308 to `/`; keep that for old links.
-  if (url.pathname === "/index.html") {
-    url.pathname = "/";
-    return new Response(null, { status: 308, headers: { location: url.toString(), ...SECURITY_HEADERS } });
-  }
+  // Old static-export URLs answered 308 with a relative Location (Pages); keep both for old links. The assets
+  // binding would answer `/analytics-frame.html` with 307, so wrangler.jsonc routes it to the Worker first.
+  const moved = OLD_PATHS[url.pathname];
+  if (moved)
+    return new Response(null, { status: 308, headers: { location: `${moved}${url.search}`, ...SECURITY_HEADERS } });
   if (url.hostname !== product.domain) return null;
   const www = new URL(hostsFor({ kind: "production" }).website);
   url.protocol = www.protocol;
