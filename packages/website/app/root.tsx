@@ -11,15 +11,14 @@ import {
   useRouteLoaderData,
 } from "react-router";
 import { SiteFooter } from "~/components/site-footer.tsx";
-import { SiteHeader } from "~/components/site-header.tsx";
-import { ThemeProvider } from "~/components/theme-provider.tsx";
 import { Button } from "~/components/ui/button.tsx";
 import { WatchInit } from "~/components/watch-init.tsx";
 import { type PublicConfig, publicConfig } from "~/lib/public-config.ts";
 import { notFoundMeta } from "~/lib/seo.ts";
 import { captureException } from "~/lib/telemetry.ts";
 import type { Route } from "./+types/root";
-import "@fontsource-variable/geist";
+import "@fontsource/be-vietnam-pro/400.css";
+import "@fontsource/be-vietnam-pro/600.css";
 import "./app.css";
 
 export const links: Route.LinksFunction = () => [
@@ -40,7 +39,7 @@ export function shouldRevalidate() {
 export function Layout({ children }: { children: ReactNode }) {
   const config = useRouteLoaderData<PublicConfig>("root");
   return (
-    <html suppressHydrationWarning className="scroll-pt-28 md:scroll-pt-24" dir="ltr" lang="en-US">
+    <html className="dark" style={{ colorScheme: "dark" }} dir="ltr" lang="en-US">
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -49,9 +48,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <Links />
       </head>
       <body className="font-sans antialiased min-h-screen flex flex-col bg-background text-foreground">
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-          <main className="w-full max-w-full flex-1 overflow-x-clip">{children}</main>
-        </ThemeProvider>
+        <main className="w-full max-w-full flex-1 overflow-x-clip">{children}</main>
         {config ? <WatchInit config={config} /> : null}
         <ScrollRestoration />
         <Scripts />
@@ -64,7 +61,7 @@ export default function App() {
   return <Outlet />;
 }
 
-/** 404 (glass page with header and footer, as before) and the error page. */
+/** 404 (night page with the footer; the site is night-only like the alley) and the error page. */
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const notFound = isRouteErrorResponse(error) && error.status === 404;
   if (!notFound && typeof window !== "undefined") captureException(error);
@@ -77,7 +74,6 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
           const { tagName, ...attrs } = tag as Record<string, string>;
           return tagName === "link" ? <link key={key} {...attrs} /> : <meta key={key} {...attrs} />;
         })}
-        <SiteHeader />
         <section className="container mx-auto grid min-h-[70svh] max-w-2xl place-content-center px-4 py-16 text-center">
           <div className="glass-frosted rounded-2xl p-8 sm:p-12">
             <h1 className="text-5xl font-semibold">404</h1>

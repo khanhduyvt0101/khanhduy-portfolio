@@ -1,5 +1,6 @@
-import "@fontsource/unbounded/800.css";
-import { RoomExperience } from "~/components/room/experience.tsx";
+import { env } from "cloudflare:workers";
+import { useLoaderData } from "react-router";
+import { HemKd } from "~/components/alley/hem.tsx";
 import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
@@ -10,8 +11,32 @@ import {
   siteName,
   siteUrl,
 } from "~/lib/seo.ts";
+import { readStatus, skyAt } from "~/lib/status.ts";
 
-/** The landing page: the 3D desk (ported from the Next.js app/page.tsx; copy and JSON-LD unchanged). */
+/**
+ * The skyline (a CSS background, the largest paint on phones) is found only after the CSS loads; preloading it at high
+ * priority keeps it ahead of the JS on slow mobile links (LCP).
+ */
+export const links = () => [
+  {
+    rel: "preload",
+    as: "image",
+    href: "/alley/skyline-sm.avif",
+    type: "image/avif",
+    media: "(max-width: 899px)",
+    fetchPriority: "high",
+  },
+  {
+    rel: "preload",
+    as: "image",
+    href: "/alley/skyline.avif",
+    type: "image/avif",
+    media: "(min-width: 900px)",
+    fetchPriority: "high",
+  },
+];
+
+/** The landing page: Hẻm KD, the miniature Saigon alley (components/alley). */
 export const meta = () =>
   pageMeta({
     title: homeTitle,
@@ -85,7 +110,18 @@ const homeJsonLd = {
   ],
 };
 
+/**
+ * Live status from KV (`status:v1`, pushed by the Mac mini, 60 s edge cache). `now` travels with it so the server and
+ * the browser agree on staleness and the sky.
+ */
+export async function loader() {
+  const now = Date.now();
+  const status = await readStatus(env.STATUS);
+  return { status, now, sky: skyAt(now) };
+}
+
 export default function Home() {
+  const { status, now, sky } = useLoaderData<typeof loader>();
   return (
     <>
       <script
@@ -93,7 +129,7 @@ export default function Home() {
         // biome-ignore lint/security/noDangerouslySetInnerHtml: JSON-LD is serialized from static profile data and escapes tag starts.
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(homeJsonLd) }}
       />
-      <RoomExperience />
+      <HemKd now={now} sky={sky} status={status} />
     </>
   );
 }
