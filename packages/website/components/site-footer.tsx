@@ -2,12 +2,12 @@ import type { ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
 import { privacyNote } from "~/lib/privacy.ts";
-import { appLinks } from "~/lib/profile";
+import { appLinks, webProducts } from "~/lib/profile";
 
 const footerGroups = [
   {
     label: "Apps",
-    links: appLinks,
+    links: [...appLinks, ...webProducts],
   },
   {
     label: "Connect",

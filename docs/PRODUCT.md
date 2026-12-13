@@ -20,19 +20,19 @@ The portfolio connects a real indie product portfolio with hands-on developer wo
 
 ## Operating Context
 
-Visitors primarily scan the home page, move between the owner and developer product collections, open product websites, and use the footer to reach Khanh Duy's verified profiles or email.
+Visitors primarily scan the home page, move between his Mac, iPhone and web apps, open product websites, and use the footer to reach Khanh Duy's verified profiles or email.
 
 ## Capabilities and Constraints
 
 - Preserve the existing single-page information architecture, product descriptions, external URLs, structured data, metadata, light and dark themes, and responsive behavior.
-- Keep owned products and developer products visibly distinct and directly navigable from the header.
+- List only products Khanh Duy owns (owner rule, 2026-12-13): his Mac, iPhone and web apps get the cards and the 3D scene. Products he works on for others (ChatAcademia, PDF Vector, Orchestero) get one plain line of links ("I also work on ..."), no cards, logos or scene objects.
 - Built on the AutopilotKit web pack: React Router SSR on Cloudflare Workers, React, Tailwind CSS v4, Radix-based shadcn, Bun, Biome, and Vitest (moved from Next.js without redesign; `.kit/customizations.md`).
 - Do not invent customers, outcomes, testimonials, metrics, or commercial claims.
 
 ## Brand Commitments
 
 - Preserve the name Khanh Duy, the signature mark, portrait, existing product logos, and the direct first-person voice.
-- The landing page is a 3D desk at night (Three.js, Kenney CC0 models): scrolling tours the room, and the Mac screen, iPhone, speaker and project board show the real products. All copy stays in server-rendered HTML so it is crawlable and readable without WebGL or JavaScript.
+- The landing page is a 3D desk at night (Three.js, Kenney CC0 models): scrolling tours the room, and the Mac screen, iPhone and cork board show his own products. All copy stays in server-rendered HTML so it is crawlable and readable without WebGL or JavaScript.
 - Devices without a GPU get a still of the room instead of the live scene; reduced motion is respected.
 - Glass UI remains the visual system for the 404 and error pages.
 

@@ -406,6 +406,14 @@ html.lenis.lenis-smooth body {
   font-size: 0.8rem;
   color: var(--mist);
 }
+.room-also a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  transition: color 0.25s;
+}
+.room-also a:hover {
+  color: var(--amber);
+}
 .room-privacy {
   margin-top: 0.75rem;
   max-width: 34rem;

@@ -50,5 +50,6 @@ test("sitemap.xml lists the home page with the portrait; llms.txt lists every pr
   expect(xml).toContain("<image:loc>https://www.khanhduy.com/avatar.webp</image:loc>");
   const text = await llms().text();
   expect(text).toMatch(/^# Khanh Duy\n/);
-  for (const product of ["LofiHood", "WakeArc", "Voxy", "PDF Vector"]) expect(text).toContain(`[${product}](`);
+  for (const product of ["LofiHood", "WakeArc", "CommentVia", "PDF Vector"]) expect(text).toContain(`[${product}](`);
+  for (const gone of ["Clawdrobe", "Voxy", "Heartongue", "PhotoDay", "Discord"]) expect(text).not.toContain(gone);
 });

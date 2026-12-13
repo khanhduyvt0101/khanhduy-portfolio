@@ -27,10 +27,10 @@ export function SiteHeader(): ReactNode {
         >
           {(
             [
-              ["Discord Bot", "/#owner-products"],
               ["macOS Apps", "/#macos-apps"],
               ["iOS Apps", "/#ios-apps"],
-              ["Developer", "/#developer-products"],
+              ["Web", "/#web-apps"],
+              ["Contact", "/#contact"],
             ] as const
           ).map(([label, href]) => (
             <Button asChild className="h-9 px-1 text-xs sm:px-2 sm:text-sm" key={href} variant="link">

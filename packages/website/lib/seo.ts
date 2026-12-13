@@ -10,7 +10,7 @@ export const siteName = "Khanh Duy";
 /** Name first, then what he does: the query people type is the name. */
 export const homeTitle = "Khanh Duy – Indie Mac & iPhone App Developer";
 export const defaultSeoDescription =
-  "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and Discord, like LofiHood, WakeArc and Voxy.";
+  "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and the web, like LofiHood, WakeArc and CommentVia.";
 
 export const homeImageAlt = "Khanh Duy's 3D desk at night, with his Mac and iPhone apps";
 
