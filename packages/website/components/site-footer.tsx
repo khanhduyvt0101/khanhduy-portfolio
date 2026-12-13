@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
+import { privacyNote } from "~/lib/privacy.ts";
 import { appLinks } from "~/lib/profile";
 
 const footerGroups = [
@@ -55,7 +56,10 @@ export function SiteFooter(): ReactNode {
         ))}
         <div className="md:col-span-3">
           <Separator />
-          <p className="pt-5 text-center text-muted-foreground text-xs">
+          <p className="pt-5 text-muted-foreground text-xs leading-5" id="privacy">
+            <span className="font-semibold text-foreground">Privacy.</span> {privacyNote}
+          </p>
+          <p className="pt-3 text-center text-muted-foreground text-xs">
             Made by Khanh Duy. Ho Chi Minh City, Vietnam.
           </p>
         </div>

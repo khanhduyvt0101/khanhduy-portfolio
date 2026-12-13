@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { workerConfig } from "~/scripts/lib/worker-config.ts";
+import { withWatchKey, workerConfig } from "~/scripts/lib/worker-config.ts";
+
+test("the watch key is injected at deploy into production only, and a host without a key stops the deploy", () => {
+  const production = { vars: { WATCH_HOST: "https://ingest.example", WATCH_KEY: "" } };
+  expect(withWatchKey(production, "pk_live")).toMatchObject({ vars: { WATCH_KEY: "pk_live" } });
+  expect(() => withWatchKey(production, undefined)).toThrow(/WATCH_KEY/);
+  expect(withWatchKey({ vars: { APP_ENV: "preview" } }, "pk_live")).toEqual({ vars: { APP_ENV: "preview" } });
+});
 
 // The website package's wrangler shape: production and preview sections, vars with the site origin.
 const base = {

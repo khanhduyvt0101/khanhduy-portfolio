@@ -9,7 +9,7 @@ scrolling. React Router 8 SSR on Cloudflare Workers, Tailwind 4, shadcn. No data
 | The desk | `components/room/` (scene is client-only, lazy after mount) |
 | Products, copy | `lib/profile.ts` |
 | SEO | `lib/seo.ts`, routes `robots-txt`, `sitemap-xml`, `llms-txt`; OG PNGs in `public/` |
-| GA4 | `lib/analytics.ts`, `lib/analytics-config.ts`, `public/analytics-frame.html` (`../../docs/analytics.md`) |
+| Analytics (watch only, no third party) | `lib/telemetry.ts`, `lib/link-events.ts`, `components/watch-init.tsx`, privacy text `lib/privacy.ts` (`../../docs/analytics.md`) |
 | Apex -> www, headers | `workers/app.ts`, `public/_headers` |
 | Deploy | `scripts/` (`preview`, `deploy:production`, `smoke`) |
 
@@ -19,8 +19,8 @@ Rules
 - Design: `../../docs/DESIGN.md`; product rules: `../../docs/PRODUCT.md`. Never invent products or claims.
 - Static files go in `public/`; product logos in `assets/products/`.
 
-Essential flows (tests in `test/`): SEO surface (`seo.test.ts`), old URLs and headers (`worker.test.ts`), GA4
-fails closed (`analytics.test.ts`), deploy routing (`worker-config.test.ts`). Add a test only under
+Essential flows (tests in `test/`): SEO surface (`seo.test.ts`), old URLs and headers (`worker.test.ts`), no
+analytics cookie + link events (`link-events.test.ts`), deploy routing and watch key injection (`worker-config.test.ts`). Add a test only under
 `.agents/skills/kit-testing/SKILL.md`.
 
 Commands: `bun run dev`, `bun run typecheck`, `bun run test`, `bun run build`; preview without DNS:

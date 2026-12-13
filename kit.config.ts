@@ -34,7 +34,7 @@ export default defineConfig({
       },
     ],
   },
-  // services: { watch: { url: "https://watch.khanhduy.com", tokenEnv: "WATCH_READ_TOKEN" } },
+  // services: { watch: { url: "https://hub.khanhduy.com", tokenEnv: "WATCH_READ_TOKEN" } },
   // Owner-facing text of cashbook (alerts, daily report, CLI results): OWNER_LOCALE=en|vi in its env (default en).
   // Autopilot (skills kit-agent-host, kit-autopilot-setup, kit-reporting; API: kit/core/autopilot/README.md).
   // Agent command: Claude Code and Codex have ready drivers (kit/core/autopilot/agent-hosts/<host>/README.md, the

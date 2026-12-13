@@ -2,7 +2,7 @@ import { index, type RouteConfig, route } from "@react-router/dev/routes";
 
 /**
  * The portfolio's URLs (same as the Next.js export): `/` and its SEO files. Static files (models, images, the
- * Open Graph images, the analytics frame) are served from `public/` before the Worker runs. Unknown paths render the
+ * Open Graph images) are served from `public/` before the Worker runs. Unknown paths render the
  * 404 page from the root error boundary.
  */
 export default [

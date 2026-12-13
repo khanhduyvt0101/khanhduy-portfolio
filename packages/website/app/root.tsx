@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { proxyHost } from "@kit/watch/kit/proxy";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 import {
   isRouteErrorResponse,
   Link,
@@ -11,13 +11,11 @@ import {
   ScrollRestoration,
   useRouteLoaderData,
 } from "react-router";
-import { AnalyticsChoices } from "~/components/analytics-choices.tsx";
 import { SiteFooter } from "~/components/site-footer.tsx";
 import { SiteHeader } from "~/components/site-header.tsx";
 import { ThemeProvider } from "~/components/theme-provider.tsx";
 import { Button } from "~/components/ui/button.tsx";
 import { WatchInit } from "~/components/watch-init.tsx";
-import { portfolioAnalytics } from "~/lib/analytics-config.ts";
 import type { PublicConfig } from "~/lib/public-config.ts";
 import { notFoundMeta } from "~/lib/seo.ts";
 import { captureException } from "~/lib/telemetry.ts";
@@ -31,13 +29,12 @@ export const links: Route.LinksFunction = () => [
   { rel: "icon", href: "/favicon.ico", sizes: "any" },
 ];
 
-/** Public config for the browser: release, GA4 (production vars only) and the watch ingest (production only). */
+/** Public config for the browser: release and the watch ingest (production only; the site's only analytics). */
 export function loader(): PublicConfig {
   return {
     environment: env.APP_ENV,
     release: env.APP_RELEASE,
     siteUrl: env.WEBSITE_URL,
-    gaMeasurementId: env.GA_MEASUREMENT_ID ?? "",
     watch:
       env.APP_ENV === "production" && env.WATCH_KEY && env.WATCH_HOST
         ? {
@@ -55,10 +52,6 @@ export function shouldRevalidate() {
 
 export function Layout({ children }: { children: ReactNode }) {
   const config = useRouteLoaderData<PublicConfig>("root");
-  const analytics = useMemo(
-    () => (config ? portfolioAnalytics(config.gaMeasurementId, config.siteUrl) : null),
-    [config],
-  );
   return (
     <html suppressHydrationWarning className="scroll-pt-28 md:scroll-pt-24" dir="ltr" lang="en-US">
       <head>
@@ -72,7 +65,6 @@ export function Layout({ children }: { children: ReactNode }) {
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           <main className="w-full max-w-full flex-1 overflow-x-clip">{children}</main>
         </ThemeProvider>
-        {analytics ? <AnalyticsChoices config={analytics} /> : null}
         {config ? <WatchInit config={config} /> : null}
         <ScrollRestoration />
         <Scripts />

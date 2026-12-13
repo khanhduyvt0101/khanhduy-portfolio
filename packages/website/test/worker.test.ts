@@ -13,9 +13,8 @@ test("old static-export paths answer 308 with a relative Location, as on Pages",
   const index = apexRedirect(new Request("https://www.khanhduy.com/index.html?a=1"));
   expect(index?.status).toBe(308);
   expect(index?.headers.get("location")).toBe("/?a=1");
-  const frame = apexRedirect(new Request("https://www.khanhduy.com/analytics-frame.html"));
-  expect(frame?.status).toBe(308);
-  expect(frame?.headers.get("location")).toBe("/analytics-frame");
+  // The GA4 frame is gone (watch is the only analytics): its old path is a plain 404 page, not a redirect.
+  expect(apexRedirect(new Request("https://www.khanhduy.com/analytics-frame.html"))).toBeNull();
 });
 
 test("Worker responses carry the security headers; only production is indexable", () => {
