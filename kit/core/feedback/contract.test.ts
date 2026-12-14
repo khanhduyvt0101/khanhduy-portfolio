@@ -12,6 +12,7 @@ import { FEEDBACK_MODAL_ID, feedbackModal, modalKind, submitDiscordReport } from
 import { handleReport, perUserLimit, type ReportRouteOptions } from "./src/report/route.ts";
 import { captured, createFeedbackClient } from "./src/report/server.ts";
 import { supportPrecheck } from "./src/report/support-precheck.ts";
+import { classifyReport } from "./src/report/triage.ts";
 import { submitSignal as submitFeedback } from "./src/signal/client.ts";
 import { SIGNAL_PATH as FEEDBACK_PATH, parseSignal as parseFeedback } from "./src/signal/contract.ts";
 import { signalRoute as feedbackRoute, handleSignal as handleFeedback } from "./src/signal/route.ts";
@@ -342,24 +343,99 @@ test("report: Discord modal -> submitDiscordReport with the Discord user id and 
   expect(calls[0]?.meta).toMatchObject({ platform: "discord", kind: "question", diagnostics: { guild_id: "987" } });
 });
 
-test("support precheck: runs only when a real user's report waits; a missing config or a failing service is loud", async () => {
+test("support precheck: closes tests and sales mail, runs only when a real user's report waits; loud when it cannot tell", async () => {
   const env = {
     FEEDBACKCTL_URL: "https://feedback.example/",
     FEEDBACKCTL_TOKEN: "t".repeat(32),
     FEEDBACK_APP_ID: "demo",
   };
-  const seen: string[] = [];
-  const fake = (reports: unknown[] | null, status = 200) =>
+  const now = Date.UTC(2026, 0, 10);
+  const mail = (id: string, subject: string, message: string) => ({
+    id,
+    kind: "question",
+    status: "new",
+    internal: false,
+    created_at: now - 3600_000,
+    bug_id: null,
+    message,
+    install: { kind: "email" },
+    diagnostics: { email_subject: subject },
+  });
+  const reports: Record<string, Record<string, unknown>> = {
+    s1: mail(
+      "s1",
+      "High DA/DR backlinks for example.com",
+      "I run guest posting campaigns, dofollow links. I can send you a few relevant sites with prices.",
+    ),
+    s2: mail(
+      "s2",
+      "Re: example",
+      "Still want to try it for Example?\n\nOn Mon, Nov 30, 2026, Sam <sam@vendor.example>\n[sam@vendor.example]> wrote:",
+    ),
+    s3: mail(
+      "s3",
+      "Example audit",
+      "Saw Example on TinyLaunch, congrats on the launch. I ran a free audit, no sign-up needed.",
+    ),
+    t1: {
+      id: "t1",
+      kind: "question",
+      status: "new",
+      internal: true,
+      created_at: now - 3 * 86400_000,
+      message: "[internal test] relay check - please ignore",
+    },
+    u1: mail("u1", "SEO question", "How do I export my data? The SEO page of your docs did not say."),
+    u2: {
+      id: "u2",
+      kind: "question",
+      status: "triaged",
+      internal: false,
+      created_at: now - 3 * 86400_000,
+      bug_id: null,
+      message: "names are not read",
+    },
+    b1: {
+      id: "b1",
+      kind: "bug",
+      status: "triaged",
+      internal: false,
+      created_at: now - 3600_000,
+      bug_id: "BUG-1",
+      message: "crash",
+    },
+  };
+  const calls: string[] = [];
+  const fake = (rows: string[] | null, status = 200) =>
     (async (url: URL | string | Request, init?: RequestInit) => {
-      seen.push(`${String(url)} ${new Headers(init?.headers).get("authorization")}`);
-      return Response.json(reports ? { reports } : {}, { status });
+      const u = new URL(String(url));
+      calls.push(`${init?.method ?? "GET"} ${u.pathname}${u.search} ${init?.body ?? ""}`);
+      if (status !== 200) return Response.json({}, { status });
+      if (u.pathname === "/admin/v1/feedback")
+        return Response.json(rows ? { reports: rows.map((id) => ({ ...reports[id], message: undefined })) } : {});
+      const id = u.pathname.split("/")[4] as string;
+      if (u.pathname.endsWith("/status")) return Response.json({ id, changed: true });
+      return Response.json({ report: reports[id] });
     }) as typeof fetch;
-  expect((await supportPrecheck(env, fake([{ id: "r1" }]))).code).toBe(0);
-  expect(seen[0]).toBe(
-    `https://feedback.example/admin/v1/feedback?app=demo&status=new&internal=0&limit=1 Bearer ${"t".repeat(32)}`,
-  );
-  expect((await supportPrecheck(env, fake([]))).code).toBe(1);
-  expect((await supportPrecheck(env, fake(null))).code).toBe(2);
-  expect((await supportPrecheck(env, fake([], 503))).code).toBe(2);
-  expect((await supportPrecheck({ ...env, FEEDBACKCTL_TOKEN: undefined }, fake([{ id: "r1" }]))).code).toBe(2);
+
+  const r = await supportPrecheck(env, fake(["s1", "s2", "s3", "t1", "u1", "u2", "b1"]), now);
+  expect(r.code).toBe(0);
+  const closedIds = calls.filter((c) => c.startsWith("POST")).map((c) => c.split("/")[4]);
+  expect(closedIds).toEqual(["s1", "s2", "s3", "t1"]); // sales mail and our test closed; the user's SEO question kept
+  expect(calls.find((c) => c.startsWith("POST /admin/v1/feedback/s1/status"))).toContain('"status":"wont_fix"');
+  expect(r.line).toContain("2 waiting for demo"); // u1 new, u2 a question the bug job left triaged; b1 is the bug job's
+  expect(r.line).toContain("1 open > 48 h");
+
+  calls.length = 0;
+  expect((await supportPrecheck({ ...env, SUPPORT_PRECHECK_SWEEP: "0" }, fake(["s1", "b1"]), now)).code).toBe(1);
+  expect(calls.some((c) => c.startsWith("POST"))).toBe(false); // dry: nothing changed
+  expect((await supportPrecheck(env, fake([]), now)).code).toBe(1);
+  expect((await supportPrecheck(env, fake(null), now)).code).toBe(2);
+  expect((await supportPrecheck(env, fake([], 503), now)).code).toBe(2);
+  expect((await supportPrecheck({ ...env, FEEDBACKCTL_TOKEN: undefined }, fake(["u1"]), now)).code).toBe(2);
+  expect(
+    (await supportPrecheck({ ...env, FEEDBACK_APP_ID: undefined, KIT_PRODUCT: "demo" }, fake(["u1"]), now)).code,
+  ).toBe(0);
+  // a report from inside the product is never closed as spam, whatever it says
+  expect(classifyReport({ ...reports.s1, install: { kind: "install" }, diagnostics: {} } as never)).toBeNull();
 });

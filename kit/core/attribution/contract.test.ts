@@ -90,8 +90,6 @@ test("a touch: UTM, ref, click id or outside referrer becomes short codes that s
 // and replaced the real last touch (and became the first touch of a direct visitor).
 test("coming back from checkout, billing or sign-in is never a touch; own hosts are no referral", () => {
   const returns = [
-    "https://polar.sh/checkout/polar_c_123",
-    "https://sandbox.polar.sh/acme/portal",
     "https://checkout.stripe.com/c/pay/cs_test_a1",
     "https://billing.stripe.com/p/session/x",
     "https://hooks.stripe.com/3d_secure_2/hosted",
@@ -110,7 +108,7 @@ test("coming back from checkout, billing or sign-in is never a touch; own hosts 
     expect(touchFrom("https://demo.example/?utm_source=youtube", ref, own, NOW), ref).toBeNull();
   }
   // look-alikes and real outside sites still count
-  for (const ref of ["https://notpolar.sh/", "https://stripe.com/blog", "https://polar.sh.evil.example/"])
+  for (const ref of ["https://notpaddle.com/", "https://stripe.com/blog", "https://paddle.com.evil.example/"])
     expect(touchFrom("https://demo.example/", ref, own, NOW), ref).toMatchObject({ campaign: "referral" });
   expect(isReturnReferrer("")).toBe(false);
   expect(isReturnReferrer("not a url")).toBe(false);
@@ -122,8 +120,8 @@ test("coming back from checkout, billing or sign-in is never a touch; own hosts 
   expect(touchFrom("https://demo.example/?utm_source=x", "https://acme-docs.example/", own, NOW, opts)).toMatchObject({
     channel: "x",
   });
-  expect(touchFrom("https://demo.example/", "https://polar.sh/", own, NOW, { returnHosts: [] })).toMatchObject({
-    channel: "polar.sh",
+  expect(touchFrom("https://demo.example/", "https://paddle.com/", own, NOW, { returnHosts: [] })).toMatchObject({
+    channel: "paddle.com",
   });
   // the growth funnel's copy of the list stays the same list
   expect([...RETURN_REFERRER_HOSTS]).toEqual([...RETURN_HOSTS]);
@@ -144,7 +142,7 @@ test("server: a checkout return sets no cookie, so the stored first and last tou
       }),
       o,
     );
-  const r = await post("https://sandbox.polar.sh/acme/checkout");
+  const r = await post("https://checkout.stripe.com/c/pay/cs_test_b2");
   expect(r?.status).toBe(204);
   expect(r?.headers.getSetCookie()).toEqual([]);
   const custom = await post("https://pay.acme-billing.example/", {

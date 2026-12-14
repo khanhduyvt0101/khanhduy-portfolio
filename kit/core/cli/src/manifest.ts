@@ -13,6 +13,8 @@ export interface ProductInfo {
   name: string;
   domain?: string;
   bundlePrefix?: string;
+  /** Exact production bundle id of an app already in a store (case kept); default `<bundlePrefix>.<id>`. */
+  bundleId?: string;
   company?: string;
 }
 

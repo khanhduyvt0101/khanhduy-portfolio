@@ -96,6 +96,36 @@ export function clearBusy(s: Settings, job: string): void {
   rmSync(markerPath(s, job), { force: true });
 }
 
+/**
+ * A precheck that could not tell because the machine around it failed (a timeout, the network, a 5xx of the service
+ * it reads) is not a failed job: a host move or a provider blip made every urgent job of the fleet fail every 30 min
+ * and paged the owner. Such a start is recorded `skipped / precheck_infra` and the job's next slot checks again; only
+ * an episode that lasts `INFRA_GRACE_MS` (first such start to now, no healthy precheck between) fails the run. One
+ * marker per product job in `<state>/infra/` (not `retry/`: nothing is re-run for it); a healthy precheck clears it.
+ */
+export const INFRA_GRACE_MS = 2 * 3600_000;
+
+const infraPath = (s: Settings, job: string) => join(s.stateDir, "infra", `${s.product}.${job}.json`);
+
+export function noteInfra(
+  s: Settings,
+  job: string,
+  now = Date.now(),
+): { first_at: number; n: number; failed: boolean } {
+  let prev: { first_at: number; n: number } | null = null;
+  try {
+    prev = JSON.parse(readFileSync(infraPath(s, job), "utf8")) as { first_at: number; n: number };
+  } catch {}
+  const m = prev ? { first_at: prev.first_at, n: prev.n + 1 } : { first_at: now, n: 1 };
+  mkdirSync(join(s.stateDir, "infra"), { recursive: true });
+  writeAtomic(infraPath(s, job), JSON.stringify(m));
+  return { ...m, failed: now - m.first_at >= INFRA_GRACE_MS };
+}
+
+export function clearInfra(s: Settings, job: string): void {
+  rmSync(infraPath(s, job), { force: true });
+}
+
 /** This product's busy jobs whose retry is due, oldest first. */
 export function dueRetries(s: Settings, now = Date.now()): BusyMarker[] {
   if (!existsSync(dir(s))) return [];

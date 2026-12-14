@@ -17,7 +17,7 @@ Never send a report as a watch event or a signal to the service. Only `productio
 | `src/report/route.ts` | `@kit/feedback/report/route` | `reportRoute(options)` (Hono) / `handleReport(request, options)`, `perUserLimit()` |
 | `src/report/client.ts` | `@kit/feedback/report/client` | Browser, no UI: `sendReport`, `fetchMyReports`, `collectContext`, `prepareImage` |
 | `src/report/widget.tsx` | `@kit/feedback/report/widget` | `<ReportWidget />`: React, unstyled, shadcn-friendly |
-| `src/report/support-precheck.ts` | (CLI) | Zero-token precheck of the `support` autopilot job: exit 0 when a real user's report waits, 1 when none, 2 when it cannot tell |
+| `src/report/support-precheck.ts` | (CLI) | Zero-token precheck of the `support` autopilot job: closes our test reports and sales mail (`src/report/triage.ts`), then exit 0 when a real user's report waits, 1 when none, 2 when it cannot tell |
 | `src/report/discord.ts` | `@kit/feedback/report/discord` | `/feedback` modal JSON, `modalKind`, `submitDiscordReport`, `replyFor` |
 | `src/signal/*` | `@kit/feedback/signal`, `/signal/route`, `/signal/client`, `/signal/widget` | `parseSignal`, `signalRoute`, `submitSignal`, `<SignalWidget />` (thumbs + short text, `/api/signal`) |
 | `../feedback-native/` | | Not in this module: report clients for iOS and Android (FeedbackKit) and macOS (`KitReports`), installed only with the ios, android or mac pack (`kit/core/feedback-native/README.md`) |

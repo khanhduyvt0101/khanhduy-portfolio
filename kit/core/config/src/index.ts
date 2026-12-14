@@ -172,6 +172,18 @@ export interface KitConfig {
   fleet?: string;
   /** Path to the platform checkout; its `agents/AGENTS.block.md` fills the `company` block of AGENTS.md on update. */
   platform?: string;
+  /**
+   * The company's support desk URL (`https://…`): the gate step `support-chat:csp` checks every security-header source
+   * allows it. Kept in the repo so the check runs on any gate host; KIT_SUPPORT_DESK_URL overrides it on one machine.
+   */
+  supportDesk?: string;
+  /**
+   * Command that writes the deployed header files (`_headers`, ...) into `{out}`, a fresh empty folder (env
+   * KIT_RENDER_OUT too), run from the repo root: `support-chat:csp` then checks that rendered output, the real
+   * artifact, instead of parsing the script that builds the policy from values. A plain string literal (the check
+   * reads it from this file's text). KIT_SUPPORT_DESK_RENDER overrides it on one machine.
+   */
+  supportDeskRender?: string;
 }
 
 /**

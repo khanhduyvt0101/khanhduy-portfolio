@@ -70,6 +70,14 @@ if (args[0] === "gate" && args[1] === "full" && existsSync(join(dir, "gate-queue
     process.exit(124);
   }
 }
+// `$FAKE_DIR/gate-queue-fails`: how many more `gate full` calls the build queue drops (no gate JSON, exit 76).
+if (args[0] === "gate" && args[1] === "full" && existsSync(join(dir, "gate-queue-fails"))) {
+  const left = Number(readFileSync(join(dir, "gate-queue-fails"), "utf8").trim()) || 0;
+  if (left > 0) {
+    writeFileSync(join(dir, "gate-queue-fails"), `${left - 1}\n`);
+    answer(76, "error", "gate full: build queue returned no gate JSON (exit 76)", { gate: "full" });
+  }
+}
 if (args[0] === "gate") {
   // `$FAKE_DIR/gate-dirties`: a green gate step rewrites a tracked file (generated types), as many times as it says.
   const dirties = join(dir, "gate-dirties");

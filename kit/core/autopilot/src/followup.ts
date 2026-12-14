@@ -29,6 +29,13 @@ const counted = (r: RunRecord) => !synthetic(r) && r.status !== "skipped" && r.s
 const legacyWaits = (r: RunRecord) =>
   r.status !== "skipped" && (r.outcome === "human_needed" || (!!r.action && !housekeepingOnly(r)));
 
+/** A run parked on a red base branch (pipeline `redBase`): skipped now, resumed once the base is green. */
+export const isParkedRed = (r: Pick<RunRecord, "status" | "outcome">) =>
+  r.status === "skipped" && r.outcome === "base_red";
+/** The red base commit a `base_red` detail names (`... is red without this change at <sha> ...`). */
+export const redSha = (detail: string): string | null =>
+  /\bred without this change at ([0-9a-f]{7,40})\b/.exec(detail)?.[1] ?? null;
+
 export function openTasks(
   ledger: Ledger,
   s: Settings,
@@ -39,11 +46,30 @@ export function openTasks(
   const ids = new Set(runs.map((r) => r.run_id));
   const tasks: Task[] = [];
   const superseded: RunRecord[] = [];
+  const settledRun = (id: string) => ids.has(`${id}.closed`) || ids.has(`${id}.unsettled`);
+  // red base commits a follow-up already took (one fix of the base per red commit, whichever job was parked on it)
+  const redTaken = new Set(
+    runs.filter((r) => isParkedRed(r) && settledRun(r.run_id)).map((r) => redSha(r.detail) ?? r.run_id),
+  );
+  const parked = new Set<string>();
   for (const r of runs) {
     // a live-chat research run answers one user; the responder handles its failure (owner escalation), not this job
     if (synthetic(r) || r.kind === "followup" || r.kind === "support-research" || r.status === "running") continue;
-    if (ids.has(`${r.run_id}.closed`) || ids.has(`${r.run_id}.unsettled`)) continue;
+    // older parked rows of a job are earlier retries of the same change: only its newest one is a task
+    const newestParked = isParkedRed(r) && !parked.has(r.job);
+    if (isParkedRed(r)) parked.add(r.job);
+    if (settledRun(r.run_id)) continue;
     const later = runs.filter((x) => x.job === r.job && x.started_at > r.started_at && counted(x));
+    // A change parked because the base branch is red (`skipped/base_red`, resumed by `autopilot retry`) waits for
+    // someone to make the base green: without a task nobody did, and the retries idled for 6 h until the run failed.
+    // One `fix` task per red base commit: the session repairs the base, then the parked PR is resumed.
+    if (isParkedRed(r)) {
+      const sha = redSha(r.detail) ?? r.run_id;
+      if (!newestParked || later.length || redTaken.has(sha)) continue;
+      redTaken.add(sha);
+      tasks.push({ run: r, type: "fix" });
+      continue;
+    }
     if (r.handoff === "retry" || r.handoff === "followup") {
       if (r.status === "ok") tasks.push({ run: r, type: "operator" });
       // a newer run of the job already tried again: this failure is history (the newer one speaks for the job)
@@ -341,7 +367,11 @@ export function taskLines(s: Settings, tasks: Task[]): string {
       const what =
         t.type === "operator"
           ? `ask: ${r.action || r.detail}`
-          : `failed ${r.status}/${r.outcome}${r.detail ? `: ${r.detail}` : ""}`;
+          : isParkedRed(r)
+            ? `red base: ${s.baseBranch} fails its gate without this run's change, so the change waits on its PR. ` +
+              `Fix ${s.baseBranch} itself (find the change that broke it, commit the fix here; this session's change ` +
+              `lands through its own gate), then put ${r.job} in rerun: ${r.detail}`
+            : `failed ${r.status}/${r.outcome}${r.detail ? `: ${r.detail}` : ""}`;
       const file = join(s.stateDir, "runs", s.product, `${r.run_id}.md`);
       return `- task ${r.run_id} · job ${r.job} (${r.kind}) · ${t.type} · ${what.replace(/\s+/g, " ").slice(0, 1200)}\n  run file: ${file}`;
     })

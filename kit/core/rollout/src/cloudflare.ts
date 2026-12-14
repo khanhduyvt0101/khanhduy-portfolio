@@ -170,25 +170,29 @@ export function uploadVersion(cf: Cf, worker: Worker, release: string): string {
 
 /**
  * Cloudflare answers `versions deploy` with code 100146 ("The requested Worker version could not be found") for a
- * few seconds after `versions upload` returned that version: the deploy endpoint sees it later (eventual
- * consistency). Such a refusal is asked again after these pauses; any other refusal returns at once.
+ * while after `versions upload` returned that version: the deploy endpoint sees it later (eventual consistency).
+ * Such a refusal is asked again after these pauses (about 2 min in all; 21 s was too short for a real release, which
+ * then rolled back); any other refusal returns at once.
  */
 export const VERSION_NOT_VISIBLE = /\bcode:\s*100146\b/;
-export const SPLIT_RETRY_DELAYS_MS = [3_000, 6_000, 12_000];
+export const SPLIT_RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 20_000, 30_000, 30_000, 30_000];
+
+/** Terminal colour codes: wrangler may colour `[ERROR]`, which hid the error line from `wranglerErrorTail`. */
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 /** Blocking pause (the wrangler calls are synchronous too). */
 const pauseSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Last lines of wrangler output that say why a command failed (the `[ERROR]` block when there is one). */
 export function wranglerErrorTail(output: string, lines = 6): string {
-  const all = output.trim().split("\n");
-  const start = all.findIndex((line) => line.includes("[ERROR]"));
-  return (start >= 0 ? all.slice(start) : all)
+  const all = output
+    .replace(ANSI, "")
+    .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("If you think this is a bug"))
-    .slice(0, lines)
-    .join(" ")
-    .slice(0, 600);
+    .filter((line) => line && !line.startsWith("If you think this is a bug"));
+  const start = all.findIndex((line) => line.includes("[ERROR]"));
+  // no error block: the last lines say why (the first ones are wrangler's banner)
+  return (start >= 0 ? all.slice(start, start + lines) : all.slice(-lines)).join(" ").slice(0, 600);
 }
 
 /**

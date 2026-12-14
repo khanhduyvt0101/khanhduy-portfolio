@@ -59,7 +59,7 @@ test("growth funnel: first touch per person; test, bot, link-checker and own-dom
     row("e", t, "$pageview", { ref: "demo.example" }),
     // came direct, paid on a hosted checkout, came back: still direct, never the payment host
     row("pay", t, "$pageview", { ref: "demo.example" }),
-    row("pay", t + 6e5, "$pageview", { ref: "sandbox.polar.sh" }),
+    row("pay", t + 6e5, "$pageview", { ref: "checkout.stripe.com" }),
     row("pay", t + 6e5 + 1, "purchase_completed"),
     row("sso", t, "$pageview", { ref: "accounts.google.com" }),
     // our QA link and a declared bot
@@ -77,7 +77,7 @@ test("growth funnel: first touch per person; test, bot, link-checker and own-dom
   expect(by.reddit).toMatchObject({ visit: 1, purchase: 1 });
   expect(by.google).toMatchObject({ visit: 1, engaged: 1 });
   expect(by["direct/unknown"]).toMatchObject({ visit: 3, engaged: 1, purchase: 1 });
-  expect(Object.keys(by).filter((c) => /polar|google\.com|accounts/.test(c))).toEqual([]);
+  expect(Object.keys(by).filter((c) => /stripe|google\.com|accounts/.test(c))).toEqual([]);
   expect(by.x).toMatchObject({ visit: 1, engaged: 1 });
   expect(f.excluded).toEqual({ total: 3, test_or_bot: 2, link_checkers: 1 });
   expect(f.campaigns[0]?.campaign).toMatch(/^(youtube\/launch|reddit\/launch|x\/posts)$/);

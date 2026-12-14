@@ -21,10 +21,30 @@ export function precheckToken(s: Settings, env: Record<string, string | undefine
   return env[s.watch.readTokenEnv]?.trim() || env[s.watch.tokenEnv]?.trim() || undefined;
 }
 
+/** Pauses between Watch reads of one precheck: a Watch restart or a slow link must not end the check at once. */
+export const PRECHECK_RETRY_MS = [2_000, 5_000];
+
 export async function urgentPrecheck(
   watch: { url: string | null; project: string; token: string | undefined },
   health: string[],
   fetcher: typeof fetch = fetch,
+  pauses: number[] = PRECHECK_RETRY_MS,
+): Promise<PrecheckResult> {
+  let last: PrecheckResult = { code: 2, line: "urgent precheck: not run" };
+  for (let attempt = 0; attempt <= pauses.length; attempt++) {
+    if (attempt) await Bun.sleep(pauses[attempt - 1] ?? 0);
+    last = await urgentOnce(watch, health, fetcher);
+    // only a transient read (time limit, network, 429/5xx) is read again; an answer or a config gap is final
+    if (last.code !== 2 || !/timed out|abort|network|fetch failed|ECONN|socket|answered (429|5\d\d)/i.test(last.line))
+      return last;
+  }
+  return last;
+}
+
+async function urgentOnce(
+  watch: { url: string | null; project: string; token: string | undefined },
+  health: string[],
+  fetcher: typeof fetch,
 ): Promise<PrecheckResult> {
   for (const url of health) {
     const ok = await fetcher(url, { signal: AbortSignal.timeout(15_000) })

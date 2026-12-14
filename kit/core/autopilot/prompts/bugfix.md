@@ -6,7 +6,8 @@ Fix as many open bugs as you can finish in this run, most valuable first, one co
    your own ideas. Order: the issue claimed for you if there is one, then open issues that affect real users
    and have no fix in progress. Nothing worth fixing: say so and stop without changes.
    Reports of real users are handled in the order of `kit/core/docs/standards/support.md` (rules 2-3); link each
-   fixed report to its bug id so its reporter is told when the release is live (rule 6).
+   fixed report to its bug id so its reporter is told when the release is live (rule 6). Reports that are not
+   bugs (questions, ideas, mail) belong to the `support` job: leave them as they are.
    Then check the product's own server logs of the last 24 h (where its README or package `AGENTS.md` says) for
    errors watch did not group, and treat each cause as one more bug.
 2. Per bug: find the cause from the stack trace and the code. Tests: follow `.agents/skills/kit-testing/SKILL.md`

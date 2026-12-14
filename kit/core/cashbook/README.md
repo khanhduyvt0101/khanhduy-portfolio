@@ -76,5 +76,5 @@ const text = await cashbook.guard(call, async (run) => {
   const out = await callModel(run.degraded ? CHEAP_MODEL : MODEL, prompt);
   return (run.setCost(out.costUsd), out.text);
 }); // deny throws GuardBlockedError; a plain HTTP vendor: cashbook.guardedFetch({ vendor, feature, usd }, url, init)
-await cashbook.recordRevenue({ id: order.id, amountMinor: 1900, currency: "usd", vendor: "polar", occurredAt: order.paidAt });
+await cashbook.recordRevenue({ id: order.id, amountMinor: 1900, currency: "usd", vendor: "stripe", occurredAt: order.paidAt });
 ```

@@ -31,6 +31,7 @@ const PRODUCT_FLAGS = [
   opt("--name", "Display name"),
   opt("--domain", "Primary domain, e.g. notes.example.com"),
   opt("--bundle-prefix", "Bundle id prefix, e.g. com.example"),
+  opt("--bundle-id", "Exact production bundle id of an app already in a store, case kept (e.g. com.example.MyApp)"),
   opt("--company", "Company name or id (ids use its slug)"),
   opt("--upstream", "Kit upstream URL or local path recorded in the manifest"),
 ];
@@ -50,7 +51,10 @@ export const COMMANDS: CommandSpec[] = [
     name: "add",
     usage: "kit add platform <id> [--path key=dir] | kit add modules [<id>...]",
     summary: "Install a platform pack; or copy the core modules into an adopted repo (base + what its packs require)",
-    options: [opt("--path", "Override package paths: key=dir[,key=dir]")],
+    options: [
+      opt("--path", "Override package paths: key=dir[,key=dir]"),
+      opt("--bundle-id", "Exact production bundle id of an app already in a store, case kept (Apple packs)"),
+    ],
   },
   {
     name: "adopt",

@@ -18,7 +18,7 @@ import { gitEnv } from "../gates/src/git-env.ts";
 import { hostCaps } from "../gates/src/host.ts";
 import { parseUsage, quotaSignal, readResult } from "./src/agent.ts";
 import { askOf } from "./src/asks.ts";
-import { RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
+import { INFRA_GRACE_MS, RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
 import { agentRuns, eventsOff, resolveSettings, toCron } from "./src/config.ts";
 import { openTasks, taskLines } from "./src/followup.ts";
 import { MergeQueued, mergePr, prSubject, pushBudgetS } from "./src/git.ts";
@@ -38,7 +38,7 @@ import {
   runResult,
   watchRun,
 } from "./src/outbox.ts";
-import { exitClass, gateBudgetS, type RunOptions, retryBusy, runJob } from "./src/pipeline.ts";
+import { exitClass, gateBudgetS, infraPrecheck, type RunOptions, retryBusy, runJob } from "./src/pipeline.ts";
 import { buildPrompt } from "./src/prompt.ts";
 import {
   classify,
@@ -108,7 +108,7 @@ function seedRepo(dir: string) {
 // ---- fake services
 const watchLog: { path: string; body: Record<string, unknown>; method?: string }[] = [];
 const hookLog: Record<string, string>[] = [];
-const fake = { cashbookDown: false, watchLosesReply: false, oldWatch: false };
+const fake = { cashbookDown: false, watchLosesReply: false, oldWatch: false, workDown: false };
 /** What the fake watch's issue feed answers for `work_state=fixed` (release-sweep.ts reads it after a release). */
 const fixedFeed: { short_id: string; work: { state: string; commit: string | null; pr_url: string | null } }[] = [];
 const feedReads: string[] = [];
@@ -185,6 +185,8 @@ const watch = Bun.serve({
       if (fake.watchLosesReply) return new Response("bad gateway", { status: 502 });
       return Response.json({ ok: true });
     }
+    // a watch that is down for issue work: nothing stored, the runner retries later
+    if (fake.workDown && /^\/v1\/issues\/[^/]+\/work$/.test(path)) return new Response("busy", { status: 503 });
     watchLog.push({ path, body, method: req.method });
     // a watch from before the release endpoint
     if (path === "/v1/urgent/release" && fake.oldWatch) return new Response("not found", { status: 404 });
@@ -256,6 +258,7 @@ function setup(extra: Partial<AutopilotConfig> = {}): Settings {
   fake.cashbookDown = false;
   fake.watchLosesReply = false;
   fake.oldWatch = false;
+  fake.workDown = false;
   workStates.clear();
   fixedFeed.length = 0;
   feedReads.length = 0;
@@ -639,6 +642,69 @@ describe("pipeline", () => {
     );
   });
 
+  test("a healthy precheck settles the job's earlier precheck failures; failures of real work stay open", async () => {
+    // the precheck's service is unreachable (a host move): exit 2 = failed run, the job's newest run on the hub
+    const answer = join(root, `precheck-answer-${n + 1}`);
+    writeFileSync(answer, "2");
+    const s = setup({ jobs: [{ id: "feature", kind: "feature", precheck: `exit $(cat ${q(answer)})` }] });
+    const down = await run(s, "feature");
+    const down2 = await run(s, "feature");
+    expect([down.status, down.outcome, down2.outcome]).toEqual(["failed", "precheck_failed", "precheck_failed"]);
+    let ledger = Ledger.open(s.stateDir);
+    const gate = record({ job: "feature", kind: "feature", status: "failed", outcome: "gate_failed" });
+    const other = record({ job: "bugfix", status: "failed", outcome: "precheck_failed" });
+    ledger.upsertRun(gate);
+    ledger.upsertRun(other);
+    ledger.close();
+    // the service answers again, nothing to do: no run row of its own, but both precheck failures get settled
+    writeFileSync(answer, "1");
+    const quiet = await run(s, "feature");
+    expect([quiet.status, quiet.outcome, quiet.exit, quiet.record]).toEqual(["skipped", "nothing_to_do", 0, null]);
+    expect(quiet.detail).toBe("precheck exit 1; settled 2 earlier precheck failure(s)");
+    ledger = Ledger.open(s.stateDir);
+    for (const id of [down.runId, down2.runId])
+      expect(ledger.getRun(`${id}.closed`)).toMatchObject({ job: "feature", kind: "decision", status: "ok" });
+    // a gate failure needs its own proof; another job's precheck is that job's own answer
+    expect([ledger.getRun(`${gate.run_id}.closed`), ledger.getRun(`${other.run_id}.closed`)]).toEqual([null, null]);
+    ledger.close();
+    // delivered at once: the hub reads an ok decision newer than each failure
+    const settled = [...events.values()].filter((e) => String(e.props.run_id).endsWith(".closed"));
+    expect(settled.map((e) => [e.props.run_id, e.props.result, e.props.outcome]).sort()).toEqual(
+      [`${down.runId}.closed`, `${down2.runId}.closed`].sort().map((id) => [id, "ok", "decided"]),
+    );
+    // the next healthy precheck has nothing left to settle
+    expect((await run(s, "feature")).detail).toBe("precheck exit 1");
+  });
+
+  test("a precheck the machine failed (timeout, network, 5xx) is skipped/precheck_infra for 2 h, then a failure", async () => {
+    const say = join(root, `precheck-say-${n + 1}`);
+    writeFileSync(say, "urgent precheck: The operation timed out.");
+    const s = setup({
+      jobs: [
+        { id: "feature", kind: "feature", precheck: `[ -s ${q(say)} ] && { cat ${q(say)} >&2; exit 2; }; exit 1` },
+      ],
+    });
+    const first = await run(s, "feature");
+    const second = await run(s, "feature");
+    expect([first.status, first.outcome, second.outcome]).toEqual(["skipped", "precheck_infra", "precheck_infra"]);
+    expect(second.detail).toContain("2 in a row since");
+    expect(second.record?.status).toBe("skipped"); // recorded (never silent), not a failure of the job
+    // the episode outlasts the grace: the next one is a failed run (a real, lasting outage reaches the hub)
+    const marker = join(s.stateDir, "infra", `${s.product}.feature.json`);
+    writeFileSync(marker, JSON.stringify({ first_at: Date.now() - INFRA_GRACE_MS - 1000, n: 5 }));
+    const late = await run(s, "feature");
+    expect([late.status, late.outcome]).toEqual(["failed", "precheck_failed"]);
+    // a precheck that can answer again ends the episode; a non-machine exit 2 fails at once
+    writeFileSync(say, "");
+    expect((await run(s, "feature")).outcome).toBe("nothing_to_do");
+    expect(existsSync(marker)).toBe(false);
+    writeFileSync(say, "urgent precheck: watch url or token not set");
+    expect((await run(s, "feature")).outcome).toBe("precheck_failed");
+    expect(infraPrecheck(2, "urgent precheck: watch answered 503")).toBe(true);
+    expect(infraPrecheck(124, "")).toBe(true);
+    expect(infraPrecheck(2, "urgent precheck: unexpected answer (no issues)")).toBe(false);
+  });
+
   test("a merge command that queues the merge (KIT_MERGE_QUEUED) ends the run ok / merge_queued, nothing merged", async () => {
     const s = setup({
       pr: {
@@ -700,6 +766,25 @@ describe("pipeline", () => {
     expect(watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").map((w) => w.body.state)).toEqual(states);
   });
 
+  test("controller: the base moved after the pre-merge rebase (lock wait): rebased, gated and pushed again under the lock", async () => {
+    // the PR-open step stands in for another release landing on main while this run waited for the release lock
+    const late =
+      "git fetch -q origin main && git push -q origin $(git commit-tree $(git log -1 --format=%T origin/main) -p origin/main -m 'late release pin'):refs/heads/main && echo https://git.example/acme/demo/pull/12";
+    const s = setup({ pr: { open: late, merge: "exit 99" } });
+    const handoff = join(fakeDir, "handoff");
+    const job = { id: "handoff", kind: "custom", merge: "controller" } as const;
+    const deploy = { run: `${io} controller ${q(handoff)} ok` };
+    s.jobs = resolveSettings({ autopilot: { product: s.product, jobs: [{ ...job, deploy }] } }, s.repoDir, env).jobs;
+    script("race-clean");
+    const r = await run(s, job.id);
+    expect([r.status, r.outcome, r.detail]).toEqual(["ok", "released", ""]);
+    // gate on the agent's base, after the first rebase, and once more on the base that moved under the lock
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8").match(/^gate full/gm)).toHaveLength(3);
+    const log = git(join(s.repoDir, "..", "origin.git"), "log", "--format=%s", "main").stdout.toString();
+    expect(log).toContain("late release pin");
+    expect(log).toContain("controller merge");
+  });
+
   test("gate without a verdict at the run's gate budget (device lanes queued): PR kept, parked, resumed", async () => {
     const s = setup();
     writeFileSync(join(fakeDir, "gate-queued"), "1");
@@ -728,6 +813,19 @@ describe("pipeline", () => {
     expect(tip()).not.toEqual(before);
   });
 
+  test("build queue dropped the gate (no gate JSON, exit 76): parked like a queued gate, no fix round", async () => {
+    const s = setup();
+    writeFileSync(join(fakeDir, "gate-queue-fails"), "1");
+    script("fix");
+    const parked = await run(s, "bugfix");
+    expect([parked.status, parked.outcome, parked.exit]).toEqual(["skipped", "gate_queue", 0]);
+    expect(parked.detail).toContain("the build queue gave no verdict (exit 76), not a failed check");
+    expect(calls()).toHaveLength(1); // the agent session only: no fix round for a queue that never ran a check
+    expect(readMarker(s, "bugfix.resume")?.resume).toBe(parked.runId);
+    const [again] = await retryBusy(s, { env }, Date.now() + RETRY_EVERY_MS + 1);
+    expect([again?.run_status, again?.outcome]).toEqual(["ok", "released"]);
+  });
+
   test("gate budget: the run's time left minus landing (push, merge, deploy, verify), never below the floor", () => {
     const now = 1_000_000;
     const job = (deploy: unknown) => ({ deploy, verify: null }) as unknown as Parameters<typeof gateBudgetS>[0];
@@ -738,7 +836,10 @@ describe("pipeline", () => {
   });
 
   test("release refused on a red base: parked, not failed; resumed by retry once green, no new session", async () => {
-    const s = setup({ pr: { open: "echo https://git.example/acme/demo/pull/12", merge: "exit 99" } });
+    const s = setup({
+      pr: { open: "echo https://git.example/acme/demo/pull/12", merge: "exit 99" },
+      worktrees: { dir: join(root, "wt-red-base"), owner: userInfo().username },
+    });
     const handoff = join(fakeDir, "handoff");
     const red = join(fakeDir, "base-red");
     const jobs = (scenario: string) =>
@@ -762,7 +863,14 @@ describe("pipeline", () => {
     writeFileSync(red, "the blog images another change merged fail the brand check\n");
     s.jobs = jobs("refused");
     script("race-clean");
-    const parked = await run(s, "handoff");
+    // the base check's worktree is handed to the repo owner like the run's own (its gate runs as that user)
+    const chowned: string[][] = [];
+    const spy: typeof realExec = (cmd, opts) => {
+      if (cmd[0] === "chown") chowned.push(cmd);
+      return realExec(cmd, opts);
+    };
+    const parked = await runJob(s, "handoff", { env, exec: spy });
+    expect(chowned.some((c) => c.some((x) => x.endsWith(`${parked.runId}-base`)))).toBe(true);
     expect([parked.status, parked.outcome]).toEqual(["skipped", "base_red"]);
     expect(parked.detail).toContain("main is red without this change");
     expect(parked.detail).toContain("landed since this run's base: concurrent work");
@@ -786,13 +894,16 @@ describe("pipeline", () => {
     const failed = await run(s, "handoff");
     expect([failed.status, failed.outcome]).toEqual(["failed", "deploy_failed"]);
     expect(readMarker(s, "handoff.resume")).toBeNull();
+    // a resume that fails again is resumed later itself: its change is still on the first run's branch
+    const again2 = await runJob(s, "handoff", { env, resume: failed.runId });
+    expect([again2.status, again2.outcome]).toEqual(["failed", "deploy_failed"]);
     s.jobs = jobs("ok");
     const before = calls().length;
-    const done = await runJob(s, "handoff", { env, resume: failed.runId });
+    const done = await runJob(s, "handoff", { env, resume: again2.runId });
     expect([done.status, done.outcome, calls().length]).toEqual(["ok", "released", before]);
     const ledger = Ledger.open(s.stateDir);
     try {
-      expect(ledger.getRun(`${failed.runId}.closed`)?.summary).toContain(`resumed by run ${done.runId}: released`);
+      expect(ledger.getRun(`${again2.runId}.closed`)?.summary).toContain(`resumed by run ${done.runId}: released`);
     } finally {
       ledger.close();
     }
@@ -863,6 +974,35 @@ describe("pipeline", () => {
 
     ledger.close();
     expect(existsSync(join(s.stateDir, "export", "runs.json"))).toBe(true);
+  });
+
+  test("outbox: an issue's states leave in the order they were queued, whatever the wall clock; a backing-off row holds the later ones", async () => {
+    // live (m6 Linux VM): Watch got [pr_open, fixed, claimed] - rows were ordered by their wall-clock stamp
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const r = record({ ended_at: Date.now() });
+    ledger.upsertRun(r);
+    const t = Date.now();
+    const q = (state: string, at: number) =>
+      ledger.enqueue(
+        `${r.run_id}:issue:DEMO-7:${state}`,
+        "watch",
+        { group: "DEMO-7", issue: "DEMO-7", body: { state } },
+        at,
+      );
+    q("claimed", t);
+    q("pr_open", t - 5); // the clock stepped back between the two
+    const states = () => watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").map((w) => w.body.state);
+    // the first row of the issue fails and backs off; a row queued later must not overtake it
+    fake.workDown = true;
+    expect(await flushOutbox(ledger, s, env, t)).toMatchObject({ delivered: 0, failed: 1 });
+    fake.workDown = false;
+    q("fixed", t + 1);
+    expect(await flushOutbox(ledger, s, env, t + 1000)).toMatchObject({ delivered: 0, left: 3 });
+    expect(states()).toEqual([]);
+    expect(await flushOutbox(ledger, s, env, t + 3600_000)).toMatchObject({ delivered: 3, left: 0 });
+    expect(states()).toEqual(["claimed", "pr_open", "fixed"]);
+    ledger.close();
   });
 
   test("outbox: a product delivers only its own rows when products share the state dir", async () => {
@@ -1001,9 +1141,24 @@ describe("pipeline", () => {
     expect(closeDecision(ledger, other, ask.run_id, "x")).toEqual({
       error: expect.stringContaining("belongs to demo"),
     });
+    // a follow-up marker for another run is not a run either
+    ledger.upsertRun({ ...broke, run_id: `${broke.run_id}.unsettled`, ended_at: Date.now() });
+    // an open failure makes the day failed; the settled ones are listed apart
+    const open = record({ status: "failed", outcome: "gate_failed" });
+    ledger.upsertRun(open);
+    ledger.upsertRun({ ...open, run_id: `${open.run_id}.unsettled` });
     const d = await digest(ledger, s, { now: Date.now() + 1000 });
-    expect(d.text).toContain("4 runs"); // the four real runs, not the decision rows
-    expect(d.text).not.toContain("5 runs");
+    expect(d.text).toContain("5 runs"); // the five real runs, not the decision or marker rows
+    expect(d.text).not.toContain("6 runs");
+    expect(d.text).toStartWith("[demo] daily · failed:");
+    expect(d.text).toContain("failed: bugfix gate_failed ×1\n");
+    expect(d.text).toContain("failed, since settled: bugfix deploy_failed ×1; bugfix human_needed ×1");
+    // once that one is settled too, a day of only settled failures is no news at all
+    closeDecision(ledger, s, open.run_id, "re-run green");
+    const later = record({ status: "failed", outcome: "deploy_failed", ended_at: Date.now() + 1500 });
+    ledger.upsertRun(later);
+    closeDecision(ledger, s, later.run_id, "re-run released");
+    expect(await digest(ledger, s, { now: Date.now() + 2000 })).toEqual({ sent: false, text: "" });
     ledger.close();
   });
 
@@ -1651,6 +1806,28 @@ describe("failure injection (what broke the old runners)", () => {
     expect(calls()).toHaveLength(1); // no rebase session for housekeeping
   });
 
+  test("a run branch the agent pushed itself is pushed again after the runner's rebase (no non-fast-forward)", async () => {
+    const s = setup();
+    script("race-pushed");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "released"]);
+    expect(originLog(s)).toContain("guard the null plan");
+    expect(originLog(s)).toContain("concurrent work");
+  });
+
+  test("a run that only merged a lesson is no_change: no release, and an owner ask reads 'nothing to do'", async () => {
+    const s = setup();
+    script("lessons");
+    const r = await run(s, "bugfix");
+    expect([r.status, r.outcome]).toEqual(["ok", "no_change"]);
+    expect(r.detail).toContain("only lessons merged");
+    expect(originLog(s)).toContain("docs: lessons"); // the lesson is kept on main
+    expect(readFileSync(join(fakeDir, "kit-calls"), "utf8")).not.toMatch(/^gate deploy/m); // nothing released
+    expect(existsSync(join(fakeDir, "verified"))).toBe(false);
+    expect(sent()).toContain("needs: owner(money) Top up the API credits."); // the owner ask still reaches him
+    expect(sent()).not.toContain("released");
+  });
+
   test("kill switch set while a run is going: nothing is merged or deployed", async () => {
     const s = setup();
     script("pause");
@@ -1937,6 +2114,24 @@ test("support job: daily intake behind the zero-token precheck; prompts point to
   const [job] = resolveSettings({ autopilot: { product: "demo", jobs: ["support"] } }, s.repoDir).jobs;
   expect(job).toMatchObject({ kind: "support", merge: "auto", deploy: true });
   expect(job?.precheck).toContain("kit/core/feedback/src/report/support-precheck.ts");
+  // a product that reads user reports gets the intake twice a day by itself (questions are no job of bugfix/feature)
+  const reads = { context: { providers: [{ id: "user-feedback" }] } };
+  const auto = resolveSettings({ ...reads, autopilot: { product: "demo", jobs: ["bugfix"] } }, s.repoDir).jobs;
+  expect(auto.find((j) => j.id === "support")).toMatchObject({ kind: "support", deploy: false });
+  expect(toCron(auto.find((j) => j.id === "support")?.schedule ?? "")).toMatch(/^\d+ \d+,\d+ \* \* \*$/);
+  const ids = (autopilot: object, raw: object = reads) =>
+    resolveSettings({ ...raw, autopilot: { product: "demo", ...autopilot } }, s.repoDir, {
+      KIT_AUTOPILOT_FOLLOWUP: "0",
+    }).jobs.map((j) => j.id);
+  expect(ids({ jobs: ["bugfix"], support: false })).toEqual(["bugfix"]);
+  expect(ids({ jobs: ["bugfix"] }, {})).toEqual(["bugfix"]); // reads no reports: nothing to take in
+  expect(ids({ jobs: [{ id: "support", kind: "support", schedule: "daily 06:00" }] })).toEqual(["support"]);
+  // the vendored feedback module on a host that can read the service is enough (bots, mail-only products)
+  mkdirSync(join(s.repoDir, "kit", "core", "feedback"), { recursive: true });
+  const host = { KIT_AUTOPILOT_FOLLOWUP: "0", FEEDBACKCTL_URL: "https://feedback.example" };
+  const viaHost = resolveSettings({ autopilot: { product: "demo", jobs: ["bugfix"] } }, s.repoDir, host).jobs;
+  expect(viaHost.map((j) => j.id)).toEqual(["bugfix", "support"]);
+  expect(ids({ jobs: ["bugfix"] }, {})).toEqual(["bugfix"]); // same repo, a host without the service: no job
   const read = (name: string) => readFileSync(join(here, "prompts", `${name}.md`), "utf8");
   const p = read("support");
   expect(p.length).toBeLessThan(6 * 1024);
@@ -1970,7 +2165,18 @@ test("urgent precheck: runs only for an unclaimed urgent issue or a failing heal
   expect((await urgentPrecheck(watch, [], answer([{ short_id: "ACME-7" }]))).code).toBe(0);
   expect(seen.at(-1)).toBe("http://watch.test/v1/urgent?project=acme&unclaimed=1&limit=10");
   expect((await urgentPrecheck(watch, [], answer(null))).code).toBe(2);
-  expect((await urgentPrecheck(watch, [], answer([], 500))).code).toBe(2);
+  expect((await urgentPrecheck(watch, [], answer([], 500), [0, 0])).code).toBe(2);
+  // a transient answer is read again before the precheck gives up; a plain answer is final at once
+  const before = seen.length;
+  expect((await urgentPrecheck(watch, [], answer([], 503), [0, 0])).line).toBe("urgent precheck: watch answered 503");
+  expect(seen.length - before).toBe(3);
+  let tries = 0;
+  const flaky = (async () => {
+    if (++tries < 3) throw new Error("The operation timed out.");
+    return new Response(JSON.stringify({ issues: [] }));
+  }) as unknown as typeof fetch;
+  expect((await urgentPrecheck(watch, [], flaky, [0, 0])).code).toBe(1);
+  expect((await urgentPrecheck(watch, [], answer(null), [0, 0])).code).toBe(2);
   expect((await urgentPrecheck({ ...watch, token: undefined }, [], answer([]))).code).toBe(2);
   // An outage runs the fix even when watch has nothing urgent yet.
   expect((await urgentPrecheck(watch, ["https://acme.test/health"], answer([], 200, false))).code).toBe(0);

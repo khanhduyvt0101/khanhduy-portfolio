@@ -13,7 +13,9 @@
     "./react": "./src/react.tsx",
     "./node": "./src/node.ts",
     "./lazy": "./src/lazy.ts",
-    "./sdk": "./src/sdk.ts"
+    "./sdk": "./src/sdk.ts",
+    "./csp": "./src/csp.ts",
+    "./vite": "./src/vite.ts"
   },
   "scripts": {
     "test": "bun test contract.test.ts"

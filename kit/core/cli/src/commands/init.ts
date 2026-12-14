@@ -32,6 +32,14 @@ export const companySlug = (value: string | undefined) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "") || undefined;
 
+/** `--bundle-id`, checked: reverse-DNS with at least two parts; case is kept (App Store ids are case-sensitive). */
+function bundleIdFlag(ctx: Ctx): string | undefined {
+  const value = str(ctx.args, "bundle-id");
+  if (value !== undefined && !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(value))
+    throw new KitError(`--bundle-id ${value}: expected a reverse-DNS id such as com.example.MyApp`);
+  return value;
+}
+
 export function productFromFlags(ctx: Ctx, id: string): ProductInfo {
   const product: ProductInfo = { id, name: str(ctx.args, "name") ?? id };
   const domain = str(ctx.args, "domain");
@@ -39,6 +47,8 @@ export function productFromFlags(ctx: Ctx, id: string): ProductInfo {
   const company = companySlug(str(ctx.args, "company"));
   if (domain) product.domain = domain;
   if (bundlePrefix) product.bundlePrefix = bundlePrefix;
+  const bundleId = bundleIdFlag(ctx);
+  if (bundleId) product.bundleId = bundleId;
   if (company) product.company = company;
   return product;
 }
@@ -198,6 +208,15 @@ export async function add(ctx: Ctx): Promise<Result> {
   const manifest = loadManifest(root);
   const kit = resolveKit(ctx.args, root, manifest, manifest.kit.version);
   if (what === "modules" || !id) return addModules(ctx, root, manifest, kit, ctx.args.positionals.slice(1));
+  const bundleId = bundleIdFlag(ctx);
+  if (bundleId) {
+    if (manifest.product.bundleId && manifest.product.bundleId !== bundleId)
+      throw new KitError(
+        `the manifest already records bundle id ${manifest.product.bundleId}; a shipped app keeps its id`,
+        3,
+      );
+    manifest.product.bundleId = bundleId;
+  }
   const installed = installPack(kit, id, root, manifest, pairs(str(ctx.args, "path")), ctx.dryRun);
   if (!ctx.dryRun) saveManifest(root, manifest);
   const { pack } = installed;

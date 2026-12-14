@@ -19,6 +19,8 @@ nobody has to; the owner hears only about money, identity, legal or destructive 
    A failure you count as done is closed only when that re-run (of the failing job, or of the release job you named)
    passes; if it fails again the task stays open with its output. So test the fix the way the job runs (its user,
    env files, PATH, checkout) before you count it as done; a runner env file you edit is read again by the re-run.
+   A `red base` task: the base branch fails its own gate, so other changes wait parked. Find the commit that broke
+   it, fix the base here (your change lands through its own gate and merge), and name the parked job in `rerun`.
 4. An owner-only step (money, identity: captcha/SMS/2FA/passkey/a fresh login only a person passes, legal,
    destructive): prepare everything, change nothing for that step, and put it in `action` as
    `needs: owner(<category>) <the one step>`. A form or button the signed-in team session can submit (a store

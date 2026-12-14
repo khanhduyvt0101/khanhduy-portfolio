@@ -18,6 +18,12 @@ export interface ResolvedStep {
   outputs?: string[];
   /** Capabilities the step needs; the machine must have all of them. */
   host?: string | string[];
+  /**
+   * Capabilities the step uses without declaring them in `host` (a command or repo script that calls docker): never a
+   * reason to skip it, only to place it. An offloaded gate runs it on the calling machine when that machine has them
+   * (a build-queue lane may not), and a failure on a machine without them says so.
+   */
+  wants?: string[];
   timeoutSec?: number;
   /** Full ids of steps of this gate run that must pass first; unset = runs in the first wave, in parallel. */
   after?: string[];

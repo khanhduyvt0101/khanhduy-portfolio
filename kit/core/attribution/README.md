@@ -42,7 +42,7 @@ const opts = { ownDomain: "example.com" };                       // registrable 
   `path`); the web template sends them with its server `track`.
 - `POST /touch` `{url, referrer}` (same-origin) sets the same cookies; `DELETE /touch` clears them (opt-out).
 - Coming back from a payment, checkout or sign-in page sets no touch, tagged or not (`touchFrom` returns `null`), so
-  the real source stays the last touch. Default list `RETURN_HOSTS` (hosted checkouts and billing portals of Polar,
+  the real source stays the last touch. Default list `RETURN_HOSTS` (hosted checkouts and billing portals of
   Stripe, Paddle, Lemon Squeezy, RevenueCat web paywalls, PayPal, Google Pay, plus Google and Apple sign-in; a host
   covers its subdomains, e.g. sandboxes). `returnHosts` replaces it (`[...RETURN_HOSTS, "pay.example"]` extends it);
   `ownHosts` names the product's hosts outside `ownDomain`. Both are options of `touchFrom` (5th argument),

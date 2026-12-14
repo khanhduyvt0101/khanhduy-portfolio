@@ -68,7 +68,7 @@ describe("coverage: when a pass may be posted", () => {
     expect(coverage(skipped, ["apps/ios/App.swift"])).toMatchObject({
       state: "failure",
       why: "incomplete",
-      detail: "not run (needs buildq): ios:test",
+      detail: "not run (needs buildq, missing on this machine): ios:test",
     });
   });
   test("the docs-only list is strict: content a site builds and repo config are code", () => {

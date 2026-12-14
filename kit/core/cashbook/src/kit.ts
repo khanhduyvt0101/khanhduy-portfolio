@@ -114,7 +114,7 @@ export interface RevenueEntry {
   amountMinor: number;
   /** ISO 4217 code, any case (`usd`, `VND`). The original currency: the server converts. */
   currency: string;
-  /** Payment provider or store, a lowercase slug (`polar`, `revenuecat`, `app-store`). */
+  /** Payment provider or store, a lowercase slug (`stripe`, `revenuecat`, `app-store`). */
   vendor: string;
   /** When the customer paid or was refunded (the provider's timestamp, not the time the webhook arrived). */
   occurredAt: Date | string;

@@ -67,6 +67,8 @@ export interface OutboxRow {
   id: string;
   target: string;
   payload: string;
+  /** Place in line: the insertion order (rowid), never the wall clock (a VM clock step reordered an issue's rows). */
+  seq: number;
 }
 export interface ReportRow {
   id: string;
@@ -142,6 +144,19 @@ export class Ledger {
     return row ? toRecord(row) : null;
   }
 
+  /**
+   * Earlier runs of `job` that carried pull request `prUrl`, newest first. A resume carries the PR of the run it
+   * resumes but pushes to that run's branch (`ap/<job>/<run_id>`), so a failed resume has no branch of its own.
+   */
+  prRuns(product: string, job: string, prUrl: string, beforeMs: number): string[] {
+    const rows = this.db
+      .query(
+        "select run_id from runs where product = ? and job = ? and pr_url = ? and started_at <= ? and run_id not like '%.%' order by started_at desc, run_id desc",
+      )
+      .all(product, job, prUrl, beforeMs) as { run_id: string }[];
+    return rows.map((r) => r.run_id);
+  }
+
   /** Runs started since `sinceMs`, newest first; `product` limits to one product. */
   listRuns(sinceMs = 0, limit = 500, product: string | null = null): RunRecord[] {
     const rows = this.db.query(
@@ -192,6 +207,18 @@ export class Ledger {
     return row ? toRecord(row) : null;
   }
 
+  /** The job's failed runs ending `outcome` started since `sinceMs` that no `<run_id>.closed` row settles yet, oldest first. */
+  unsettledFailures(product: string, job: string, outcome: string, sinceMs: number): RunRecord[] {
+    return (
+      this.db
+        .query(
+          `select * from runs r where product = ? and job = ? and status = 'failed' and outcome = ? and started_at >= ?
+             and not exists (select 1 from runs c where c.run_id = r.run_id || '.closed') order by started_at`,
+        )
+        .all(product, job, outcome, sinceMs) as Row[]
+    ).map(toRecord);
+  }
+
   discardStart(runId: string): void {
     this.db.query("delete from runs where run_id = ? and status = 'running'").run(runId);
   }
@@ -204,19 +231,35 @@ export class Ledger {
   }
 
   /**
-   * Due rows, oldest first. With `product`: only rows of that product's runs (row ids start with the run id).
+   * Due rows, in the order they were queued. With `product`: only rows of that product's runs (row ids start with the run id).
    * Products on one machine share the state dir, and a row must leave with its own product's credentials: another
    * product's cashbook client or watch key would be refused or land the event in the wrong watch project.
    */
   pending(now = Date.now(), limit = 200, product?: string): OutboxRow[] {
     if (product === undefined)
       return this.db
-        .query("select * from outbox where delivered_at is null and next_at <= ? order by created_at, id limit ?")
+        .query("select rowid seq, * from outbox where delivered_at is null and next_at <= ? order by rowid limit ?")
         .all(now, limit) as OutboxRow[];
     return this.db
-      .query(`select * from outbox where delivered_at is null and next_at <= ? and ${OF_PRODUCT}
-              order by created_at, id limit ?`)
+      .query(`select rowid seq, * from outbox where delivered_at is null and next_at <= ? and ${OF_PRODUCT}
+              order by rowid limit ?`)
       .all(now, product, limit) as OutboxRow[];
+  }
+
+  /**
+   * Issue groups whose first undelivered watch row is backing off (not due yet), with that row's place in line: the
+   * group's later rows wait for it, or a retried `claimed` would land after the `pr_open` queued behind it.
+   */
+  heldGroups(now = Date.now(), product?: string): Map<string, number> {
+    const sql = `select json_extract(payload, '$.group') g, min(rowid) seq from outbox
+                 where delivered_at is null and next_at > ? and target = 'watch'
+                   and json_extract(payload, '$.group') is not null${product === undefined ? "" : ` and ${OF_PRODUCT}`}
+                 group by g`;
+    const rows = (product === undefined ? this.db.query(sql).all(now) : this.db.query(sql).all(now, product)) as {
+      g: string;
+      seq: number;
+    }[];
+    return new Map(rows.map((r) => [r.g, r.seq]));
   }
 
   backlog(product?: string): number {

@@ -57,8 +57,13 @@ Applies to every machine that runs dev work, gates, builds, tests or autopilot. 
 9. Development and build work MUST NOT slow or touch production: on a machine that also serves production, cap
    heavy development work (parallel jobs, memory) or move it to another machine, and never stop production
    processes from a development session (`working-style.md` rule 15).
-   Why: owner rule; dev sessions on a shared box competed with the live services.
-   Check: review of the host's job limits against `RESOURCES.md`.
+   When a build queue has other machines, the production machine is its overflow only: its own queue host takes
+   every job last (`services/buildq` host option `last_for: ["mem>=0"]`), and a caller that may run heavy work in
+   place asks the queue first and runs in place only when no other machine can start it now.
+   Why: owner rule; dev sessions on a shared box competed with the live services, and "here while there is room"
+   still loaded production whenever a build machine sat idle.
+   Check: review of the host's job limits against `RESOURCES.md`; `build-run --pick` for a typical gate names
+   another machine while one is free.
 
 10. Every service MUST come back by itself after a reboot. OS patches run in a low-traffic window (behind a
     maintenance page when users would see errors), and recovery is checked on the health URL afterwards.
