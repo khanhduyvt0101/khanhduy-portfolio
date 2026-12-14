@@ -162,7 +162,9 @@ export function createRoom(tex: RoomTextures, part: DayPart, high: boolean): Roo
 
   // The window: soft cool light from behind the display.
   const windowLight = new THREE.DirectionalLight(L.windowColor, L.window);
-  windowLight.position.set(0.3, 0.9, -1.4);
+  // High above the window: its mirror highlight on the satin desk and the tile glass falls below the frame
+  // (a low light from behind made a blown-out hotspot on the front of the desk).
+  windowLight.position.set(0.3, 2.6, -0.9);
   group.add(windowLight);
 
   return {

@@ -166,8 +166,11 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
   // The lid is the most bead-blasted face: rougher, so it gathers the broad overhead light into a soft sheen
   // instead of mirroring the dark night sky at grazing angles.
   const lidMat = body.clone();
-  lidMat.roughness = 0.42;
-  lidMat.normalScale = new THREE.Vector2(0.1, 0.1);
+  lidMat.roughness = 0.4;
+  // No normal map on the lid: at phone distances the pitting pattern aliases into a visible grid.
+  lidMat.normalMap = null;
+  lidMat.roughnessMap = null;
+  lidMat.envMapIntensity = 2.8;
   for (const [g, mat] of [
     [side, body],
     [chamfer, body],

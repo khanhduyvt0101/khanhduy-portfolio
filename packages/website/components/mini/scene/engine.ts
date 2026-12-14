@@ -160,7 +160,8 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   if (pipeline) {
     const scenePass = pass(scene, camera);
     const color = scenePass.getTextureNode("output");
-    pipeline.outputNode = color.add(bloom(color, 0.32, 0.4, 0.95));
+    // Threshold well above 1: only the HDR LED and the dock flare bloom, never specular glints on metal or glass.
+    pipeline.outputNode = color.add(bloom(color, 0.32, 0.4, 1.6));
   }
 
   const now = Date.now();

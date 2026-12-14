@@ -9,10 +9,10 @@ import type { DayPart } from "../layout.ts";
  */
 
 const PANEL: Record<DayPart, { soft: number; strip: number; plate: number; lamp: number; room: number }> = {
-  night: { soft: 0.9, strip: 3.2, plate: 2.2, lamp: 6, room: 0.9 },
-  dawn: { soft: 0.85, strip: 2.6, plate: 1.6, lamp: 3, room: 1 },
-  day: { soft: 0.8, strip: 2.4, plate: 1.3, lamp: 1.5, room: 1.1 },
-  dusk: { soft: 0.85, strip: 2.6, plate: 1.6, lamp: 4.5, room: 1 },
+  night: { soft: 0.9, strip: 1.7, plate: 2.2, lamp: 6, room: 0.9 },
+  dawn: { soft: 0.85, strip: 1.5, plate: 1.6, lamp: 3, room: 1 },
+  day: { soft: 0.8, strip: 1.4, plate: 1.3, lamp: 1.5, room: 1.1 },
+  dusk: { soft: 0.85, strip: 1.5, plate: 1.6, lamp: 4.5, room: 1 },
 };
 
 function basic(
@@ -71,18 +71,18 @@ export function buildEnvironment(
   // a three-quarter view shows a soft gradient across it (the bead-blasted look), not one flat tone.
   const overhead = ramp([
     [0, "#ffffff"],
-    [0.3, "#9c9a97"],
-    [0.7, "#4a4846"],
-    [1, "#1c1b1a"],
+    [0.4, "#c4c2bf"],
+    [0.8, "#7a7876"],
+    [1, "#4a4846"],
   ]);
   const top = panel(3.2, 2.2, basic(overhead, 0xf6f8ff, k.soft), [0, 2.4, 0]);
   s.add(top);
   // Thin strips: the crisp highlight lines along the bevels and the chamfer.
   s.add(panel(3.2, 0.09, basic(null, 0xffffff, k.strip), [0, 1.9, -0.9]));
-  s.add(panel(0.08, 2.4, basic(null, 0xf2f6ff, k.strip * 0.8), [2.1, 0.9, 0.9]));
+  s.add(panel(0.08, 2.4, basic(null, 0xf2f6ff, k.strip * 0.45), [2.1, 0.9, 0.9]));
   s.add(panel(0.06, 2.0, basic(null, 0xfff1e0, k.strip * 0.6), [-2.0, 0.9, 1.2]));
   // The window head (a lit soffit) right above the city: what a flat lid reflects from a three-quarter view.
-  s.add(panel(3.8, 0.55, basic(null, 0xf4f2ee, k.soft * 1.5), [0, 1.62, -2.05]));
+  s.add(panel(3.8, 1.0, basic(null, 0xf4f2ee, k.soft * 1.5), [0, 1.4, -2.05]));
   // A lamp-lit wall behind the camera, tall enough that the front and side walls (which reflect slightly downwards)
   // pick up a warm gradient instead of the dark floor.
   // Near-neutral (a touch cool), so the aluminium reads silver; the lamp alone adds the warm accent.
