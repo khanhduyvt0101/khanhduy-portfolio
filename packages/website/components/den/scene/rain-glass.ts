@@ -24,6 +24,7 @@ uniform float uAspect;
 uniform float uLight;
 uniform float uBokeh;
 uniform float uSize;
+uniform vec3 uGlint;
 varying vec2 vUv;
 
 float hash12(vec2 p) {
@@ -113,8 +114,10 @@ void main() {
     // Thin dark meniscus at the very edge (total internal reflection), kept subtle.
     lens *= mix(1.0, 0.72, smoothstep(0.78, 1.0, l));
     // Specular glint from the room light, upper left of each drop.
-    float glint = smoothstep(0.32, 0.0, length(n - vec2(-0.38, 0.42)));
-    lens += vec3(0.9, 0.95, 1.0) * glint * 0.06;
+    float glint = smoothstep(0.3, 0.0, length(n - vec2(-0.38, 0.42)));
+    lens += uGlint * glint;
+    // The lit rim on the lower edge: the drop focuses city light into a thin crescent.
+    lens += lens * 1.5 * smoothstep(0.55, 0.9, l) * smoothstep(0.0, 0.6, n.y * -1.0);
     col = mix(col, lens, drop.z);
   }
   gl_FragColor = vec4(col * uLight, 1.0);
@@ -131,6 +134,8 @@ export function createRainGlass(outside: THREE.Texture) {
     uBokeh: { value: 0.012 },
     /** Pane height in metres: keeps the drops at their real size whatever the window. */
     uSize: { value: 1 },
+    /** Specular glint on each drop (HDR: survives the depth-of-field blur as a tiny highlight). */
+    uGlint: { value: new THREE.Vector3(1.4, 1.3, 1.2) },
   };
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: vertex, fragmentShader: fragment });
   return { material, uniforms };

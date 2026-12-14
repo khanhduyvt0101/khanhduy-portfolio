@@ -77,7 +77,7 @@ export function roomPath(led: V3, portrait: boolean): KeyedPath {
   // Three-quarter from front right and a little above: the lid, the right side and the front ports all read.
   const hero: V3 = portrait ? [0.29, 0.21, 0.56] : [0.34, 0.165, 0.35];
   const heroTarget: V3 = portrait ? [-0.005, 0.085, -0.06] : [-0.012, 0.05, -0.035];
-  const fov = portrait ? 46 : 30;
+  const fov = portrait ? 44 : 27;
   return new KeyedPath([
     { u: 0, pos: add(hero, [0.012, 0.004, 0.02]), target: heroTarget, fov },
     { u: 0.4, pos: hero, target: heroTarget, fov },
@@ -111,12 +111,20 @@ export function corridorPath(portrait: boolean): KeyedPath {
   return new KeyedPath(keys, 0.55);
 }
 
-/** Dawn: out through the back of the machine, rising to the window. */
+/**
+ * Dawn: out through the back of the machine facing the window, then up over the lid and back, ending on the hero
+ * framing at morning (the bookend of the first shot).
+ */
 export function dawnPath(portrait: boolean): KeyedPath {
-  const fov = portrait ? 50 : 34;
+  const fov = portrait ? 46 : 30;
   return new KeyedPath([
-    { u: 0, pos: [0.0, 0.032, -0.072], target: [0.0, 0.16, -0.55], fov },
-    { u: 0.5, pos: [0.03, 0.1, -0.16], target: [0.0, 0.36, -0.55], fov },
-    { u: 1, pos: [0.08, 0.2, -0.27], target: [0.02, 0.42, -0.56], fov: fov - 4 },
+    { u: 0, pos: [0.0, 0.035, -0.075], target: [0.0, 0.1, -0.55], fov },
+    { u: 0.45, pos: [0.03, 0.15, 0.03], target: [0.0, 0.14, -0.55], fov },
+    {
+      u: 1,
+      pos: portrait ? [0.24, 0.22, 0.56] : [0.26, 0.2, 0.5],
+      target: portrait ? [-0.02, 0.1, -0.16] : [-0.06, 0.055, -0.16],
+      fov: fov - 2,
+    },
   ]);
 }

@@ -16,15 +16,18 @@ import { beadBlastMaps, deskRoughness, squircleShadow, type WindowLayer } from "
  * through its own roughness (a blurrier mip where the finish is duller) and Fresnel.
  */
 
-export const WINDOW = { x0: -1.1, x1: 1.1, y0: 0.035, y1: 1.15, z: -0.55 } as const;
+export const WINDOW = { x0: -1.1, x1: 1.1, y0: 0.004, y1: 1.15, z: -0.55 } as const;
 export const LED_COLOR = new THREE.Color("#4dff7a");
 
 export interface Room {
   scene: THREE.Scene;
   mini: MacMini;
   ledWorld: THREE.Vector3;
-  /** Light levels for this frame: LED power, city/room light, night (0) or dawn (1), clock seconds. */
-  update(s: { led: number; ambient: number; dawn: boolean; time: number }): void;
+  /**
+   * Light levels for this frame: LED power, city/room light, the dawn shot, how far night has crossfaded into dawn
+   * (0..1, the W1 -> W2 plates and the lights), clock seconds.
+   */
+  update(s: { led: number; ambient: number; dawn: boolean; dawnMix: number; time: number }): void;
   /** Renders the room (outside, desk reflection, room) for one camera sample into `target`. */
   render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, target: THREE.WebGLRenderTarget): void;
   setSize(w: number, h: number): void;
@@ -106,7 +109,7 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
     roughnessMap: deskRough,
     envMapIntensity: 0.6,
   });
-  const reflUniforms = { tRefl: { value: reflTarget.texture }, uViewRes: { value: viewRes }, uRefl: { value: 1.8 } };
+  const reflUniforms = { tRefl: { value: reflTarget.texture }, uViewRes: { value: viewRes }, uRefl: { value: 1.4 } };
   deskMat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, reflUniforms);
     shader.fragmentShader = shader.fragmentShader
@@ -116,7 +119,7 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
         `{
   vec2 ruv = gl_FragCoord.xy / uViewRes;
   float rough = clamp(roughnessFactor, 0.0, 1.0);
-  vec3 refl = textureLod(tRefl, ruv, mix(0.3, 4.5, rough)).rgb;
+  vec3 refl = textureLod(tRefl, ruv, mix(1.2, 5.5, rough)).rgb;
   float cosv = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
   float fres = 0.04 + 0.96 * pow(1.0 - cosv, 5.0);
   outgoingLight = outgoingLight * (1.0 - fres) + refl * fres * uRefl * mix(1.0, 0.45, rough);
@@ -171,7 +174,7 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   const wh = WINDOW.y1 - WINDOW.y0;
   const cy = (WINDOW.y0 + WINDOW.y1) / 2;
   for (const [w, h, x, y] of [
-    [ww + 0.06, 0.035, 0, WINDOW.y0],
+    [ww + 0.06, 0.008, 0, WINDOW.y0],
     [ww + 0.06, 0.035, 0, WINDOW.y1],
     [0.035, wh, WINDOW.x0, cy],
     [0.035, wh, WINDOW.x1, cy],
@@ -186,7 +189,7 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   // hero eye; rendered alone into outsideTarget. Night and dawn sets crossfade at the exit.
   const outside = new THREE.Scene();
   outside.background = new THREE.Color(0x000000);
-  const eye = new THREE.Vector3(0.1, 0.35, 0.4);
+  const eye = new THREE.Vector3(0.3, 0.2, 0.35);
   const layersOf = (t: Record<WindowLayer, THREE.Texture>) => [
     layerPlane(t.far, -90, 1, eye),
     layerPlane(t.mid, -11, 1, eye),
@@ -195,7 +198,12 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   const night = layersOf(tex.window.night);
   const dawnLayers = layersOf(tex.window.dawn);
   night.forEach((m, i) => (m.renderOrder = i));
-  dawnLayers.forEach((m, i) => (m.renderOrder = i));
+  dawnLayers.forEach((m, i) => (m.renderOrder = 3 + i));
+  // Above the plates: the sky colour of the far plate's top edge, so a camera looking up never sees a void.
+  const skyNight = new THREE.Color(0x02080a);
+  const skyDawn = new THREE.Color(0x2a3550);
+  const sky = new THREE.Color();
+  outside.background = sky;
   outside.add(...night, ...dawnLayers);
   const outsideTarget = mipTarget();
   const glass = createRainGlass(outsideTarget.texture);
@@ -228,7 +236,11 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   const fill = new THREE.RectAreaLight(0xdfe6ff, 1, 0.7, 0.45);
   fill.position.set(-0.4, 0.42, 0.6);
   fill.lookAt(0, 0.03, 0);
-  scene.add(warm, teal, moon, ledLight, fill);
+  // A dim warm lamp somewhere up left: shows the walnut grain round the machine and a soft key on the lid.
+  const lamp = new THREE.SpotLight(0xffe2c8, 1, 0, 0.45, 1, 2);
+  lamp.position.set(-0.7, 1.3, 0.7);
+  lamp.target.position.set(0.05, 0, 0);
+  scene.add(warm, teal, moon, ledLight, fill, lamp, lamp.target);
 
   const glassRes = glass.uniforms.uResolution.value;
   const mirrorHidden: THREE.Object3D[] = [desk, ...shadows];
@@ -246,21 +258,32 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
     scene,
     mini,
     ledWorld,
-    update({ led, ambient, dawn, time }) {
+    update({ led, ambient, dawn, dawnMix, time }) {
       mini.setLed(led, LED_COLOR);
       ledLight.intensity = led * 0.004;
-      for (const m of night) m.visible = !dawn;
-      for (const m of dawnLayers) m.visible = dawn;
-      const outGain = (dawn ? 2.4 : 3) * Math.max(0.05, ambient);
+      // Night -> dawn: the W2 plates fade in over W1, the lights follow, the reflections switch halfway.
+      const k = dawn ? dawnMix : 0;
+      const lerp = (a: number, b: number) => a + (b - a) * k;
+      for (const m of night) {
+        m.visible = k < 1;
+        (m.material as THREE.MeshBasicMaterial).opacity = 1;
+      }
+      for (const m of dawnLayers) {
+        m.visible = k > 0;
+        (m.material as THREE.MeshBasicMaterial).opacity = k;
+      }
+      const outGain = lerp(3, 2.4) * Math.max(0.05, ambient);
       for (const m of [...night, ...dawnLayers]) (m.material as THREE.MeshBasicMaterial).color.setScalar(outGain);
-      scene.environment = dawn ? envDawn.texture : envNight.texture;
-      scene.environmentIntensity = ambient * (dawn ? 1.2 : 1);
-      warm.color.set(dawn ? 0xf2b7c4 : 0xff9a4a);
-      teal.color.set(dawn ? 0x9cb8ff : 0x3fd6e0);
-      warm.intensity = ambient * (dawn ? 1.2 : 0.25);
-      teal.intensity = ambient * (dawn ? 1.2 : 0.35);
-      moon.intensity = ambient * (dawn ? 1.4 : 0.3);
-      fill.intensity = ambient * (dawn ? 1.6 : 0.6);
+      sky.copy(skyNight).lerp(skyDawn, k).multiplyScalar(outGain);
+      scene.environment = k > 0.5 ? envDawn.texture : envNight.texture;
+      scene.environmentIntensity = ambient * lerp(1, 1.2);
+      warm.color.set(0xff9a4a).lerp(new THREE.Color(0xf2b7c4), k);
+      teal.color.set(0x3fd6e0).lerp(new THREE.Color(0x9cb8ff), k);
+      warm.intensity = ambient * lerp(0.25, 1.2);
+      teal.intensity = ambient * lerp(0.35, 1.2);
+      moon.intensity = ambient * lerp(0.3, 1.4);
+      fill.intensity = ambient * lerp(0.6, 1.6);
+      lamp.intensity = ambient * lerp(1.6, 0.6);
       glass.uniforms.uTime.value = time;
       glass.uniforms.uLight.value = 1;
     },

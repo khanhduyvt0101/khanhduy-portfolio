@@ -5,7 +5,7 @@ import { loadSceneTextures } from "./assets.ts";
 import { type CameraPose, corridorPath, dawnPath, roomPath } from "./camera-path.ts";
 import { createCorridor, type LedState } from "./corridor.ts";
 import { createRoom } from "./room.ts";
-import { journey } from "./timeline.ts";
+import { journey, smooth } from "./timeline.ts";
 
 /**
  * The stage: one renderer, the room and the corridor, the camera paths and the post chain. The live page and the
@@ -79,12 +79,12 @@ void main() {
   vec3 hdr = texture2D(tDiffuse, vUv).rgb;
   vec3 col = AgXToneMapping(hdr * uExposure);
   // AgX "punchy" look: AgX alone is flat and greys the screenshots; restore contrast and saturation.
-  col = pow(max(col, 0.0), vec3(1.22));
+  col = pow(max(col, 0.0), vec3(1.15));
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = max(vec3(0.0), l + (col - l) * 1.25);
+  col = max(vec3(0.0), l + (col - l) * 1.1);
   l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // Grade: lift the shadows towards teal, keep highlights warm.
-  col += vec3(-0.0004, 0.0008, 0.0016) * (1.0 - smoothstep(0.0, 0.2, l));
+  col += vec3(-0.0003, 0.0004, 0.001) * (1.0 - smoothstep(0.0, 0.2, l));
   vec2 q = vUv - 0.5;
   q.x *= uResolution.x / uResolution.y;
   col *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));
@@ -236,17 +236,22 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
     frame({ p, time, spp = 1, aperture }) {
       const j = journey(p);
       const dawn = j.shot === "dawn";
-      room.update({ led: j.led, ambient: j.ambient, dawn, time });
+      room.update({ led: j.led, ambient: j.ambient, dawn, dawnMix: smooth(0.02, 0.6, j.local), time });
       corridor.update(time);
       paths[j.shot].at(j.local, pose);
       // Focus: the machine in the room (never past it), the look-at point elsewhere.
       focusDistance = pose.pos.distanceTo(pose.target);
       if (j.shot === "room") focusDistance = Math.min(focusDistance, pose.pos.distanceTo(miniFront));
+      // Dawn: focus on the window, then rack to the machine as the camera settles on it.
+      if (dawn) {
+        const k = smooth(0.55, 0.95, j.local);
+        focusDistance += (pose.pos.distanceTo(miniFront) - focusDistance) * k;
+      }
       // Near plane follows the subject: millimetres at the LED, centimetres elsewhere.
       camera.near = j.shot === "corridor" ? 0.02 : Math.max(0.0002, pose.pos.distanceTo(pose.target) * 0.02);
       camera.near = Math.min(camera.near, 0.005);
       renderer.shadowMap.needsUpdate = true;
-      const lens = aperture ?? (j.shot === "corridor" ? 0.006 : 0.009);
+      const lens = aperture ?? (j.shot === "corridor" ? 0.006 : j.shot === "dawn" ? 0.004 : 0.0065);
       const n = Math.max(1, Math.floor(spp));
       if (n === 1) {
         aim(0, 1, 0);

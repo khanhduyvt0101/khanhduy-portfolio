@@ -20,6 +20,9 @@ export interface EnvInput {
   rect: { x0: number; x1: number; y0: number; y1: number; z: number };
 }
 
+/** Night plates lean green; a slight magenta trim keeps the reflected metal silver rather than olive. */
+const NIGHT_TRIM = new THREE.Color(1.04, 0.9, 0.98);
+
 function basic(map: THREE.Texture | null, gain: number | THREE.Color, transparent = false) {
   const m = new THREE.MeshBasicMaterial({ map, transparent, depthWrite: !transparent, side: THREE.DoubleSide });
   if (typeof gain === "number") m.color.setScalar(gain);
@@ -58,7 +61,7 @@ export function envScene({ window: tex, walnut, worlds, dawn, rect }: EnvInput):
   // The city round the back half: the skyline plate on a 200-degree cylinder.
   const sky = new THREE.Mesh(
     new THREE.CylinderGeometry(4, 4, 3.4, 96, 1, true, Math.PI * 0.45, Math.PI * 1.1),
-    basic(tex.far, dawn ? 2.4 : 2.6),
+    basic(tex.far, dawn ? new THREE.Color().setScalar(2.4) : NIGHT_TRIM.clone().multiplyScalar(2.6)),
   );
   (sky.material as THREE.Material).side = THREE.BackSide;
   sky.position.y = 0.3;
@@ -74,7 +77,10 @@ export function envScene({ window: tex, walnut, worlds, dawn, rect }: EnvInput):
     ["mid", -0.04],
     ["near", -0.02],
   ] as const) {
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(w * 1.4, w * 1.4 * (9 / 16)), basic(tex[layer], gain, true));
+    const p = new THREE.Mesh(
+      new THREE.PlaneGeometry(w * 1.4, w * 1.4 * (9 / 16)),
+      basic(tex[layer], dawn ? new THREE.Color().setScalar(gain) : NIGHT_TRIM.clone().multiplyScalar(gain), true),
+    );
     p.position.set(0, cy + 0.1, rect.z + dz);
     p.renderOrder = layer === "far" ? 0 : layer === "mid" ? 1 : 2;
     s.add(p);
@@ -102,7 +108,14 @@ export function envScene({ window: tex, walnut, worlds, dawn, rect }: EnvInput):
     ["mid", -0.04],
     ["near", -0.02],
   ] as const) {
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(w * 1.4, w * 1.4 * (9 / 16)), basic(tex[layer], gain * 0.6, true));
+    const p = new THREE.Mesh(
+      new THREE.PlaneGeometry(w * 1.4, w * 1.4 * (9 / 16)),
+      basic(
+        tex[layer],
+        dawn ? new THREE.Color().setScalar(gain * 0.6) : NIGHT_TRIM.clone().multiplyScalar(gain * 0.6),
+        true,
+      ),
+    );
     p.scale.y = -1;
     p.position.set(0, 2 * deskY - (cy + 0.1), rect.z + dz);
     p.renderOrder = layer === "far" ? 0 : layer === "mid" ? 1 : 2;
@@ -159,7 +172,10 @@ export function envScene({ window: tex, walnut, worlds, dawn, rect }: EnvInput):
   stripBack.lookAt(0, 0.05, 0);
   // Behind the camera, at desk height: the city again (a second window across the room), so the front face carries
   // soft city light instead of reading as a dark panel.
-  const back = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2.0), basic(tex.far, dawn ? 1.2 : 1.6));
+  const back = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.6, 2.0),
+    basic(tex.far, dawn ? new THREE.Color().setScalar(1.2) : NIGHT_TRIM.clone().multiplyScalar(1.6)),
+  );
   back.position.set(-0.2, -0.25, 1.6);
   back.lookAt(0, 0, 0);
   s.add(back);
