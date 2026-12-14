@@ -10,6 +10,7 @@ import {
   pageMeta,
   serializeJsonLd,
   siteName,
+  homeUrl,
   siteUrl,
   softwareApplications,
 } from "~/lib/seo.ts";
@@ -60,7 +61,7 @@ const homeJsonLd = {
     {
       "@type": "ProfilePage",
       "@id": profilePageId,
-      url: siteUrl,
+      url: homeUrl,
       name: homeTitle,
       description: defaultSeoDescription,
       inLanguage: "en",
@@ -74,7 +75,7 @@ const homeJsonLd = {
       name: siteName,
       alternateName: ["Bui Trong Khanh Duy", "khanhduyvt"],
       email: "mailto:khanhduyvt0101@gmail.com",
-      url: siteUrl,
+      url: homeUrl,
       description: "Indie hacker in Ho Chi Minh City who designs, builds and ships his own small, calm apps.",
       image: {
         "@type": "ImageObject",
@@ -99,7 +100,7 @@ const homeJsonLd = {
       "@id": websiteId,
       name: homeTitle,
       alternateName: siteName,
-      url: siteUrl,
+      url: homeUrl,
       description: defaultSeoDescription,
       inLanguage: "en",
       publisher: { "@id": personId },

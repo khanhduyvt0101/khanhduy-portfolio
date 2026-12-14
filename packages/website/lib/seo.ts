@@ -8,6 +8,8 @@ import { appLinks, webProducts } from "./profile.ts";
  */
 export const siteUrl = hostsFor({ kind: "production" }).website;
 export const siteName = "Khanh Duy";
+/** The home page URL with its trailing slash: canonical, og:url, sitemap and JSON-LD agree on it. */
+export const homeUrl = `${siteUrl}/`;
 /** Name first, then what he does: the query people type is the name. */
 export const homeTitle = "Khanh Duy - Indie hacker";
 /** 140-160 characters and no platform names (owner rule): what he does, not where it runs. */
@@ -46,7 +48,7 @@ export function siteMeta(): MetaDescriptor[] {
 
 /** Title, description, canonical, robots, Open Graph and Twitter tags of one indexable page. */
 export function pageMeta({ title, description, path, imageAlt }: PageSeo): MetaDescriptor[] {
-  const url = `${siteUrl}${path === "/" ? "" : path}`;
+  const url = `${siteUrl}${path}`;
   const image = (name: string) => `${siteUrl}${path === "/" ? "" : path}/${name}`;
   const alt = imageAlt ?? title;
   return [
@@ -82,7 +84,7 @@ export function notFoundMeta(): MetaDescriptor[] {
     ...siteMeta(),
     { property: "og:title", content: siteName },
     { property: "og:description", content: defaultSeoDescription },
-    { property: "og:url", content: siteUrl },
+    { property: "og:url", content: `${siteUrl}/` },
     { property: "og:image", content: `${siteUrl}/opengraph-image` },
     { property: "og:image:type", content: "image/png" },
     { property: "og:image:width", content: "1200" },

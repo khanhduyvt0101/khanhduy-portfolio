@@ -8,7 +8,7 @@ export function loader() {
     .map((path) =>
       [
         "<url>",
-        `<loc>${siteUrl}${path === "/" ? "" : path}</loc>`,
+        `<loc>${siteUrl}${path}</loc>`,
         "<image:image>",
         `<image:loc>${siteUrl}/avatar.webp</image:loc>`,
         "</image:image>",

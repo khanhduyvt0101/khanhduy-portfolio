@@ -21,8 +21,8 @@ const tag = (tags: ReturnType<typeof pageMeta>, key: string) =>
 test("the home page is canonical on www with a website Open Graph and large Twitter card", () => {
   const tags = pageMeta({ title: "T", description: "D", path: "/", imageAlt: "A" });
   expect(siteUrl).toBe("https://www.khanhduy.com");
-  expect(tag(tags, "canonical")?.href).toBe("https://www.khanhduy.com");
-  expect(tag(tags, "og:url")?.content).toBe("https://www.khanhduy.com");
+  expect(tag(tags, "canonical")?.href).toBe("https://www.khanhduy.com/");
+  expect(tag(tags, "og:url")?.content).toBe("https://www.khanhduy.com/");
   expect(tag(tags, "og:image")?.content).toBe("https://www.khanhduy.com/opengraph-image");
   expect(tag(tags, "og:type")?.content).toBe("website");
   expect(tag(tags, "twitter:card")?.content).toBe("summary_large_image");
@@ -78,7 +78,8 @@ test("robots.txt allows crawling with the sitemap in production and disallows ev
 
 test("sitemap.xml lists the home page with the portrait; llms.txt lists every product", async () => {
   const xml = await sitemap().text();
-  expect(xml).toContain("<loc>https://www.khanhduy.com</loc>");
+  expect(xml).toContain("<loc>https://www.khanhduy.com/</loc>");
+  expect(xml).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}T/);
   expect(xml).toContain("<image:loc>https://www.khanhduy.com/avatar.webp</image:loc>");
   const text = await llms().text();
   expect(text).toMatch(/^# Khanh Duy\n/);
