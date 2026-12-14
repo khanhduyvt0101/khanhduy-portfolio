@@ -13,7 +13,7 @@ page). No database, API or secrets; one read-only KV (`STATUS`, live status). En
 | Live status | `lib/status.ts` (KV `status:v1`, 60 s edge cache, stale after 24 h); pushed by the Mac mini `~/.hermes/scripts/khanhduy-status-push.sh` |
 | Products, copy | `lib/profile.ts` |
 | SEO | `lib/seo.ts`, routes `robots-txt`, `sitemap-xml`, `llms-txt`; OG PNGs in `public/` |
-| Analytics (watch only, no third party) | `lib/telemetry.ts`, `lib/link-events.ts`, `components/watch-init.tsx`, privacy text `lib/privacy.ts` (`../../docs/analytics.md`) |
+| Analytics (watch only, no third party) | `lib/telemetry.ts`, `lib/link-events.ts`, `components/watch-init.tsx` (`../../docs/analytics.md`) |
 | Apex -> www, headers | `workers/app.ts`, `public/_headers` |
 | Deploy | `scripts/` (`preview`, `deploy:production`, `smoke`) |
 

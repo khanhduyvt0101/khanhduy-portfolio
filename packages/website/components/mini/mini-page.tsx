@@ -51,7 +51,8 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   const [live, setLive] = useState(false);
   const [booted, setBooted] = useState<string | null>(null);
   const [hover, setHover] = useState(false);
-  const [sound, setSound] = useState(false);
+  const [sound, setSound] = useState(true);
+  const soundOn = useRef(true);
   const [focus, setFocus] = useState<number | null>(null);
   const [ring, setRing] = useState<{ x: number; y: number } | null>(null);
   const [touched, setTouched] = useState(0);
@@ -92,6 +93,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
         .then((c) => {
           if (disposed) return c.dispose();
           ctl.current = c;
+          c.setSound(soundOn.current);
           if (pending.current) c.dock(pending.current);
           // QA hook (`?debug`): where each tile is on screen.
           if (new URLSearchParams(location.search).has("debug"))
@@ -179,6 +181,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   const toggleSound = () => {
     const next = !sound;
     setSound(next);
+    soundOn.current = next;
     ctl.current?.setSound(next);
   };
 

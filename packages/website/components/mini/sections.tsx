@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { privacyNote } from "~/lib/privacy.ts";
 import { developerProjects } from "~/lib/profile.ts";
 import { isStale, type Status, type StatusApp, shortDate } from "~/lib/status.ts";
 import { bootsOn, type MiniApp, miniApps } from "./apps.ts";
@@ -188,9 +187,6 @@ export function MiniFooter({ status, now }: Live): ReactNode {
           {isStale(status, now) ? "." : `, up ${status.uptimeDays} ${status.uptimeDays === 1 ? "day" : "days"}.`}
         </p>
       ) : null}
-      <p className="foot-privacy" id="privacy">
-        <strong>Privacy.</strong> {privacyNote}
-      </p>
       <p className="foot-sign">Khanh Duy · Ho Chi Minh City</p>
     </footer>
   );

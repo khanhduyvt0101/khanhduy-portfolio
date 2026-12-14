@@ -1,6 +1,7 @@
 /**
- * Opt-in sound, all synthesised (no files): a glassy aluminium clack scaled by impact force, a soft click when a tile
- * seats on the Mac mini, and a faint rain bed (filtered noise). Nothing plays until the visitor turns the speaker on.
+ * Sound, all synthesised (no files): a glassy aluminium clack scaled by impact force, a soft click when a tile
+ * seats on the Mac mini, and a faint rain bed (filtered noise). On by default (owner decision); browsers keep audio
+ * suspended until the first pointer or key gesture, so the context resumes on that gesture. The speaker turns it off.
  */
 
 export interface Sound {
@@ -9,6 +10,8 @@ export interface Sound {
   seat(): void;
   boot(): void;
 }
+
+const gestures = ["pointerdown", "keydown", "touchend"] as const;
 
 export function createSound(): Sound {
   let ctx: AudioContext | null = null;
@@ -73,6 +76,13 @@ export function createSound(): Sound {
       if (next) {
         void c.resume();
         startRain();
+        if (c.state !== "running") {
+          const unlock = () => {
+            void c.resume();
+            if (c.state === "running") for (const e of gestures) removeEventListener(e, unlock, true);
+          };
+          for (const e of gestures) addEventListener(e, unlock, { capture: true, passive: true });
+        }
       }
       master?.gain.setTargetAtTime(next ? 0.9 : 0, c.currentTime, 0.08);
     },
