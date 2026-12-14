@@ -34,8 +34,9 @@ float beads(vec2 uv, float t) {
   vec2 id = floor(g);
   vec2 f = fract(g) - 0.5;
   float h = hash12(id);
+  if (hash12(id + 5.3) > 0.42) return 0.0;
   vec2 off = vec2(hash12(id + 7.1), hash12(id + 3.7)) - 0.5;
-  float r = mix(0.08, 0.3, hash12(id + 1.3));
+  float r = mix(0.06, 0.34, pow(hash12(id + 1.3), 2.0));
   float life = fract(t * mix(0.03, 0.09, h) + h);
   float fade = smoothstep(0.0, 0.08, life) * smoothstep(1.0, 0.7, life);
   float d = length(f - off * 0.5);
@@ -65,7 +66,8 @@ float height(vec2 uv, out float trail) {
   vec2 s = sliders(uv, uTime);
   vec2 s2 = sliders(uv * 1.7 + 0.31, uTime * 0.8);
   trail = max(s.y, s2.y * 0.7);
-  return max(max(beads(uv, uTime), s.x), s2.x * 0.8);
+  float b = max(beads(uv, uTime), beads(uv * 0.53 + 0.17, uTime * 0.7) * 0.9);
+  return max(max(b, s.x), s2.x * 0.8);
 }
 
 void main() {
@@ -98,7 +100,7 @@ export function createRainGlass(outside: THREE.Texture) {
     uTime: { value: 0 },
     uAspect: { value: 1.6 },
     uLight: { value: 1 },
-    uFog: { value: 4.5 },
+    uFog: { value: 3.2 },
   };
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: vertex, fragmentShader: fragment });
   return { material, uniforms };

@@ -63,14 +63,14 @@ function sweptBody(): { side: THREE.BufferGeometry; lidInset: number } {
     prev = o;
     for (const [inset, y] of prof) {
       pos.push(o.x - o.nx * inset, y, o.z - o.nz * inset);
-      uv.push(arc / 0.05, y / 0.05);
+      uv.push(arc / 0.025, y / 0.025);
     }
   }
   const m = prof.length;
   for (let i = 0; i < RING; i++) {
     const a = i * m;
     const b = ((i + 1) % RING) * m;
-    for (let j = 0; j < m - 1; j++) idx.push(a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1);
+    for (let j = 0; j < m - 1; j++) idx.push(a + j, a + j + 1, b + j, a + j + 1, b + j + 1, b + j);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -95,8 +95,8 @@ function cap(half: number, y: number, up: boolean): THREE.BufferGeometry {
   const p = g.getAttribute("position");
   const uvs = new Float32Array(p.count * 2);
   for (let i = 0; i < p.count; i++) {
-    uvs[i * 2] = p.getX(i) / 0.05;
-    uvs[i * 2 + 1] = p.getZ(i) / 0.05;
+    uvs[i * 2] = p.getX(i) / 0.025;
+    uvs[i * 2 + 1] = p.getZ(i) / 0.025;
   }
   g.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   return g;
@@ -144,7 +144,7 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
     roughness: 0.35,
     roughnessMap: maps.roughness,
     normalMap: maps.normal,
-    normalScale: new THREE.Vector2(0.18, 0.18),
+    normalScale: new THREE.Vector2(0.05, 0.05),
     specularIntensity: 1,
     envMapIntensity: 1,
   });

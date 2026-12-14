@@ -50,6 +50,7 @@ const finalShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     toneMappingExposure: { value: 1 },
+    uExposure: { value: 1 },
     uWhite: { value: 0 },
     uWhiteColor: { value: new THREE.Color(1, 1, 1) },
     uBlack: { value: 0 },
@@ -63,8 +64,8 @@ varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: /* glsl */ `
 #include <tonemapping_pars_fragment>
-#include <colorspace_pars_fragment>
 uniform sampler2D tDiffuse;
+uniform float uExposure;
 uniform float uWhite;
 uniform vec3 uWhiteColor;
 uniform float uBlack;
@@ -76,10 +77,14 @@ varying vec2 vUv;
 float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 void main() {
   vec3 hdr = texture2D(tDiffuse, vUv).rgb;
-  vec3 col = AgXToneMapping(hdr);
-  // Grade: lift the shadows towards teal, keep highlights warm.
+  vec3 col = AgXToneMapping(hdr * uExposure);
+  // AgX "punchy" look: AgX alone is flat and greys the screenshots; restore contrast and saturation.
+  col = pow(max(col, 0.0), vec3(1.22));
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col += vec3(-0.004, 0.006, 0.012) * (1.0 - smoothstep(0.0, 0.35, l));
+  col = max(vec3(0.0), l + (col - l) * 1.25);
+  l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  // Grade: lift the shadows towards teal, keep highlights warm.
+  col += vec3(-0.0004, 0.0008, 0.0016) * (1.0 - smoothstep(0.0, 0.2, l));
   vec2 q = vUv - 0.5;
   q.x *= uResolution.x / uResolution.y;
   col *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));
@@ -126,7 +131,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
 
   const tex = await loadSceneTextures();
@@ -183,6 +188,8 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
   const right = new THREE.Vector3();
   const up = new THREE.Vector3();
   const focusPoint = new THREE.Vector3();
+  const miniFront = new THREE.Vector3(0.02, 0.025, 0.055);
+  let focusDistance = 1;
 
   /** Points the camera for sample `i` of `n`: sub-pixel jitter and a point on the lens. */
   function aim(i: number, n: number, aperturePerMetre: number) {
@@ -195,7 +202,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       camera.updateProjectionMatrix();
       return;
     }
-    const focus = pose.pos.distanceTo(pose.target);
+    const focus = focusDistance;
     fwd.subVectors(pose.target, pose.pos).normalize();
     right.setFromMatrixColumn(camera.matrixWorld, 0);
     up.setFromMatrixColumn(camera.matrixWorld, 1);
@@ -234,6 +241,9 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       room.update({ led: j.led, ambient: j.ambient, dawn, time });
       corridor.update(time);
       paths[j.shot].at(j.local, pose);
+      // Focus: the machine in the room (never past it), the look-at point elsewhere.
+      focusDistance = pose.pos.distanceTo(pose.target);
+      if (j.shot === "room") focusDistance = Math.min(focusDistance, pose.pos.distanceTo(miniFront));
       // Near plane follows the subject: millimetres at the LED, centimetres elsewhere.
       camera.near = j.shot === "corridor" ? 0.02 : Math.max(0.0002, pose.pos.distanceTo(pose.target) * 0.02);
       camera.near = Math.min(camera.near, 0.005);
@@ -266,7 +276,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       u.uWhiteColor.value.set(j.shot === "corridor" && j.local > 0.5 ? 0xfff6ec : dawn ? 0xfff6ec : 0xe9ffef);
       u.uBlack.value = j.black;
       u.uSeed.value = Math.floor(time * 30) % 997;
-      u.toneMappingExposure.value = dawn ? 1.05 : 1.0;
+      u.uExposure.value = j.shot === "corridor" ? 3.4 : dawn ? 2.8 : 3.2;
       renderer.setRenderTarget(null);
       finalQuad.render(renderer);
     },

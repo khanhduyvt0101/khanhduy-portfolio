@@ -74,8 +74,8 @@ const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 /** Room: the hero framing, then the push-in that ends inside the LED at `led`. */
 export function roomPath(led: V3, portrait: boolean): KeyedPath {
-  const hero: V3 = portrait ? [0.25, 0.23, 0.62] : [0.29, 0.135, 0.42];
-  const heroTarget: V3 = portrait ? [0.0, 0.11, -0.05] : [0.005, 0.03, 0.0];
+  const hero: V3 = portrait ? [0.22, 0.12, 0.66] : [0.27, 0.098, 0.43];
+  const heroTarget: V3 = portrait ? [0.0, 0.16, -0.1] : [0.0, 0.072, -0.08];
   const fov = portrait ? 46 : 30;
   return new KeyedPath([
     { u: 0, pos: add(hero, [0.012, 0.004, 0.02]), target: heroTarget, fov },

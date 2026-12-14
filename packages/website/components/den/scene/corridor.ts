@@ -71,7 +71,8 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
   // Heatsink fins across the ceiling, and the cap above them.
   const finGap = 0.07;
   const finCount = Math.floor(len / finGap);
-  const fins = new THREE.InstancedMesh(new THREE.BoxGeometry(hw * 2 + 0.3, 0.32, 0.01), alu, finCount);
+  const finMat = new THREE.MeshPhysicalMaterial({ color: 0xc4c7cc, metalness: 1, roughness: 0.34 });
+  const fins = new THREE.InstancedMesh(new THREE.BoxGeometry(hw * 2 + 0.3, 0.32, 0.01), finMat, finCount);
   for (let i = 0; i < finCount; i++)
     fins.setMatrixAt(i, new THREE.Matrix4().makeTranslation(0, H - 0.16, z0 - i * finGap));
   const roof = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.4, 0.05, len), darkAlu);
@@ -86,11 +87,18 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
     scene.add(s);
   }
   const slot = new THREE.Mesh(
-    new THREE.BoxGeometry(0.05, 0.01, len),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.6), toneMapped: false }),
+    new THREE.BoxGeometry(0.12, 0.01, len),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 3.1, 3.3), toneMapped: false }),
   );
   slot.position.set(0, H - 0.33, (z0 + exitZ) / 2);
   scene.add(slot);
+  // The slot's light: long rect lights pointing down (soft streaks on the milled floor and panels).
+  for (let k = 0; k < 4; k++) {
+    const l = new THREE.RectAreaLight(0xdfe8ff, 5, 0.12, len / 4);
+    l.position.set(0, H - 0.34, z0 - (len / 4) * (k + 0.5));
+    l.rotation.x = -Math.PI / 2;
+    scene.add(l);
+  }
 
   // The exit: a bright opening at the end (dawn white-out).
   const exit = new THREE.Mesh(
@@ -165,9 +173,36 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
   });
 
   // Reflections: the corridor itself, seen from its middle.
+  // Plus brighter stand-ins that only the reflections see: long ceiling softboxes and a glow per bay.
+  const extras = new THREE.Group();
+  const soft = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.65, 1.8), side: THREE.DoubleSide });
+  for (const x of [-0.9, 0.9]) {
+    const box = new THREE.Mesh(new THREE.PlaneGeometry(0.5, len), soft);
+    box.rotation.x = Math.PI / 2;
+    box.position.set(x, H - 0.05, (z0 + exitZ) / 2);
+    extras.add(box);
+  }
+  BAYS.forEach((bay, i) => {
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 1.6),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(bay.world[1]).multiplyScalar(2.5), side: THREE.DoubleSide }),
+    );
+    glow.position.set(baySide(i) * (hw + 0.2), 1.3, bayZ(i));
+    glow.rotation.y = Math.PI / 2;
+    extras.add(glow);
+  });
+  const floorGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(hw * 2, len),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.06, 0.07), side: THREE.DoubleSide }),
+  );
+  floorGlow.rotation.x = -Math.PI / 2;
+  floorGlow.position.set(0, 0.01, (z0 + exitZ) / 2);
+  extras.add(floorGlow);
+  scene.add(extras);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const env = pmrem.fromScene(scene, 0.03, 0.05, 80, { size: 256, position: new THREE.Vector3(0, CORRIDOR.eye, -20) });
   pmrem.dispose();
+  scene.remove(extras);
   scene.environment = env.texture;
   scene.environmentIntensity = 0.9;
 

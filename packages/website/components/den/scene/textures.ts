@@ -141,13 +141,13 @@ function toTexture(c: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
 export function walnutPlaceholder(): THREE.CanvasTexture {
   const { c, ctx } = canvas(1024, 512);
   const r = rng(21);
-  ctx.fillStyle = "#2a1810";
+  ctx.fillStyle = "#3b2416";
   ctx.fillRect(0, 0, 1024, 512);
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 700; i++) {
     const y = r() * 512;
-    const wob = r() * 6;
-    ctx.strokeStyle = `rgba(${r() < 0.5 ? "12,6,3" : "90,55,32"},${0.05 + r() * 0.12})`;
-    ctx.lineWidth = 0.5 + r() * 2.5;
+    const wob = r() * 8;
+    ctx.strokeStyle = `rgba(${r() < 0.6 ? "14,7,3" : "110,70,40"},${0.12 + r() * 0.25})`;
+    ctx.lineWidth = 1 + r() * 5;
     ctx.beginPath();
     for (let x = 0; x <= 1024; x += 32) ctx.lineTo(x, y + Math.sin(x / 120 + i) * wob);
     ctx.stroke();
@@ -175,9 +175,9 @@ export function windowPlaceholder(layer: WindowLayer, dawn: boolean): THREE.Canv
       sky.addColorStop(0.6, "#d9a3b4");
       sky.addColorStop(1, "#f3c7a0");
     } else {
-      sky.addColorStop(0, "#05080f");
-      sky.addColorStop(0.65, "#1b1830");
-      sky.addColorStop(1, "#3a2430");
+      sky.addColorStop(0, "#0a1020");
+      sky.addColorStop(0.6, "#2c2448");
+      sky.addColorStop(1, "#6a3448");
     }
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, W, H);
@@ -198,11 +198,11 @@ export function windowPlaceholder(layer: WindowLayer, dawn: boolean): THREE.Canv
       const w = 160 + r() * 120;
       const h = H * (0.45 + r() * 0.3);
       const top = H - h;
-      ctx.fillStyle = dawn ? "#6d6a78" : "#120f14";
+      ctx.fillStyle = dawn ? "#8d8798" : "#1c1820";
       ctx.fillRect(x, top, w - 6, h);
       for (let fy = top + 30; fy < H - 60; fy += 70)
         for (let fx = x + 18; fx < x + w - 40; fx += 52) {
-          const lit = !dawn && r() < 0.55;
+          const lit = !dawn && r() < 0.65;
           ctx.fillStyle = lit ? (r() < 0.7 ? "#ffb86b" : "#7fe7e0") : dawn ? "#8a8794" : "#1d1a20";
           ctx.fillRect(fx, fy, 30, 40);
         }
@@ -244,7 +244,9 @@ export function bayWorldPlaceholder(colors: [string, string]): THREE.CanvasTextu
   ctx.fillRect(0, 0, 512, 256);
   const r = rng(colors[0].length * 31 + colors[1].charCodeAt(1));
   for (let i = 0; i < 40; i++) {
-    const rad = ctx.createRadialGradient(r() * 512, r() * 256, 0, r() * 512, r() * 256, 30 + r() * 90);
+    const cx = r() * 512;
+    const cy = r() * 256;
+    const rad = ctx.createRadialGradient(cx, cy, 0, cx, cy, 30 + r() * 90);
     rad.addColorStop(0, "rgba(255,240,220,0.35)");
     rad.addColorStop(1, "rgba(255,240,220,0)");
     ctx.fillStyle = rad;

@@ -26,8 +26,9 @@ export interface Room {
   dispose(): void;
 }
 
-function layerPlane(tex: THREE.Texture, w: number, h: number, y: number, z: number, x = 0) {
+function layerPlane(tex: THREE.Texture, w: number, h: number, y: number, z: number, x = 0, gain = 1) {
   const m = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
+  m.color.setScalar(gain);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
   mesh.position.set(x, y, z);
   return mesh;
@@ -40,7 +41,7 @@ function envScene(tex: Record<WindowLayer, THREE.Texture>, dawn: boolean): THREE
   const w = WINDOW.x1 - WINDOW.x0;
   const h = WINDOW.y1 - WINDOW.y0;
   const cy = (WINDOW.y0 + WINDOW.y1) / 2;
-  const gain = dawn ? 2.2 : 3.2;
+  const gain = dawn ? 3 : 2.4;
   for (const [layer, z] of [
     ["far", WINDOW.z - 0.05],
     ["mid", WINDOW.z - 0.03],
@@ -53,7 +54,10 @@ function envScene(tex: Record<WindowLayer, THREE.Texture>, dawn: boolean): THREE
   // Ceiling bounce and a dim strip from the door behind the camera: gives the lid a gradient to reflect.
   const bounce = new THREE.Mesh(
     new THREE.PlaneGeometry(2.4, 1.6),
-    new THREE.MeshBasicMaterial({ color: dawn ? 0x1d2230 : 0x0b0b10, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({
+      color: dawn ? new THREE.Color(0.5, 0.55, 0.7) : new THREE.Color(0.16, 0.15, 0.2),
+      side: THREE.DoubleSide,
+    }),
   );
   bounce.rotation.x = Math.PI / 2;
   bounce.position.set(0, 1.6, 0);
@@ -62,13 +66,49 @@ function envScene(tex: Record<WindowLayer, THREE.Texture>, dawn: boolean): THREE
     new THREE.MeshBasicMaterial({ color: dawn ? 0x2a2a30 : 0x1a120c, side: THREE.DoubleSide }),
   );
   door.position.set(-0.8, 0.7, 2.2);
+  // The room behind the camera, faintly lit by the window: keeps the front faces dark grey, not void.
+  const backWall = new THREE.Mesh(
+    new THREE.PlaneGeometry(4, 2.4),
+    new THREE.MeshBasicMaterial({
+      color: dawn ? new THREE.Color(0.3, 0.3, 0.36) : new THREE.Color(0.09, 0.07, 0.06),
+      side: THREE.DoubleSide,
+    }),
+  );
+  backWall.position.set(0, 0.8, 1.8);
+  // A tall soft strip off to the right (a lit doorway): the long specular streak down the corners.
+  const strip = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.25, 1.6),
+    new THREE.MeshBasicMaterial({
+      color: dawn ? new THREE.Color(2.4, 2.4, 2.6) : new THREE.Color(1.8, 1.25, 0.85),
+      side: THREE.DoubleSide,
+    }),
+  );
+  strip.position.set(1.4, 0.7, 0.9);
+  strip.lookAt(0, 0.1, 0);
   // Neon spill from below the window (signs in the alley).
   const neon = new THREE.Mesh(
     new THREE.PlaneGeometry(1.4, 0.08),
     new THREE.MeshBasicMaterial({ color: dawn ? new THREE.Color(0.3, 0.3, 0.35) : new THREE.Color(4, 0.6, 1.4) }),
   );
   neon.position.set(0.2, WINDOW.y0 + 0.05, WINDOW.z - 0.02);
-  s.add(bounce, door, neon);
+  // Neon bounce on the walls around: coloured streaks for the sides of the machine.
+  const bands: [number, number, number, THREE.Color][] = dawn
+    ? []
+    : [
+        [-1.3, 0.35, 0.2, new THREE.Color(2.2, 0.25, 0.9)],
+        [1.5, 0.25, -0.3, new THREE.Color(0.2, 1.8, 1.7)],
+        [-0.6, 0.2, 1.7, new THREE.Color(1.6, 0.7, 0.2)],
+      ];
+  for (const [x, y, z, c] of bands) {
+    const b = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.12),
+      new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide }),
+    );
+    b.position.set(x, y, z);
+    b.lookAt(0, 0.03, 0);
+    s.add(b);
+  }
+  s.add(bounce, door, neon, backWall, strip);
   return s;
 }
 
@@ -100,14 +140,15 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   scene.add(shadow);
 
   // Desk: walnut with a satin clear coat that catches the window and the LED.
-  tex.walnut.repeat.set(2, 1);
+  tex.walnut.repeat.set(3, 1.5);
   const desk = new THREE.Mesh(
     new THREE.BoxGeometry(2.6, 0.04, 1.3),
     new THREE.MeshPhysicalMaterial({
       map: tex.walnut,
-      roughness: 0.48,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.16,
+      color: 0x6a5a52,
+      roughness: 0.55,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.12,
       envMapIntensity: 0.9,
     }),
   );
@@ -171,9 +212,9 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   const outside = new THREE.Scene();
   outside.background = new THREE.Color(0x000000);
   const layersOf = (t: Record<WindowLayer, THREE.Texture>) => [
-    layerPlane(t.far, 240, 120, 22, -90),
-    layerPlane(t.mid, 30, 15, -2.2, -11),
-    layerPlane(t.near, 7, 3.5, 1.2, -2.6),
+    layerPlane(t.far, 240, 120, 22, -90, 0, 2.2),
+    layerPlane(t.mid, 30, 15, 2.6, -11, 0, 2.6),
+    layerPlane(t.near, 7, 3.5, 1.2, -2.6, 0, 2.2),
   ];
   const night = layersOf(tex.window.night);
   const dawnLayers = layersOf(tex.window.dawn);
@@ -209,7 +250,11 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   moon.shadow.bias = -0.0004;
   const ledLight = new THREE.PointLight(LED_COLOR, 0, 0.6, 2);
   ledLight.position.copy(LED_LOCAL).add(new THREE.Vector3(0, 0, 0.004));
-  scene.add(warm, teal, moon, ledLight);
+  // A soft fill from front left (the room's own light): a gradient down the front face.
+  const fill = new THREE.RectAreaLight(0xffe0c4, 1, 0.7, 0.45);
+  fill.position.set(-0.4, 0.42, 0.6);
+  fill.lookAt(0, 0.03, 0);
+  scene.add(warm, teal, moon, ledLight, fill);
 
   return {
     scene,
@@ -226,9 +271,10 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
       scene.environmentIntensity = ambient * (dawn ? 1.3 : 1);
       warm.color.set(dawn ? 0xf2b7c4 : 0xff9a4a);
       teal.color.set(dawn ? 0x9cb8ff : 0x3fd6e0);
-      warm.intensity = ambient * (dawn ? 9 : 5);
-      teal.intensity = ambient * (dawn ? 9 : 4);
+      warm.intensity = ambient * (dawn ? 5 : 1.4);
+      teal.intensity = ambient * (dawn ? 5 : 2.0);
       moon.intensity = ambient * (dawn ? 1.4 : 0.35);
+      fill.intensity = ambient * (dawn ? 2 : 1.2);
       glass.uniforms.uTime.value = time;
       glass.uniforms.uLight.value = ambient * (dawn ? 1.1 : 1);
     },
