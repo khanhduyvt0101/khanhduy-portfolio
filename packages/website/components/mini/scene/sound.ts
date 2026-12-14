@@ -69,22 +69,41 @@ export function createSound(): Sound {
     src.start(t, Math.random() * 1.5, decay + 0.05);
   }
 
+  function apply(next: boolean) {
+    const c = ensure();
+    if (next) {
+      void c.resume();
+      startRain();
+      if (c.state !== "running") {
+        const unlock = () => {
+          void c.resume();
+          if (c.state === "running") for (const e of gestures) removeEventListener(e, unlock, true);
+        };
+        for (const e of gestures) addEventListener(e, unlock, { capture: true, passive: true });
+      }
+    }
+    master?.gain.setTargetAtTime(next ? 0.9 : 0, c.currentTime, 0.08);
+  }
+
+  // Building the context and its noise buffer costs a few frames on a phone: before any user gesture nothing could
+  // play anyway, so it waits for the first one instead of landing in the middle of the opening.
+  let armed = false;
   return {
     setOn(next) {
       on = next;
-      const c = ensure();
-      if (next) {
-        void c.resume();
-        startRain();
-        if (c.state !== "running") {
-          const unlock = () => {
-            void c.resume();
-            if (c.state === "running") for (const e of gestures) removeEventListener(e, unlock, true);
-          };
-          for (const e of gestures) addEventListener(e, unlock, { capture: true, passive: true });
-        }
+      const nav = navigator as Navigator & { userActivation?: { hasBeenActive: boolean } };
+      if (!ctx && !nav.userActivation?.hasBeenActive) {
+        if (!next || armed) return;
+        armed = true;
+        const first = () => {
+          for (const e of gestures) removeEventListener(e, first, true);
+          if (on) apply(true);
+        };
+        for (const e of gestures) addEventListener(e, first, { capture: true, passive: true });
+        return;
       }
-      master?.gain.setTargetAtTime(next ? 0.9 : 0, c.currentTime, 0.08);
+      if (!ctx && !next) return;
+      apply(next);
     },
     clack(force) {
       const level = Math.min(1.4, 0.12 + force / 40);

@@ -16,6 +16,8 @@ import { clamp01, easeInOut, easeOut, freeSpot, LIFT, MINI_TOP, visibleDesk } fr
 
 export interface Director {
   update(dt: number, now: number): boolean;
+  /** Start the opening: the tiles drop one after another (physics must be attached to `Stage` by now, if any). */
+  begin(now: number): void;
   dock(slug: string): void;
   eject(): void;
   focus(index: number | null): void;
@@ -33,9 +35,13 @@ interface Seq {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** Gap between two tiles of the opening drop, and how long a tile takes to scale in as it appears. */
+const STAGGER = 0.07;
+const GROW = 0.14;
 
 export function createDirector(s: Stage, o: MiniOptions): Director {
-  const { tiles, physics, camera, canvas } = s;
+  const { tiles, camera, canvas } = s;
+  let physics: Stage["physics"] = null;
   const bodies: (Body | null)[] = tiles.map(() => null);
   const rand = rng((Date.now() / 1000) | 0);
   const shots = new Map<string, Promise<HTMLImageElement>>();
@@ -54,9 +60,19 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
   let flare = 0;
   let flareTint = "#f4f7ff";
   let focused: number | null = null;
-  let started = false;
+  let begun = false;
   let autoAt = 0;
   let clock = 0;
+  /** Seconds (director clock) at which each tile appears; Infinity until the opening begins. */
+  const releaseAt = tiles.map(() => Number.POSITIVE_INFINITY);
+  const released = tiles.map(() => false);
+  /** An app asked for (key, list, hash change) before its tile landed: docked when the opening hands over. */
+  let wanted: number | null = null;
+  // Hidden until the opening: the first frame is the empty desk of the poster.
+  for (const t of tiles) {
+    t.group.visible = false;
+    t.shadow.visible = false;
+  }
 
   const miniPos = () => new THREE.Vector3(s.layout.mini.x, MINI_TOP, s.layout.mini.z);
   const shot = (app: MiniApp) => {
@@ -244,7 +260,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
   function pick(e: { clientX: number; clientY: number }, coarse: boolean): number | null {
     const r = toNdc(e);
     const hits = ray.intersectObjects(
-      tiles.map((t) => t.group),
+      tiles.filter((_, i) => released[i]).map((t) => t.group),
       true,
     );
     const name = hits[0]?.object.userData.tile as string | undefined;
@@ -254,6 +270,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     let best: number | null = null;
     let bestD = 40;
     tiles.forEach((t, i) => {
+      if (!released[i]) return;
       const v = t.group.position.clone().project(camera);
       const d = Math.hypot(
         ((v.x + 1) / 2) * r.width + r.left - e.clientX,
@@ -353,40 +370,66 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
 
   return {
     relayout(turned) {
-      if (!turned && started) return;
+      // Before the opening there is nothing on the desk; after it, a rotation re-deals the landed tiles.
+      if (!turned || !begun) return;
       tiles.forEach((_, i) => {
-        spawn(i, !started);
+        if (released[i]) spawn(i, false);
       });
-      if (!started) {
-        started = true;
-        autoAt = performance.now() + (s.reduced ? 600 : 2300);
-      }
+      s.wake(3);
+    },
+    begin(now) {
+      if (begun) return;
+      begun = true;
+      physics = s.physics;
+      const gap = s.reduced || !physics ? 0 : STAGGER;
+      tiles.forEach((_, i) => {
+        releaseAt[i] = clock + i * gap;
+      });
+      autoAt = now + (s.reduced ? 600 : (tiles.length * gap + 1.7) * 1000);
       s.wake(3);
     },
     update(dt, now) {
       clock += dt;
+      // The opening drop: each tile appears above its spot (scaling in over a few frames) and falls.
+      let dropping = false;
+      tiles.forEach((t, i) => {
+        if (!released[i] && clock >= (releaseAt[i] as number)) {
+          released[i] = true;
+          spawn(i, true);
+          t.group.visible = true;
+          t.shadow.visible = true;
+        }
+        const age = clock - (releaseAt[i] as number);
+        if (released[i] && age < GROW + 0.05) {
+          t.group.scale.setScalar(0.7 + 0.3 * easeOut(clamp01(age / GROW)));
+          dropping = true;
+        }
+        if (begun && !released[i]) dropping = true;
+      });
       if (autoAt && now >= autoAt && tiles.length) {
         autoAt = 0;
-        const first = o.initial ? s.apps.findIndex((a) => a.slug === o.initial) : -1;
+        const first = wanted ?? (o.initial ? s.apps.findIndex((a) => a.slug === o.initial) : -1);
+        wanted = null;
         dockIndex(first >= 0 ? first : Math.floor(rand() * tiles.length));
       }
       runSeq(dt);
-      let busy = !!held || !!seq || hover || flare > 0.02;
-      if (physics) {
-        const alpha = physics.advance(dt, now, (_b, f) => s.sound.clack(f));
-        busy = busy || physics.awake();
+      let busy = !!held || !!seq || hover || flare > 0.02 || dropping;
+      const world = physics;
+      if (world) {
+        const alpha = world.advance(dt, now, (_b, f) => s.sound.clack(f));
+        busy = busy || world.awake();
         tiles.forEach((t, i) => {
           const b = bodies[i];
           if (!b) return;
-          physics.pose(b, alpha, tmpP, tmpQ);
+          world.pose(b, alpha, tmpP, tmpQ);
           t.group.position.copy(tmpP);
           t.group.quaternion.copy(tmpQ);
           if (b.mode === "free" && (tmpP.y < -0.15 || !Number.isFinite(tmpP.y))) spawn(i, false);
           // A tile that settles glass-down flips itself over after a beat (its icon must face up).
-          if (b.mode === "free" && physics.speed(b) < 0.03 && UP.clone().applyQuaternion(tmpQ).y < -0.4) {
+          if (b.mode === "free" && world.speed(b) < 0.03 && UP.clone().applyQuaternion(tmpQ).y < -0.4) {
             if (!b.lastClack || now - b.lastClack > 900) {
               b.lastClack = now;
-              physics.kick(b, new THREE.Vector3(0, 0.95, 0), new THREE.Vector3((rand() < 0.5 ? -1 : 1) * 15, 0, 0));
+              world.kick(b, new THREE.Vector3(0, 0.95, 0), new THREE.Vector3((rand() < 0.5 ? -1 : 1) * 15, 0, 0));
             }
           }
           // A tile thrown onto the Mac mini that comes to rest there docks itself.
@@ -397,7 +440,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
             tmpP.y > MINI_TOP &&
             Math.abs(tmpP.x - m.x) < 0.07 &&
             Math.abs(tmpP.z - m.z) < 0.07 &&
-            physics.speed(b) < 0.2
+            world.speed(b) < 0.2
           )
             dockIndex(i);
         });
@@ -424,6 +467,11 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     dock(slug) {
       const i = s.apps.findIndex((a) => a.slug === slug);
       if (i < 0) return;
+      if (!released.every(Boolean)) {
+        // Still dropping: dock it as soon as the opening hands over.
+        wanted = i;
+        return;
+      }
       autoAt = 0;
       dockIndex(i);
     },
@@ -439,7 +487,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
       focused = i;
       s.wake(1);
     },
-    tilePosition: (i) => (i === -1 ? miniPos() : (tiles[i]?.group.position ?? null)),
+    tilePosition: (i) => (i === -1 ? miniPos() : released[i] ? (tiles[i]?.group.position ?? null) : null),
     dispose() {
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);

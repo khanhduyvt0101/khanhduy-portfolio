@@ -208,7 +208,8 @@ export async function createPhysics(): Promise<Physics> {
     advance(dt, now, onImpact) {
       acc += Math.min(dt, 0.1);
       let steps = 0;
-      while (acc >= STEP && steps < 8) {
+      // Up to 12 steps (0.1 s) per frame: a slow frame is caught up instead of slowing the world down.
+      while (acc >= STEP && steps < 12) {
         for (const b of bodies) {
           b.prev.p.copy(b.curr.p);
           b.prev.q.copy(b.curr.q);
@@ -228,7 +229,7 @@ export async function createPhysics(): Promise<Physics> {
         acc -= STEP;
         steps++;
       }
-      if (steps === 8) acc = 0;
+      if (steps === 12) acc = 0;
       return acc / STEP;
     },
     pose(b, alpha, outP, outQ) {

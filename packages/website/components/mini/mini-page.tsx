@@ -54,13 +54,16 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   const [sound, setSound] = useState(true);
   const soundOn = useRef(true);
   const [focus, setFocus] = useState<number | null>(null);
-  const [ring, setRing] = useState<{ x: number; y: number } | null>(null);
+  const ringRef = useRef<HTMLSpanElement>(null);
   const [touched, setTouched] = useState(0);
   const [shareNote, setShareNote] = useState("");
   const pending = useRef<string | null>(null);
 
   // Tier, then the engine (code-split: three.js, the scene and Rapier load only here).
   useEffect(() => {
+    // `#apps` and other anchors keep their target; anything else (no hash, an app deep link) opens at the desk.
+    const target = location.hash.slice(1);
+    if (!target || !document.getElementById(target)) scrollTo(0, 0);
     const t = detectTier();
     setTier(t);
     if (t === "none" || !canvasRef.current) return;
@@ -120,12 +123,11 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           console.error(error);
           setTier("none");
         });
-    // Let the poster and the HTML paint first.
-    const idle = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number })
-      .requestIdleCallback;
-    if (idle) idle(start, { timeout: 600 });
-    else setTimeout(start, 120);
+    // Right after the poster and the HTML have painted (not on idle: an idle callback fires at a different moment
+    // on every load, which made the opening differ between a first visit and a reload).
+    const raf = requestAnimationFrame(() => setTimeout(start, 0));
     return () => {
+      cancelAnimationFrame(raf);
       disposed = true;
       ctl.current?.dispose();
       ctl.current = null;
@@ -165,13 +167,21 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
     return () => window.removeEventListener("keydown", onKey);
   }, [boot, eject]);
 
-  // The keyboard focus ring follows the focused tile on screen.
+  // The keyboard focus ring follows the focused tile on screen: written straight to the element each frame (no React
+  // render per frame).
   useEffect(() => {
     ctl.current?.focus(focus);
-    if (focus === null) return setRing(null);
+    const el = ringRef.current;
+    if (!el) return;
+    if (focus === null) {
+      el.hidden = true;
+      return;
+    }
     let raf = 0;
     const loop = () => {
-      setRing(ctl.current?.project(focus) ?? null);
+      const p = ctl.current?.project(focus) ?? null;
+      el.hidden = !p;
+      if (p) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
       raf = requestAnimationFrame(loop);
     };
     loop();
@@ -211,6 +221,8 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
 
   return (
     <div className="mini" data-live={live ? "" : undefined} data-part={part} data-tier={tier ?? "pending"}>
+      {/* A reload starts at the desk (the opening plays in view), not at the restored scroll position. */}
+      <script dangerouslySetInnerHTML={{ __html: 'history.scrollRestoration="manual"' }} />
       <section aria-label="Khanh Duy's desk" className="stage">
         <picture className="poster">
           <source media="(max-aspect-ratio: 41/50)" srcSet={`/mini/poster-${part}-p.avif`} type="image/avif" />
@@ -265,7 +277,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
                 </button>
               ))}
             </div>
-            {ring ? <span aria-hidden="true" className="ring" style={{ left: ring.x, top: ring.y }} /> : null}
+            <span aria-hidden="true" className="ring" hidden ref={ringRef} />
             <div className="card-dock">
               <AppCard app={app} live={{ status, now }} onEject={eject} />
             </div>

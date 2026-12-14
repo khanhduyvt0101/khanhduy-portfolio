@@ -57,7 +57,8 @@
 .canvas {
   display: block;
   opacity: 0;
-  transition: opacity 900ms ease;
+  /* The engine reads this duration: the opening drop starts when the fade is done. */
+  transition: opacity 700ms ease;
   touch-action: pan-y;
   -webkit-user-select: none;
   user-select: none;
@@ -70,6 +71,13 @@
 
 .mini[data-tier="none"] .canvas {
   display: none;
+}
+
+/* Below the fold: no layout or paint until it nears the viewport (the first load and scrolling stay light). */
+.apps,
+.foot {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1400px;
 }
 
 /* Soft edges: the HUD reads over the scene without boxes. */
@@ -228,9 +236,8 @@
 .btn-glass,
 .btn-ghost {
   color: var(--led);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(16px) saturate(1.5);
-  backdrop-filter: blur(16px) saturate(1.5);
+  /* Solid tint, no backdrop blur: a blur over the live canvas is recomputed on every canvas frame and while scrolling. */
+  background: rgba(18, 20, 26, 0.78);
 }
 
 .mini .btn-primary {
@@ -253,9 +260,7 @@
   padding: 12px 20px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: rgba(18, 20, 26, 0.8);
   font-size: 15px;
   font-weight: 500;
   white-space: nowrap;
@@ -314,6 +319,8 @@
   z-index: 2;
   width: 76px;
   height: 76px;
+  left: 0;
+  top: 0;
   margin: -38px 0 0 -38px;
   border-radius: 24px;
   border: 2px solid var(--led);

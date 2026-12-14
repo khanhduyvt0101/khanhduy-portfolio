@@ -13,7 +13,7 @@ import { createRoom, LIGHT } from "./room.ts";
 import { displayIdle, phoneIdle, setDockIcons, watchFace } from "./screens.ts";
 import { blobShadow } from "./shapes.ts";
 import { createSound } from "./sound.ts";
-import { createTile, type Tile, tileKit } from "./tiles.ts";
+import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
 import { cableGeometry, deviceColliders, glowTexture, visibleDesk, wallsFor } from "./util.ts";
 
 /**
@@ -64,23 +64,53 @@ export interface Stage {
   wake(seconds?: number): void;
 }
 
-const loader = new THREE.TextureLoader();
-const load = (url: string, srgb = true) =>
-  loader.loadAsync(url).then((t) => {
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
-    return t;
+/**
+ * Textures decode off the main thread: fetch, then `createImageBitmap` (an `<img>` decodes on the main thread when
+ * the renderer first uploads it, which stalled the first frames). WebGPU flips while copying (`flipY` is honoured for
+ * bitmaps); WebGL ignores `UNPACK_FLIP_Y` for bitmaps, so there the bitmap itself is decoded flipped.
+ */
+let flipInBitmap = false;
+async function load(url: string, srgb = true): Promise<THREE.Texture> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  const blob = await res.blob();
+  const bitmap = await createImageBitmap(blob, {
+    colorSpaceConversion: "none",
+    ...(flipInBitmap ? { imageOrientation: "flipY" as const } : {}),
   });
+  const t = new THREE.Texture(bitmap as unknown as HTMLImageElement);
+  t.flipY = !flipInBitmap;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
 const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
+/** Hand the main thread back between the heavy setup steps, so loading never blocks input or the poster. */
+const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
 
 export async function createMini(o: MiniOptions): Promise<MiniController> {
   const high = o.tier === "high";
   const reduced = o.tier === "reduced";
   const forceWebGL = new URLSearchParams(location.search).get("gl") === "webgl" || !("gpu" in navigator);
   const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL });
-  // Physics loads in parallel with the renderer and the textures (it is the largest download).
-  const physicsP = o.poster || reduced ? Promise.resolve(null) : import("./physics.ts").then((m) => m.createPhysics());
+  // Physics loads in parallel with the renderer and the textures (it is the largest download). The first frame never
+  // waits for it: the opening drop starts once it is ready (see `tick`).
+  let physicsDone = false;
+  const physicsP = (
+    o.poster || reduced
+      ? Promise.resolve(null)
+      : import("./physics.ts")
+          .then((m) => m.createPhysics())
+          .catch((error: unknown) => {
+            console.error(error);
+            return null;
+          })
+  ).finally(() => {
+    physicsDone = true;
+  });
   await renderer.init();
+  flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
   const L = LIGHT[o.part];
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = L.exposure;
@@ -97,11 +127,20 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     maybe("/mini/tex/rain-mask.webp", false),
     ...o.apps.map((a) => load(a.icon)),
   ]);
+  // The Dock on the idle display draws the icons upright in 2D: on WebGL the icon bitmaps are flipped, so it gets its
+  // own upright copies.
+  const dockIcons = flipInBitmap
+    ? await Promise.all(
+        icons.map((t) => createImageBitmap((t as THREE.Texture).image as ImageBitmap, { imageOrientation: "flipY" })),
+      )
+    : icons.map((t) => (t as THREE.Texture).image as ImageBitmap);
+  await breathe();
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050608);
   scene.environment = buildEnvironment(renderer, env, plate, o.part);
   scene.environmentIntensity = L.env;
+  await breathe();
 
   const room = createRoom({ walnut, leather, smudge, plate, rainNormal, rainMask }, o.part, high);
   scene.add(room.group);
@@ -114,6 +153,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     room.group.visible = false;
   }
 
+  await breathe();
   const bead = beadBlastMaps();
   for (const t of [bead.normal, bead.roughness]) t.repeat.set(4, 4);
   const mats = deviceMaterials(bead);
@@ -154,6 +194,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     return m;
   };
   const miniShadow = deviceShadow(0.24, 0.24, 0.85);
+  await breathe();
 
   const kit = tileKit(high, { ...bead, smudge }, blob);
   const tiles = o.poster ? [] : o.apps.map((a, i) => createTile(kit, icons[i] as THREE.Texture, a.slug));
@@ -176,15 +217,14 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     month: "long",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(now);
-  setDockIcons(icons.map((t) => (t as THREE.Texture).image as CanvasImageSource));
+  await breathe();
+  setDockIcons(dockIcons);
   display.screen.show(displayIdle(o.part, clock), true);
   iphone.screen.show(phoneIdle(clock, date), true);
   watch.screen.show(watchFace(clock, null), true);
 
-  // Compile every material's GPU pipeline before the first frame instead of stalling on it mid-animation.
-  await renderer.compileAsync(scene, camera).catch(() => undefined);
-  const physics = await physicsP;
-  let awakeUntil = performance.now() + 4000;
+  await breathe();
+  let awakeUntil = 0;
   const sound = createSound();
   const stage: Stage = {
     scene,
@@ -192,7 +232,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     layout: layoutFor(1, 1),
     tiles,
     apps: o.apps,
-    physics,
+    physics: null,
     mini,
     halo,
     screens: { display: display.screen, iphone: iphone.screen, watch: watch.screen },
@@ -203,6 +243,15 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     wake(seconds = 1.5) {
       awakeUntil = Math.max(awakeUntil, performance.now() + seconds * 1000);
     },
+  };
+
+  const envScene = new URLSearchParams(location.search).has("envscene")
+    ? (globalThis as { __envScene?: THREE.Scene }).__envScene
+    : null;
+  const render = () => {
+    if (envScene) return renderer.render(envScene, camera);
+    if (pipeline) pipeline.render();
+    else renderer.render(scene, camera);
   };
 
   let width = 0;
@@ -247,17 +296,37 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     mat?.position.set(l.portrait ? 0 : -0.07, 0, l.portrait ? -0.01 : 0.14);
     cable.geometry.dispose();
     cable.geometry = cableGeometry(l);
-    physics?.setStatics([...deviceColliders(l), ...wallsFor(visibleDesk(camera, l.safe))]);
+    stage.physics?.setStatics(statics());
     dir?.relayout(turned);
     room.lamp.shadow.needsUpdate = true;
     stage.wake(1);
   }
 
+  const statics = () => [...deviceColliders(stage.layout), ...wallsFor(visibleDesk(camera, stage.layout.safe))];
+
   let dir: Director | null = null;
   applyLayout();
+  // Compile every pipeline, then draw one warm-up frame with the tiles on the desk while the canvas is still fully
+  // transparent: texture uploads, mipmaps and the tiles' shadow pipelines happen here, not during the drop.
+  await renderer.compileAsync(scene, camera).catch(() => undefined);
+  await breathe();
+  tiles.forEach((t, i) => {
+    t.group.position.set(
+      stage.layout.mini.x + ((i % 4) - 1.5) * 0.09,
+      TILE_H / 2,
+      stage.layout.mini.z + 0.12 + (i >> 2) * 0.09,
+    );
+  });
+  render();
+  room.lamp.shadow.needsUpdate = true;
+  await breathe();
   const director = createDirector(stage, o);
   dir = director;
-  director.relayout(true);
+  void physicsP.then((p) => {
+    if (!p) return;
+    stage.physics = p;
+    p.setStatics(statics());
+  });
   const ro = new ResizeObserver(() => applyLayout());
   ro.observe(o.canvas);
 
@@ -277,6 +346,11 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   let last = performance.now();
   let frame = 0;
   let first = true;
+  // The opening: the first frame (an empty desk, the same frame as the poster) fades in over the poster, and only
+  // then, with physics ready, do the tiles drop. Timed on the clock, so it plays the same on every load.
+  const fadeMs = (parseFloat(getComputedStyle(o.canvas).transitionDuration) || 0) * 1000;
+  let beginAt = Infinity;
+  let begun = false;
   // Visible = at least 40% of the desk on screen; while the page scrolls the desk freezes unless something is moving,
   // so the GPU stays free for the compositor and scrolling stays smooth.
   let visible = true;
@@ -293,22 +367,21 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     scrollingUntil = performance.now() + 180;
   };
   window.addEventListener("scroll", onScroll, { passive: true });
-  const envScene = new URLSearchParams(location.search).has("envscene")
-    ? (globalThis as { __envScene?: THREE.Scene }).__envScene
-    : null;
-  const render = () => {
-    if (envScene) return renderer.render(envScene, camera);
-    if (pipeline) pipeline.render();
-    else renderer.render(scene, camera);
-  };
 
+  const debug = new URLSearchParams(location.search).has("debug");
   const tick = () => {
     raf = requestAnimationFrame(tick);
     const t = performance.now();
-    const dt = Math.min(0.05, (t - last) / 1000);
+    // Wall-clock time (a slow frame is caught up by physics, so the drop never slows down).
+    const dt = Math.min(0.1, (t - last) / 1000);
     last = t;
     frame++;
     if (!visible || document.hidden) return;
+    if (!begun && t >= beginAt && physicsDone) {
+      begun = true;
+      director.begin(t);
+      if (debug) (window as { __miniDrop?: number }).__miniDrop = t;
+    }
     const busy = director.update(dt, t);
     let moving = busy;
     for (const s of Object.values(stage.screens)) moving = s.update(dt) || moving;
@@ -317,13 +390,15 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     camera.lookAt(base.target);
     // On demand: full rate while anything moves, a slow breath for the LED when idle.
     if (!busy && t < scrollingUntil) return;
-    const awake = moving || t < awakeUntil;
+    const awake = moving || first || t < awakeUntil;
     if (!awake && frame % (high ? 6 : 10) !== 0) return;
     if (busy) room.lamp.shadow.needsUpdate = true;
     render();
     if (first) {
       first = false;
       o.onFirstFrame();
+      // Two frames for React to flip `data-live` and the browser to start the fade, then the fade itself.
+      beginAt = t + 34 + fadeMs;
     }
   };
   raf = requestAnimationFrame(tick);
