@@ -1,4 +1,4 @@
-/* The footer (components/mini/footer.tsx): contact call to action, three columns, signature bar, faint wordmark.
+/* The footer (components/mini/footer.tsx): contact call to action, three columns, signature bar.
    Night palette of mini.css; no backdrop blur; every target at least 44px. Only transform and opacity animate. */
 
 .foot {
@@ -242,7 +242,8 @@
 
 .foot-bar {
   margin-top: clamp(48px, 6vw, 88px);
-  padding: 16px 0 20px;
+  /* The page ends here: room below the bar, plus the home indicator on phones. */
+  padding: 16px 0 calc(clamp(24px, 3vw, 40px) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -289,22 +290,6 @@
   .foot-sig {
     justify-self: start;
   }
-}
-
-/* The faint wordmark: clipped by the page bottom, decoration only. */
-.foot-mark {
-  margin: 0;
-  height: 0.62em;
-  overflow: hidden;
-  font-size: clamp(64px, 16vw, 300px);
-  font-weight: 700;
-  letter-spacing: -0.05em;
-  line-height: 0.82;
-  text-align: center;
-  white-space: nowrap;
-  color: rgba(244, 247, 255, 0.045);
-  user-select: none;
-  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -199,9 +199,6 @@ export function MiniFooter({ status, now: served }: { status: Status | null; now
           </a>
         </div>
       </div>
-      <p aria-hidden="true" className="foot-mark">
-        Khanh Duy
-      </p>
     </footer>
   );
 }
