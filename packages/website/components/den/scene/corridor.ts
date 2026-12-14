@@ -165,7 +165,9 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
     const ledDot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 12), led);
     ledDot.position.set(0, -h / 2 - 0.16, 0);
     group.add(screen, box, ledDot);
-    group.position.set(s * (hw + 0.35), CORRIDOR.eye - 0.05, z);
+    // Out in front of the opening, so the near cheek never cuts the screenshot.
+    group.position.set(s * (hw - 0.2), CORRIDOR.eye - 0.05, z - 0.25);
+    group.scale.setScalar(0.85);
     // Face across the corridor, turned 30 degrees towards the camera that comes from +z.
     group.rotation.y = s > 0 ? -Math.PI / 2 + Math.PI / 6 : Math.PI / 2 - Math.PI / 6;
     scene.add(group);
@@ -185,7 +187,12 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
   BAYS.forEach((bay, i) => {
     const glow = new THREE.Mesh(
       new THREE.PlaneGeometry(2.4, 1.6),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(bay.world[1]).multiplyScalar(2.5), side: THREE.DoubleSide }),
+      // The bay's own still (E1-E7) as the light the metal reflects, tinted towards its key colour.
+      new THREE.MeshBasicMaterial({
+        map: tex.worlds[i] ?? null,
+        color: new THREE.Color(bay.world[1]).lerp(new THREE.Color(1, 1, 1), 0.6).multiplyScalar(3),
+        side: THREE.DoubleSide,
+      }),
     );
     glow.position.set(baySide(i) * (hw + 0.2), 1.3, bayZ(i));
     glow.rotation.y = Math.PI / 2;

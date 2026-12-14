@@ -5,10 +5,11 @@
  *
  *   bun scripts/render-film.ts --url http://localhost:5173/ --out <dir> [--frames 240] [--w 1920 --h 1080]
  *        [--portrait] [--spp 16] [--name film-draft-1080p] [--stills hero=0.1,push=0.27,bay=0.47,dawn=0.97]
- *        [--headed] [--keep]
+ *        [--headed] [--keep] [--crf 22] [--review]
  *
  * Writes PNG frames to <out>/<name>-frames/, then <name>.mp4 (H.264, -g 8), <name>-av1.mp4 (SVT-AV1, -g 8) and
- * <name>-intra.mp4 (H.264 all-intra, for the currentTime fallback), and deletes the PNGs unless --keep.
+ * <name>-intra.mp4 (H.264 all-intra, for the currentTime fallback), and deletes the PNGs unless --keep. --review writes
+ * only <name>.mp4 (H.264 at --crf) for a quick look.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -38,6 +39,8 @@ function args() {
     stills: get("stills"),
     headed: has("headed"),
     keep: has("keep"),
+    crf: get("crf", "22") as string,
+    review: has("review"),
     port: Number(get("port", "9333")),
   };
 }
@@ -170,10 +173,11 @@ function ffmpeg(argv: string[]) {
   if (r.status !== 0) throw new Error(`ffmpeg failed: ${argv.join(" ")}`);
 }
 
-function encode(dir: string, out: string, name: string) {
+function encode(dir: string, out: string, name: string, crf: string, review: boolean) {
   const input = ["-framerate", "30", "-i", join(dir, "f%04d.png")];
   const vf = ["-pix_fmt", "yuv420p", "-movflags", "+faststart"];
-  ffmpeg([...input, "-c:v", "libx264", "-preset", "slow", "-g", "8", "-crf", "22", ...vf, join(out, `${name}.mp4`)]);
+  ffmpeg([...input, "-c:v", "libx264", "-preset", "slow", "-g", "8", "-crf", crf, ...vf, join(out, `${name}.mp4`)]);
+  if (review) return;
   ffmpeg([...input, "-c:v", "libsvtav1", "-preset", "6", "-g", "8", "-crf", "32", ...vf, join(out, `${name}-av1.mp4`)]);
   ffmpeg([
     ...input,
@@ -221,9 +225,11 @@ async function main() {
     console.log(
       `rendered ${done} frames in ${wall.toFixed(1)} s: ${((wall * 1000) / done).toFixed(0)} ms/frame wall, ${(gpuMs / done).toFixed(0)} ms/frame render at ${o.spp} spp`,
     );
-    encode(dir, o.out, o.name);
+    encode(dir, o.out, o.name, o.crf, o.review);
     if (!o.keep) rmSync(dir, { recursive: true, force: true });
-    console.log(`wrote ${o.name}.mp4, ${o.name}-av1.mp4, ${o.name}-intra.mp4 in ${o.out}`);
+    console.log(
+      `wrote ${o.review ? `${o.name}.mp4` : `${o.name}.mp4, ${o.name}-av1.mp4, ${o.name}-intra.mp4`} in ${o.out}`,
+    );
   } finally {
     chrome.stop();
   }

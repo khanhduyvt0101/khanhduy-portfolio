@@ -152,7 +152,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
   const hdrOpts = { type: THREE.HalfFloatType, depthBuffer: true } as const;
   const hdr = new THREE.WebGLRenderTarget(1, 1, { ...hdrOpts, samples: live ? 4 : 0 });
   const accum = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.6, 1.6);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.55, 3.2);
   const accumMat = new THREE.ShaderMaterial({
     ...accumShader,
     uniforms: THREE.UniformsUtils.clone(accumShader.uniforms),
@@ -279,7 +279,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       u.uWhiteColor.value.set(j.shot === "corridor" && j.local > 0.5 ? 0xfff6ec : dawn ? 0xfff6ec : 0xe9ffef);
       u.uBlack.value = j.black;
       u.uSeed.value = Math.floor(time * 30) % 997;
-      u.uExposure.value = j.shot === "corridor" ? 0.4 : dawn ? 0.4 : 0.42;
+      u.uExposure.value = j.shot === "corridor" ? 0.3 : dawn ? 0.4 : 0.42;
       renderer.setRenderTarget(null);
       finalQuad.render(renderer);
     },
