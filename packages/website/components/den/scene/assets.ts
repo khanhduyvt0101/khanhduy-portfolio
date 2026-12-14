@@ -27,7 +27,6 @@ export interface SceneTextures {
   walnut: THREE.Texture;
   worlds: THREE.Texture[];
   shots: THREE.Texture[];
-  icons: THREE.Texture[];
 }
 
 /** All file names in a manifest, whatever its shape (array of names, {files:[...]}, {key: {file}}). */
@@ -100,14 +99,13 @@ export async function loadSceneTextures(): Promise<SceneTextures> {
     );
     return Object.fromEntries(entries) as Record<WindowLayer, THREE.Texture>;
   };
-  const [night, dawn, walnut, worlds, shots, icons] = await Promise.all([
+  const [night, dawn, walnut, worlds, shots] = await Promise.all([
     windowSet("w1", false),
     windowSet("w2", true),
     fileOr(pickFile(files, "d1"), walnutPlaceholder),
     Promise.all(BAYS.map((b, i) => fileOr(pickFile(files, `e${i + 1}`), () => bayWorldPlaceholder(b.world)))),
     Promise.all(BAYS.map(async (b) => (await load(`/den/shots/${b.slug}.webp`)) ?? new THREE.Texture())),
-    Promise.all(BAYS.map(async (b) => (await load(`/den/icons/${b.slug}.webp`)) ?? new THREE.Texture())),
   ]);
   walnut.wrapS = walnut.wrapT = THREE.RepeatWrapping;
-  return { window: { night, dawn }, walnut, worlds, shots, icons };
+  return { window: { night, dawn }, walnut, worlds, shots };
 }

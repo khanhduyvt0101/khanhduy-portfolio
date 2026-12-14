@@ -33,6 +33,12 @@ export const homeApps = [...appLinks, ...webProducts].map((app) => ({
   ...(bayLine[app.label] ?? { platform: app.platform, line: app.description }),
 }));
 
+/** Each bay's key colour (the world it is lit by; same as `scene/assets.ts`, kept here so the page needs no three.js). */
+export const bayColor = ["#ff9a2e", "#3dff7a", "#4aa8ff", "#ff2d2d", "#6a52ff", "#b8ff2a", "#a046ff"] as const;
+
+/** The closing line at dawn, a callback to the hero. */
+export const exitTitle = "Seven apps. Still one Mac mini.";
+
 /** The dawn exit: "I also work on ChatAcademia, PDF Vector, Orchestero." */
 export const exitLead = "I also work on";
 export const exitLine = `${exitLead} ${developerProjects.map((p) => p.label).join(", ")}.`;

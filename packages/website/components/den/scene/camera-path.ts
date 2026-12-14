@@ -76,7 +76,8 @@ const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export function roomPath(led: V3, portrait: boolean): KeyedPath {
   // Three-quarter from front right and a little above: the lid, the right side and the front ports all read.
   const hero: V3 = portrait ? [0.29, 0.21, 0.56] : [0.34, 0.165, 0.35];
-  const heroTarget: V3 = portrait ? [0.025, 0.085, -0.06] : [-0.012, 0.05, -0.035];
+  // Landscape: the machine sits right of centre (about 64% of the width), clear of the headline on the left.
+  const heroTarget: V3 = portrait ? [0.025, 0.085, -0.06] : [-0.1, 0.05, -0.035];
   const fov = portrait ? 44 : 27;
   return new KeyedPath([
     { u: 0, pos: add(hero, [0.012, 0.004, 0.02]), target: heroTarget, fov },

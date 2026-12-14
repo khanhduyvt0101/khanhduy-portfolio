@@ -57,6 +57,7 @@ const finalShader = {
     uExposure: { value: 1 },
     uWhite: { value: 0 },
     uScreen: { value: 0 },
+    uWarm: { value: 0 },
     uWhiteColor: { value: new THREE.Color(1, 1, 1) },
     uBlack: { value: 0 },
     uSeed: { value: 0 },
@@ -74,6 +75,7 @@ uniform sampler2D tDiffuse;
 uniform float uExposure;
 uniform float uWhite;
 uniform float uScreen;
+uniform float uWarm;
 uniform vec3 uWhiteColor;
 uniform float uBlack;
 uniform float uSeed;
@@ -93,6 +95,8 @@ void main() {
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = max(vec3(0.0), l + (col - l) * 1.1);
   col = mix(col, clamp(hdr, 0.0, 1.0), screen);
+  // Dawn: a peach grade, shadows lifted a little.
+  col = mix(col, col * vec3(1.07, 1.0, 0.9) + vec3(0.012, 0.008, 0.004), uWarm);
   l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // Grade: lift the shadows towards teal, keep highlights warm.
   col += vec3(-0.0003, 0.0004, 0.001) * (1.0 - smoothstep(0.0, 0.2, l));
@@ -297,10 +301,11 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       }
       u.uWhite.value = j.white;
       u.uScreen.value = j.shot === "corridor" ? 1 : 0;
+      u.uWarm.value = dawn ? smooth(0.1, 0.7, j.local) : 0;
       u.uWhiteColor.value.set(j.shot === "corridor" && j.local > 0.5 ? 0xfff6ec : dawn ? 0xfff6ec : 0xe9ffef);
       u.uBlack.value = j.black;
       u.uSeed.value = Math.floor(time * 30) % 997;
-      u.uExposure.value = j.shot === "corridor" ? 0.3 : dawn ? 0.4 : 0.42;
+      u.uExposure.value = j.shot === "corridor" ? 0.3 : dawn ? 0.5 : 0.52;
       renderer.setRenderTarget(null);
       finalQuad.render(renderer);
     },

@@ -97,14 +97,16 @@
   padding: 0 var(--pad-r) var(--pad-b) var(--pad-l);
 }
 .den-hero h1 {
-  font-size: clamp(2rem, min(6.2vw, 10.5vh), 5.4rem);
+  font-size: clamp(2.25rem, min(8.4vw, 12vh), 8.25rem);
   font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.02;
+  letter-spacing: -0.035em;
+  line-height: 0.95;
+  text-wrap: balance;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
 .den-sub {
+  text-wrap: balance;
   font-size: clamp(1rem, 1.5vw, 1.3rem);
   color: #c3c8d0;
 }
@@ -160,10 +162,47 @@
   background: rgb(6 8 12 / 0.66);
 }
 .den-card h2 {
-  font-size: clamp(1.5rem, 2.6vw, 2.2rem);
+  font-size: clamp(2.25rem, 5vw, 4.5rem);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.den-card h2 a {
+  text-decoration: none;
+}
+.den-index {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.6875rem;
+  letter-spacing: 0.14em;
+  color: #9aa1ab;
+}
+.den-index img {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+.den-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.25rem;
+}
+.den-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.1;
+  color: var(--bay, #fff);
+  text-decoration: none;
+}
+.den-actions a:hover,
+.den-actions a:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 .den-card h2 a,
 .den-exit a {
@@ -206,7 +245,13 @@
 }
 .den-led-up > span:first-child {
   background: #4dff7a;
-  box-shadow: 0 0 10px #4dff7a;
+  box-shadow: 0 0 12px #4dff7a;
+  animation: den-pulse 2.4s ease-in-out infinite;
+}
+@keyframes den-pulse {
+  50% {
+    opacity: 0.55;
+  }
 }
 .den-led-beta > span:first-child {
   background: #ffb020;
@@ -223,6 +268,21 @@
   display: flex;
   align-items: center;
   padding: 0 var(--pad-r) 0 var(--pad-l);
+}
+.den-exit {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1.25rem;
+}
+.den-exit h2 {
+  font-size: clamp(2.25rem, min(7vw, 11vh), 7rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 0.95;
+  max-width: 14ch;
+  text-wrap: balance;
+  text-shadow: 0 2px 30px rgb(0 0 0 / 0.45);
 }
 .den-exit p {
   font-size: clamp(1.25rem, 2.4vw, 2rem);
@@ -364,4 +424,68 @@
 }
 .den footer ul {
   gap: 0;
+}
+
+/* Wayfinding: the wordmark and Contact on top, one LED per bay on the right edge (44 px hit areas). */
+.den-top {
+  position: fixed;
+  z-index: 5;
+  top: max(0.5rem, env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 var(--pad-r) 0 var(--pad-l);
+  pointer-events: none;
+}
+.den-top a {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 0.875rem;
+  letter-spacing: 0.04em;
+  color: #e9ecef;
+  text-decoration: none;
+}
+.den-top .den-mark {
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+}
+.den-rail {
+  position: fixed;
+  z-index: 5;
+  right: max(0.25rem, env(safe-area-inset-right));
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+}
+.den-rail a {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+.den-rail span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bay);
+  opacity: 0.45;
+  transition:
+    opacity 0.3s,
+    box-shadow 0.3s,
+    transform 0.3s;
+}
+.den-rail a:hover span,
+.den-rail a:focus-visible span {
+  opacity: 1;
+  transform: scale(1.6);
+  box-shadow: 0 0 10px var(--bay);
+}
+/* Keep the cards clear of the rail. */
+.den-bay {
+  padding-right: max(var(--pad-r), 56px);
 }

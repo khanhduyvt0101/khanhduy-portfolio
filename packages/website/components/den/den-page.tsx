@@ -4,7 +4,7 @@ import { bayLeds, ledWord } from "~/lib/leds.ts";
 import { developerProjects } from "~/lib/profile.ts";
 import type { Status } from "~/lib/status.ts";
 import type { Tier } from "~/lib/tier.ts";
-import { exitLead, hero, homeApps } from "./copy.ts";
+import { bayColor, exitLead, exitTitle, hero, homeApps } from "./copy.ts";
 import { DenRender } from "./den-canvas.tsx";
 import { DenStage } from "./den-stage.tsx";
 import { STILL_POINTS } from "./film-player/stills.ts";
@@ -30,6 +30,25 @@ export function DenPage({ status, now }: { status: Status | null; now: number })
     <div className="den" data-tier={tier ?? undefined}>
       <DenStage leds={leds} hrefs={bayHrefs} onTier={setTier} tier={tier} />
       <DenRender leds={leds} />
+      <nav aria-label="Site" className="den-top">
+        <a className="den-mark" href="#top">
+          Duy
+        </a>
+        <a href="#contact">Contact</a>
+      </nav>
+      <nav aria-label="Apps" className="den-rail">
+        {homeApps.map((app, i) => (
+          <a
+            aria-label={app.label}
+            href={`#${app.id}`}
+            key={app.id}
+            style={{ "--bay": bayColor[i] } as CSSProperties}
+            title={app.label}
+          >
+            <span aria-hidden="true" />
+          </a>
+        ))}
+      </nav>
       <div className="den-track">
         <header className="den-hero" id="top">
           <h1>
@@ -62,7 +81,11 @@ export function DenPage({ status, now }: { status: Status | null; now: number })
               key={app.id}
               style={at(bayProgress(i))}
             >
-              <div className="den-card">
+              <div className="den-card" style={{ "--bay": bayColor[i] } as CSSProperties}>
+                <p className="den-index">
+                  <img alt="" height={28} loading="lazy" src={`/den/icons/${app.id}.webp`} width={28} />
+                  {String(i + 1).padStart(2, "0")} / {String(homeApps.length).padStart(2, "0")}
+                </p>
                 <h2 id={`${app.id}-name`}>
                   <a
                     data-analytics-cta={`owner_showcase:${app.label}`}
@@ -75,16 +98,30 @@ export function DenPage({ status, now }: { status: Status | null; now: number })
                 </h2>
                 <p className="den-platform">{app.platform}</p>
                 <p className="den-line-copy">{app.line}</p>
-                <p className={`den-led den-led-${led}`}>
-                  <span aria-hidden="true" />
-                  <span className="sr-only">Status: </span>
-                  {ledWord[led]}
+                <p className="den-actions">
+                  <a
+                    href={app.href}
+                    rel="noreferrer"
+                    target="_blank"
+                    data-analytics-cta={`owner_showcase:${app.label}:open`}
+                  >
+                    Open <span aria-hidden="true">↗</span>
+                    <span className="sr-only"> {app.label}</span>
+                  </a>
+                  {led === "unknown" ? null : (
+                    <span className={`den-led den-led-${led}`}>
+                      <span aria-hidden="true" />
+                      <span className="sr-only">Status: </span>
+                      {ledWord[led]}
+                    </span>
+                  )}
                 </p>
               </div>
             </section>
           );
         })}
-        <section aria-label="Also" className="den-exit" data-still={STILL_POINTS.length - 1} id="also">
+        <section aria-labelledby="also-title" className="den-exit" data-still={STILL_POINTS.length - 1} id="also">
+          <h2 id="also-title">{exitTitle}</h2>
           <p>
             {exitLead}{" "}
             {developerProjects.map((p, i) => (

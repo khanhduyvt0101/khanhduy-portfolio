@@ -217,18 +217,15 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
     });
     disposables.push(glass);
     const group = new THREE.Group();
-    const box = new THREE.Mesh(new RoundedBoxGeometry(w + pad * 2, h + pad * 2 + 0.22, depth, 6, 0.035), glass);
-    box.position.y = -0.11;
+    const box = new THREE.Mesh(new RoundedBoxGeometry(w + pad * 2, h + pad * 2 + 0.08, depth, 6, 0.035), glass);
+    box.position.y = -0.04;
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), screenMaterial(shot));
     screen.position.z = depth / 2 + 0.002;
-    const icon = tex.icons[i] as THREE.Texture;
-    const iconMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.13), screenMaterial(icon, 0.03, 1));
-    iconMesh.position.set(-w / 2 + 0.065, -h / 2 - 0.12, depth / 2 + 0.002);
     const led = new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false, fog: false });
     ledMats.push(led);
     const ledDot = new THREE.Mesh(new THREE.SphereGeometry(0.016, 16, 12), led);
-    ledDot.position.set(w / 2 - 0.03, -h / 2 - 0.12, depth / 2 + 0.01);
-    group.add(box, screen, iconMesh, ledDot);
+    ledDot.position.set(w / 2 - 0.03, -h / 2 - 0.045, depth / 2 + 0.01);
+    group.add(box, screen, ledDot);
     group.position.set(s * (hw - 0.15), CORRIDOR.eye - 0.02, z - 0.2);
     group.scale.setScalar(0.85);
     // Face across the corridor, turned 30 degrees towards the camera that comes from +z.

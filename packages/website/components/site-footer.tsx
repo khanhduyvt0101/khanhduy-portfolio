@@ -23,7 +23,7 @@ const footerGroups = [
 
 export function SiteFooter(): ReactNode {
   return (
-    <footer className="mt-auto px-2 pb-2 sm:px-4 sm:pb-4">
+    <footer id="contact" className="mt-auto px-2 pb-2 sm:px-4 sm:pb-4">
       <div className="glass-frosted container mx-auto grid max-w-7xl gap-8 rounded-2xl px-5 py-9 sm:px-7 md:grid-cols-[1.2fr_repeat(2,minmax(0,1fr))]">
         <div>
           <p className="text-sm font-bold text-foreground">Khanh Duy</p>
