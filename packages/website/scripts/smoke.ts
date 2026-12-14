@@ -58,7 +58,7 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
 });
 if (failures === 0) {
   await page("/", 200, "I design and ship small, calm apps");
-  await page("/", 200, "Skip to apps");
+  await page("/", 200, "LofiHood");
   await page("/robots.txt", 200, target.kind === "production" ? "Sitemap:" : "Disallow: /");
   await page("/sitemap.xml", 200, "<urlset");
   await page("/llms.txt", 200, `# ${product.name}`);

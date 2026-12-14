@@ -636,9 +636,6 @@
     margin-top: 8px;
     font-size: 12px;
   }
-  .hud-tools .btn:first-child {
-    display: none;
-  }
   .card-dock {
     left: 8px;
     right: 8px;

@@ -229,9 +229,6 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           <SocialIcons className="hero-socials" />
         </header>
         <nav aria-label="Desk tools" className="hud-tools">
-          <a className="btn btn-glass" href="#apps">
-            Skip to apps
-          </a>
           {interactive ? (
             <>
               <button
