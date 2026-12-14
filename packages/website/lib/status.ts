@@ -1,5 +1,5 @@
 /**
- * Live status of the alley (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
+ * Live status of the apps (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
  * (`~/.hermes/scripts/khanhduy-status-push.sh`). The site only reads it; the Mac mini is never reachable from here.
  * Everything is validated: a missing, malformed or old value gives an honest degraded state, never invented data.
  */
@@ -34,7 +34,7 @@ export interface Status {
   log: StatusLogEntry[];
 }
 
-/** Older than this, the workshop light dims and the plate says when the Mac mini was last heard from. */
+/** Older than this, every bay LED shows "No signal" instead of a state (`lib/leds.ts`). */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const STATUS_KEY = "status:v1";
 
@@ -54,28 +54,6 @@ function saigonMonth(iso: string): string {
   }).formatToParts(Date.parse(iso));
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   return `${get("year")}-${get("month")}`;
-}
-
-/** "8 releases shipped in Dec": what the number is, named honestly. */
-export function releasesLabel(status: Pick<Status, "releasesThisMonth" | "releasesMonth">): string {
-  const month = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" }).format(
-    Date.parse(`${status.releasesMonth}-15T00:00:00Z`),
-  );
-  const n = status.releasesThisMonth;
-  return `${n} ${n === 1 ? "release" : "releases"} shipped in ${month}`;
-}
-
-/** "app updates 2 · web deploys 6": where the count comes from. */
-export function releasesDetail(status: Pick<Status, "releasesBreakdown">): string {
-  const b = status.releasesBreakdown;
-  if (!b) return "";
-  return [
-    b.apps ? `${b.apps} app ${b.apps === 1 ? "update" : "updates"}` : "",
-    b.appStore ? `${b.appStore} App Store ${b.appStore === 1 ? "release" : "releases"}` : "",
-    b.web ? `${b.web} web ${b.web === 1 ? "deploy" : "deploys"}` : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
 }
 
 /** A trusted shape from whatever KV holds; null when it is not a status document at all. */
@@ -128,39 +106,4 @@ export async function readStatus(kv: StatusKv | undefined): Promise<Status | nul
   } catch {
     return null;
   }
-}
-
-export type Sky = "blue-hour" | "night" | "late-night" | "pre-dawn";
-
-/** The sky's colour grade by the hour in Saigon. The alley is lit for night, so daytime shows the blue hour. */
-export function skyAt(now: number): Sky {
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Ho_Chi_Minh" }).format(now),
-  );
-  if (hour >= 20) return "night";
-  if (hour < 3) return "late-night";
-  if (hour < 6) return "pre-dawn";
-  return "blue-hour";
-}
-
-/** "13 Dec 2026" in Saigon time (stable between server and browser). */
-export function shortDate(iso: string): string {
-  if (!iso) return "";
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(Date.parse(iso));
-}
-
-/** "13 Dec 2026, 23:59 ICT" */
-export function stampTime(iso: string): string {
-  const time = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(Date.parse(iso));
-  return `${shortDate(iso)}, ${time} ICT`;
 }

@@ -1,3 +1,4 @@
+import { hero, homeApps } from "~/components/den/copy.ts";
 import { appLinks, developerProjects, profileSameAs, webProducts } from "~/lib/profile.ts";
 import { defaultSeoDescription, siteName, siteUrl } from "~/lib/seo.ts";
 
@@ -8,9 +9,14 @@ export function loader() {
     "",
     `> ${defaultSeoDescription}`,
     "",
+    `${hero.title} ${hero.sub} The home page is one scroll: a Mac mini on a desk at night, a dive through its`,
+    "status LED into a corridor with one bay per app (each with its live status), and a way out at dawn.",
+    "",
     "## Apps I own",
-    ...appLinks.map((app) => `- [${app.label}](${app.href}) (${app.platform}): ${app.description}`),
-    ...webProducts.map((app) => `- [${app.label}](${app.href}) (${app.platform}, ${app.tag}): ${app.description}`),
+    ...[...appLinks, ...webProducts].map((app) => {
+      const bay = homeApps.find((a) => a.label === app.label);
+      return `- [${app.label}](${app.href}) (${bay?.platform ?? app.platform}): ${bay?.line ?? ""} ${app.description}`;
+    }),
     "",
     "## I also work on",
     ...developerProjects.map((project) => `- [${project.label}](${project.href})`),

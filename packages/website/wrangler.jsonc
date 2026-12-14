@@ -5,7 +5,7 @@
  * derive the slot's name and domain; `bun run preview <slot> --workers-dev <subdomain>` uses workers.dev instead). The top level holds shared settings only and has no `main`, so a command
  * without an environment has nothing to deploy; a build without `CLOUDFLARE_ENV` uses `preview` (vite.config.ts).
  * No D1, email, payment or AI bindings and no secrets: the portfolio has no API. KV `STATUS` (khanhduy-portfolio-status)
- * holds `status:v1`, the live alley status the owner's Mac mini pushes (~/.hermes/scripts/khanhduy-status-push.sh);
+ * holds `status:v1`, the live app status (the bay LEDs) the owner's Mac mini pushes (~/.hermes/scripts/khanhduy-status-push.sh);
  * the site only reads it. Previews read the same namespace (read-only data, no secrets).
  * Analytics: the kit's self-hosted watch only (no third-party analytics). WATCH_HOST (ingest base URL) and WATCH_KEY
  * (write-only ingest key) exist in the production vars only: telemetry is sent from production alone, so `env.preview`

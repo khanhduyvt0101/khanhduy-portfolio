@@ -36,12 +36,15 @@ async function check(label: string, fn: () => Promise<string | undefined>): Prom
 const get = (url: string) =>
   dohFetch(url, { redirect: "manual", headers: { "user-agent": "kit-smoke" }, signal: AbortSignal.timeout(20_000) });
 
-function page(path: string, status: number, needle?: string) {
+function page(path: string, status: number, needle?: string | string[]) {
   const url = `${website}${path}`;
-  return check(`${url} -> ${status}${needle ? ` with "${needle}"` : ""}`, async () => {
+  const needles = needle === undefined ? [] : Array.isArray(needle) ? needle : [needle];
+  return check(`${url} -> ${status}${needles.length ? ` with "${needles.join('", "')}"` : ""}`, async () => {
     const response = await get(url);
     if (response.status !== status) return `status ${response.status}`;
-    return needle && !(await response.text()).includes(needle) ? "content missing" : undefined;
+    const body = needles.length ? await response.text() : "";
+    const missing = needles.filter((n) => !body.includes(n));
+    return missing.length ? `content missing: ${missing.join(", ")}` : undefined;
   });
 }
 
@@ -50,12 +53,21 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
   return health.ok ? undefined : `${health.detail} after ${Math.round(health.waitedMs / 1000)} s`;
 });
 if (failures === 0) {
-  await page("/", 200, "Seven apps in production");
+  // The den page: H1, the seven bays, the poster it preloads.
+  await page("/", 200, [
+    "One Mac mini.",
+    "Seven apps.",
+    ...["LofiHood", "CafeSignal", "CampusCue", "SpotterFuel", "WakeArc", "MoveHalo", "CommentVia"],
+    "/den/film/poster-landscape.avif",
+  ]);
   await page("/robots.txt", 200, target.kind === "production" ? "Sitemap:" : "Disallow: /");
   await page("/sitemap.xml", 200, "<urlset");
   await page("/llms.txt", 200, `# ${product.name}`);
   await page("/opengraph-image", 200);
-  await page("/alley/house-01.avif", 200);
+  for (const cut of ["landscape", "portrait"]) {
+    await page(`/den/film/poster-${cut}.avif`, 200);
+    for (const kind of ["av1", "h264", "intra"]) await page(`/den/film/${cut}-${kind}.mp4`, 200);
+  }
   await page("/this-page-does-not-exist", 404, "Return home");
   if (target.kind === "production")
     await check(`https://${product.domain}/ -> 308 ${website}/`, async () => {
