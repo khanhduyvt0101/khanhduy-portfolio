@@ -36,19 +36,28 @@ export function ContactDialog(): ReactNode {
     );
     first?.focus();
   };
-  const close = () => dialog.current?.close();
+  /** After any close (button, backdrop, Esc): focus back on the opener; a sent message leaves a fresh form. */
+  const afterClose = useRef(() => {});
+  afterClose.current = () => {
+    opener.current?.focus();
+    if (!sent.current) return;
+    sent.current = false;
+    form.current?.reset();
+    setMessage("");
+    setState({ kind: "idle" });
+  };
+  const close = () => {
+    const d = dialog.current;
+    if (!d?.open) return;
+    d.close();
+    afterClose.current();
+  };
 
   useEffect(() => {
     const d = dialog.current;
     if (!d) return;
-    const onClose = () => {
-      opener.current?.focus();
-      if (!sent.current) return;
-      // A sent message starts a fresh form next time; an unsent one keeps its text.
-      form.current?.reset();
-      setMessage("");
-      setState({ kind: "idle" });
-    };
+    // Esc closes natively; the close event then runs the same clean-up (a second run is harmless).
+    const onClose = () => afterClose.current();
     d.addEventListener("close", onClose);
     return () => d.removeEventListener("close", onClose);
   }, []);
@@ -111,6 +120,10 @@ export function ContactDialog(): ReactNode {
       <dialog
         aria-labelledby={titleId}
         className="contact"
+        onCancel={(e) => {
+          // Esc waits while a message is on its way.
+          if (sending) e.preventDefault();
+        }}
         onClick={(e) => {
           if (e.target === e.currentTarget && !sending) close();
         }}
