@@ -9,6 +9,8 @@
 /* Fonts: the system UI face (San Francisco on Apple devices); no web font on the critical path. */
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* The live chat button's colour (kit support-chat reads it at runtime, root.tsx): the desk's LED white. */
+  --kd-chat: #f4f7ff;
 }
 
 @theme inline {

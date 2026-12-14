@@ -13,6 +13,8 @@ const websiteInputs = [
 const websiteTest = { id: "website:test", run: "bun run test", cwd: "packages/website", inputs: websiteInputs };
 
 export default defineConfig({
+  // Live chat (kit support-chat): the support desk every page's security headers must allow (gate step support-chat:csp).
+  supportDesk: "https://support.khanhduy.com",
   gates: {
     fast: [websiteTest],
     full: [

@@ -19,6 +19,9 @@
  * the secret WATCH_PROXY_SECRET here and on watch (`wrangler secret put WATCH_PROXY_SECRET --env production`).
  * INDEXNOW_KEY (public by design, any 8-128 letters, digits or dashes) is served at /indexnow.txt; the deploy
  * script submits changed sitemap URLs with it. Empty = no IndexNow submission.
+ * Live chat (kit support-chat, lib/support-chat.ts): LIBREDESK_URL + LIBREDESK_INBOX_ID (public) in production only, and
+ * the secret LIBREDESK_INBOX_SECRET (`wrangler secret put LIBREDESK_INBOX_SECRET --env production`, piped from the
+ * Keychain item support-desk-inbox-secret-khanhduy-portfolio). Previews have neither: their chat route answers no config.
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -45,7 +48,9 @@
         "WATCH_HOST": "https://hub.khanhduy.com",
         "WATCH_KEY": "",
         "WATCH_PROXY": "",
-        "INDEXNOW_KEY": ""
+        "INDEXNOW_KEY": "",
+        "LIBREDESK_URL": "https://support.khanhduy.com",
+        "LIBREDESK_INBOX_ID": "0d0c5d99-ffad-4fab-9bc5-e66b9b38ece3"
       },
       "kv_namespaces": [{ "binding": "STATUS", "id": "73af1ae8bb5c4ea0b3ff612782e2bd50" }],
       "services": [{ "binding": "FEEDBACK", "service": "kit-feedback" }],

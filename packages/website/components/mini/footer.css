@@ -500,8 +500,9 @@
 
 .foot-bar {
   margin-top: clamp(48px, 6vw, 88px);
-  /* The page ends here: room below the bar, plus the home indicator on phones. */
-  padding: 16px 0 calc(clamp(24px, 3vw, 40px) + env(safe-area-inset-bottom, 0px));
+  /* The page ends here: room below the bar for the live chat button (fixed, 16 + 48 px from the bottom; kit
+     support-chat) with 12 px to spare, plus the home indicator on phones. */
+  padding: 16px 0 calc(76px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: 1fr auto 1fr;

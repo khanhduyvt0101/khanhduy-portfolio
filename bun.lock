@@ -86,6 +86,7 @@
         "@dimforge/rapier3d-compat": "0.14.0",
         "@khanhduy-portfolio/util": "workspace:*",
         "@kit/rollout": "workspace:*",
+        "@kit/support-chat": "workspace:*",
         "@kit/watch": "workspace:*",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",

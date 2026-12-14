@@ -1,3 +1,5 @@
+import { SUPPORT_CHAT_PATH } from "@kit/support-chat";
+import { SupportChat } from "@kit/support-chat/react";
 import { env } from "cloudflare:workers";
 import type { ReactNode } from "react";
 import {
@@ -47,6 +49,12 @@ export function Layout({ children }: { children: ReactNode }) {
         <Links />
       </head>
       <body className="font-sans antialiased min-h-screen flex flex-col bg-background text-foreground">
+        {/* Live chat (kit support-chat), production only: first in <body> so its tiny inline script paints the button
+            with the first frame; the chat loads after the page's load event and an idle moment (never before the
+            desk scene). LED white on the night page (the icon turns ink by contrast). */}
+        {config?.environment === "production" ? (
+          <SupportChat endpoint={SUPPORT_CHAT_PATH} launcher={{ color: "#f4f7ff", colorVars: ["--kd-chat"] }} />
+        ) : null}
         <main className="w-full max-w-full flex-1 overflow-x-clip">{children}</main>
         {config ? <WatchInit config={config} /> : null}
         <ScrollRestoration />
