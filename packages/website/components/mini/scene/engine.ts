@@ -141,6 +141,11 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       )
     : icons.map((t) => (t as THREE.Texture).image as ImageBitmap);
   await breathe("textures");
+  // Uploaded now, before the environment queues its GPU work (an upload behind that work waits for it). WebGL fixes
+  // the sampler at upload, so the tiling textures get the wrap `room.ts` gives them first.
+  for (const t of [walnut, leather, smudge, rainNormal, rainMask]) if (t) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  await uploadStaggered(renderer, [walnut, leather, smudge, plate, env, rainNormal, rainMask, ...icons]);
+  await breathe("upload");
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050608);
@@ -320,9 +325,6 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   let dir: Director | null = null;
   applyLayout();
-  // Upload after the materials set each texture's wrap and repeat (the sampler is fixed at upload).
-  await uploadStaggered(renderer, [walnut, leather, smudge, plate, env, rainNormal, rainMask, ...icons]);
-  await breathe("upload");
   // Compile every pipeline, then draw the warm-up frame with the tiles on the desk while the canvas is still fully
   // transparent: the output pass, the tiles' shadow pipelines and mipmaps happen here, not during the drop. Neither
   // step links a shader on the main thread (`drawWarm`).
