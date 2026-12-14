@@ -3,6 +3,7 @@ import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { loadSceneTextures } from "./assets.ts";
 import { type CameraPose, corridorPath, dawnPath, roomPath } from "./camera-path.ts";
+import { SCREEN_ALPHA } from "./bay-materials.ts";
 import { createCorridor, type LedState } from "./corridor.ts";
 import { createRoom } from "./room.ts";
 import { journey, smooth } from "./timeline.ts";
@@ -40,6 +41,9 @@ export interface FrameInput {
 
 export interface Stage {
   renderer: THREE.WebGLRenderer;
+  /** The bay slabs (bay order) and the camera, for the pointer tilt and click (`interact.ts`). */
+  slabs: THREE.Group[];
+  camera: THREE.PerspectiveCamera;
   frame(input: FrameInput): void;
   setSize(width: number, height: number, dpr: number): void;
   setLeds(leds: LedState[]): void;
@@ -52,6 +56,7 @@ const finalShader = {
     toneMappingExposure: { value: 1 },
     uExposure: { value: 1 },
     uWhite: { value: 0 },
+    uScreen: { value: 0 },
     uWhiteColor: { value: new THREE.Color(1, 1, 1) },
     uBlack: { value: 0 },
     uSeed: { value: 0 },
@@ -63,10 +68,12 @@ const finalShader = {
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: /* glsl */ `
+#define SCREEN_A ${SCREEN_ALPHA.toFixed(1)}
 #include <tonemapping_pars_fragment>
 uniform sampler2D tDiffuse;
 uniform float uExposure;
 uniform float uWhite;
+uniform float uScreen;
 uniform vec3 uWhiteColor;
 uniform float uBlack;
 uniform float uSeed;
@@ -76,12 +83,16 @@ uniform vec2 uResolution;
 varying vec2 vUv;
 float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 void main() {
-  vec3 hdr = texture2D(tDiffuse, vUv).rgb;
+  vec4 src = texture2D(tDiffuse, vUv);
+  vec3 hdr = src.rgb;
+  // Screenshots and icons are flagged in alpha (SCREEN_ALPHA): shown as they are, not through the tone mapper.
+  float screen = uScreen * smoothstep(1.6, SCREEN_A - 0.4, src.a);
   vec3 col = AgXToneMapping(hdr * uExposure);
   // AgX "punchy" look: AgX alone is flat and greys the screenshots; restore contrast and saturation.
   col = pow(max(col, 0.0), vec3(1.15));
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = max(vec3(0.0), l + (col - l) * 1.1);
+  col = mix(col, clamp(hdr, 0.0, 1.0), screen);
   l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // Grade: lift the shadows towards teal, keep highlights warm.
   col += vec3(-0.0003, 0.0004, 0.001) * (1.0 - smoothstep(0.0, 0.2, l));
@@ -103,7 +114,7 @@ const accumShader = {
   vertexShader: finalShader.vertexShader,
   fragmentShader: /* glsl */ `
 uniform sampler2D tDiffuse; uniform float uWeight; varying vec2 vUv;
-void main() { gl_FragColor = vec4(texture2D(tDiffuse, vUv).rgb * uWeight, 1.0); }`,
+void main() { gl_FragColor = texture2D(tDiffuse, vUv) * uWeight; }`,
 };
 
 /** Low-discrepancy sequence for sample jitter (Halton). */
@@ -149,14 +160,19 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
   };
   const camera = new THREE.PerspectiveCamera(30, opts.width / opts.height, 0.0004, 300);
 
-  const hdrOpts = { type: THREE.HalfFloatType, depthBuffer: true } as const;
+  const hdrOpts = { type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: true } as const;
   const hdr = new THREE.WebGLRenderTarget(1, 1, { ...hdrOpts, samples: live ? 4 : 0 });
   const accum = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.55, 3.2);
   const accumMat = new THREE.ShaderMaterial({
     ...accumShader,
     uniforms: THREE.UniformsUtils.clone(accumShader.uniforms),
-    blending: THREE.AdditiveBlending,
+    // Plain sum (AdditiveBlending would scale by the source alpha, which now carries the screenshot flag).
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneFactor,
     depthTest: false,
     depthWrite: false,
     transparent: true,
@@ -231,14 +247,16 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
 
   return {
     renderer,
+    slabs: corridor.slabs,
+    camera,
     setSize,
     setLeds: (leds) => corridor.setLeds(leds),
     frame({ p, time, spp = 1, aperture }) {
       const j = journey(p);
       const dawn = j.shot === "dawn";
       room.update({ led: j.led, ambient: j.ambient, dawn, dawnMix: smooth(0.02, 0.6, j.local), time });
-      corridor.update(time);
       paths[j.shot].at(j.local, pose);
+      corridor.update(time, pose.pos);
       // Focus: the machine in the room (never past it), the look-at point elsewhere.
       focusDistance = pose.pos.distanceTo(pose.target);
       if (j.shot === "room") focusDistance = Math.min(focusDistance, pose.pos.distanceTo(miniFront));
@@ -260,8 +278,10 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
         u.tDiffuse.value = hdr.texture;
       } else {
         renderer.setRenderTarget(accum);
-        renderer.setClearColor(0x000000, 1);
+        // Alpha accumulates too (the screenshot flag), so the sum starts at 0.
+        renderer.setClearColor(0x000000, 0);
         renderer.clear();
+        renderer.setClearColor(0x000000, 1);
         ua.uWeight.value = 1 / n;
         for (let i = 0; i < n; i++) {
           aim(i, n, lens);
@@ -276,6 +296,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
         u.tDiffuse.value = accum.texture;
       }
       u.uWhite.value = j.white;
+      u.uScreen.value = j.shot === "corridor" ? 1 : 0;
       u.uWhiteColor.value.set(j.shot === "corridor" && j.local > 0.5 ? 0xfff6ec : dawn ? 0xfff6ec : 0xe9ffef);
       u.uBlack.value = j.black;
       u.uSeed.value = Math.floor(time * 30) % 997;

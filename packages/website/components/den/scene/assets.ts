@@ -9,16 +9,16 @@ import { bayWorldPlaceholder, walnutPlaceholder, type WindowLayer, windowPlaceho
 
 export const ASSET_BASE = "/den/assets/";
 
-/** The seven bays: one app each (owner's order), its screenshot in `public/alley/shots/`, its world colours (E1-E7). */
+/** The seven bays: one app each (owner's order), its screenshot in `public/den/shots/`, its world colours (E1-E7). */
 export const BAYS = [
-  { slug: "lofihood", world: ["#3a1a06", "#e39a3b"], landscape: true },
-  { slug: "cafesignal", world: ["#0b2a16", "#7fe08a"], landscape: true },
-  { slug: "campuscue", world: ["#0a1830", "#8fc6ff"], landscape: false },
-  { slug: "spotterfuel", world: ["#2a0606", "#ff5a4a"], landscape: false },
-  { slug: "wakearc", world: ["#1b1450", "#ffb38a"], landscape: false },
-  { slug: "movehalo", world: ["#1d2a06", "#d4ff5a"], landscape: false },
-  { slug: "commentvia", world: ["#1c0a33", "#b06bff"], landscape: true },
-] as const satisfies readonly { slug: string; world: [string, string]; landscape: boolean }[];
+  { slug: "lofihood", world: ["#3a1a06", "#ff9a2e"], accent: "#ff4f1f", landscape: true },
+  { slug: "cafesignal", world: ["#0b2a16", "#3dff7a"], accent: "#ffc56b", landscape: true },
+  { slug: "campuscue", world: ["#0a1830", "#4aa8ff"], accent: "#e8f4ff", landscape: false },
+  { slug: "spotterfuel", world: ["#2a0606", "#ff2d2d"], accent: "#ffe2d6", landscape: false },
+  { slug: "wakearc", world: ["#1b1450", "#6a52ff"], accent: "#ffad7a", landscape: false },
+  { slug: "movehalo", world: ["#1d2a06", "#b8ff2a"], accent: "#ff9b3d", landscape: false },
+  { slug: "commentvia", world: ["#1c0a33", "#a046ff"], accent: "#ff3fb4", landscape: true },
+] as const satisfies readonly { slug: string; world: [string, string]; accent: string; landscape: boolean }[];
 
 export type BaySlug = (typeof BAYS)[number]["slug"];
 
@@ -27,6 +27,7 @@ export interface SceneTextures {
   walnut: THREE.Texture;
   worlds: THREE.Texture[];
   shots: THREE.Texture[];
+  icons: THREE.Texture[];
 }
 
 /** All file names in a manifest, whatever its shape (array of names, {files:[...]}, {key: {file}}). */
@@ -99,13 +100,14 @@ export async function loadSceneTextures(): Promise<SceneTextures> {
     );
     return Object.fromEntries(entries) as Record<WindowLayer, THREE.Texture>;
   };
-  const [night, dawn, walnut, worlds, shots] = await Promise.all([
+  const [night, dawn, walnut, worlds, shots, icons] = await Promise.all([
     windowSet("w1", false),
     windowSet("w2", true),
     fileOr(pickFile(files, "d1"), walnutPlaceholder),
     Promise.all(BAYS.map((b, i) => fileOr(pickFile(files, `e${i + 1}`), () => bayWorldPlaceholder(b.world)))),
-    Promise.all(BAYS.map(async (b) => (await load(`/alley/shots/${b.slug}.webp`)) ?? new THREE.Texture())),
+    Promise.all(BAYS.map(async (b) => (await load(`/den/shots/${b.slug}.webp`)) ?? new THREE.Texture())),
+    Promise.all(BAYS.map(async (b) => (await load(`/den/icons/${b.slug}.webp`)) ?? new THREE.Texture())),
   ]);
   walnut.wrapS = walnut.wrapT = THREE.RepeatWrapping;
-  return { window: { night, dawn }, walnut, worlds, shots };
+  return { window: { night, dawn }, walnut, worlds, shots, icons };
 }

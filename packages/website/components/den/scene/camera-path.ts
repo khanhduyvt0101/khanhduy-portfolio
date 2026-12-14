@@ -103,7 +103,8 @@ export function corridorPath(portrait: boolean): KeyedPath {
     keys.push({
       u: bayLocal(i),
       pos: [-s * (portrait ? 0.55 : 0.4), e, z + (portrait ? 2.6 : 2.1)],
-      target: [s * 1.75, e - 0.05, z - 0.45],
+      // The slab's centre (corridor.ts): it sits mid-frame, the HTML card beside it.
+      target: [s * (CORRIDOR.halfWidth - 0.15), e - 0.08, z - 0.2],
       fov,
     });
   }

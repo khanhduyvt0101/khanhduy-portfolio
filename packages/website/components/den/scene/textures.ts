@@ -156,6 +156,20 @@ export function milledNormal(): THREE.DataTexture {
   return normalFromHeight(h, size, 0.6);
 }
 
+/** Brushed aluminium: long fine streaks along u (pairs with `anisotropy` for the stretched highlights). */
+export function brushedNormal(): THREE.DataTexture {
+  const size = 512;
+  const h = new Float32Array(size * size);
+  const r = rng(11);
+  const rowNoise = Array.from({ length: size }, () => r());
+  for (let y = 0; y < size; y++) {
+    const a = rowNoise[y] ?? 0;
+    const b = rowNoise[(y + 1) % size] ?? 0;
+    for (let x = 0; x < size; x++) h[y * size + x] = a * 0.7 + b * 0.3 + r() * 0.04;
+  }
+  return normalFromHeight(h, size, 0.35);
+}
+
 function toTexture(c: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
