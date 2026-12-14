@@ -28,7 +28,9 @@ export interface Sound extends SoundFx {
   dispose(): void;
 }
 
-const GESTURES = ["pointerdown", "pointerup", "mousedown", "touchstart", "touchend", "keydown", "click"] as const;
+// Not `pointerdown`/`touchstart`: a touch only unlocks audio on iOS when it ends, and building the context at the start
+// of the first drag cost that drag its first frames. Mouse presses still count (`mousedown`).
+const GESTURES = ["pointerup", "mousedown", "touchend", "keydown", "click"] as const;
 const MASTER = 0.9;
 const BED = 0.45;
 const LOOKAHEAD = 0.9;
