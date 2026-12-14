@@ -53,7 +53,7 @@ job writes two files and a report.
    product's own channel job) and how it will be measured (the channel and campaign tag it uses:
    `kit/core/docs/standards/tracking.md`).
    Proposals for jobs go in `action` WITHOUT a tag: the follow-up job carries them out, they are not the owner's
-   decision. Only a money, identity, legal or destructive step is an owner line, tagged as in the shared rules.
+   decision. Only a money, identity, legal, destructive or device step is an owner line, tagged as in the shared rules.
    Nothing worth doing: say so. Never propose buying votes, reviews, followers or links, posting from the owner's
    personal accounts, or mail to people who did not ask for it.
 5. Write `docs/growth.md`: the table, then "Decisions" (dated, newest first, keep the last 12) with this run's

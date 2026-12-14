@@ -6,13 +6,17 @@ import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, r
 import { tmpdir } from "node:os"
 import { basename, delimiter, extname, join } from "node:path"
 import { dsymUpload, parseDwarfdump } from "./dsym.js"
+import { collectMaps, flushPending, listPending, shipSourceMaps } from "./bundle.ts"
 import { injectDir, uploadArtifactWithRetry, uploadDir } from "./sourcemaps.js"
 
 export { parseDwarfdump }
 
 const USAGE = `usage: watch <command>
   sourcemaps inject <dir>
-  sourcemaps upload <dir> [--release R] [--delete]
+  sourcemaps upload <dir> [--release R] [--delete] [--strict] [--per-file]
+      one request per release (a few for big ones), retried ~2.5 min, verified; on failure the maps are queued and
+      the command exits 0 with a WARNING (a release never waits on its maps); --strict exits 1 instead
+  sourcemaps pending [--flush] [--json]     the queued uploads; --flush sends them (hourly timer on hosts)
   dsym upload <path.dSYM|dir>
   proguard upload <mapping.txt> --id <mapping id>
   breakpad upload <path...> [--dump-syms BIN] [--arch A]   (.sym files, native binaries, or folders)
@@ -31,7 +35,7 @@ export function parseArgs(argv: string[]) {
     if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split("=", 2)
       if (v !== undefined) flags[k] = v
-      else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["delete", "next", "json"].includes(k)) flags[k] = argv[++i]
+      else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["delete", "next", "json", "strict", "per-file", "flush"].includes(k)) flags[k] = argv[++i]
       else flags[k] = true
     } else pos.push(a)
   }
@@ -234,6 +238,28 @@ export async function main(argv: string[], log: (s: string) => void = console.lo
       for (const x of r) log(`${x.changed ? "injected" : "kept"} ${x.debugId} ${x.file}${x.map ? "" : " (no map)"}`)
       log(`${r.length} files`)
       return 0
+    }
+    if (cmd === "sourcemaps" && sub === "pending") {
+      if (flags.flush) {
+        const c = cfg(flags, false)
+        const r = await flushPending({ url: c.url, token: c.token, project: flags.project ? c.project : undefined, log })
+        log(`${r.sent} sent, ${r.left} still pending, ${r.expired} expired`)
+        return 0
+      }
+      const rows = listPending(flags.project ? String(flags.project) : undefined).map(({ dir, ...p }) => ({ ...p, dir }))
+      if (flags.json) log(JSON.stringify(rows, null, 2))
+      else for (const p of rows) log(`${p.project} ${p.release} queued ${new Date(p.created_at).toISOString()} attempts ${p.attempts}: ${p.last_error}`)
+      if (!rows.length && !flags.json) log("nothing pending")
+      return 0
+    }
+    // with a release: one request for it (bundle.ts); without one (debug ids only) or --per-file: one per map
+    if (cmd === "sourcemaps" && sub === "upload" && arg && typeof flags.release === "string" && !flags["per-file"]) {
+      const c = cfg(flags)
+      const { files, skipped, paths } = collectMaps(arg)
+      for (const s of skipped) log(`skip ${s}`)
+      const budgetMs = Number(process.env.WATCH_BUNDLE_BUDGET_MS) || undefined
+      const r = await shipSourceMaps(files, { ...c, release: String(flags.release), log, deleteAfter: !!flags.delete, paths, budgetMs })
+      return r.ok || !flags.strict ? 0 : 1
     }
     if (cmd === "sourcemaps" && sub === "upload" && arg) {
       const c = cfg(flags)

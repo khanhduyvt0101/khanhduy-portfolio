@@ -54,6 +54,11 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
    what shipped, repeated failures, runs over budget, one path to the list of runs. Same cap as rule 4. A day
    with none of these sends no digest. It never repeats a message that was already sent. Optional fleet digest
    (`--fleet`): one line per product that had something, the quiet products on one line.
+   Release streak: when 2 or more of the product's last 3 release attempts (30 days) failed, settled or not, the
+   digest's second line says so (`releases failing: 2 of the last 3 (<job> <outcome> <MM-DD>; ...)`); a failure of
+   the streak that is new since the last digest alone makes a digest worth sending. The line goes away after clean
+   releases push the failures out of the last 3.
+   Why: a re-run that ships settles each failure, so a release path that breaks every other release stayed invisible.
    Why: a combined report grows long, repeats alerts already sent and goes stale before it is read.
    Check: `autopilot report digest --json` twice in a row: the second answers `sent: false`.
 
@@ -65,7 +70,7 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
 10. The runner composes the message from run data, at no token cost. The agent contributes only
     `.autopilot/result.json`: `{"summary": "<= 2 sentences", "action": "<what is left, or empty>"}`, plus
     `needs` for an owner step; stored whole (ledger, run file, hub event); only the chat line is cut to 240 and 200
-    characters. `needs you` is ONLY an owner step, tagged `needs: owner(money|identity|legal|destructive)` (in
+    characters. `needs you` is ONLY an owner step, tagged `needs: owner(money|identity|legal|destructive|device)` (in
     `action` or as `needs`): money, identity (captcha, SMS/2FA, passkey, a fresh login only a person passes; not
     a form a signed-in team session can submit), legal,
     irreversible destructive data operations. Any other ask (an operator step, a proposal for another job) is never

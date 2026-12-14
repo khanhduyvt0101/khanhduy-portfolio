@@ -56,10 +56,12 @@ In the server package: `bun run deploy:production`, preview with `bun run deploy
 
 1. Plans: deploys only the Workers whose inputs changed since the release their `/healthz` reports (`--all`: every
    one; pending migrations deploy the API). A Worker it keeps goes on reporting its own older release.
-2. Builds the deployed Workers at the same time; their source maps (only theirs) upload in the background, several
-   at a time with retries, while the versions upload. The first traffic move waits for them (at most 60 s). A map
-   that still fails is a warning (output, `sourceMaps` in the deploy log, a watch warning of the release), never a
-   failed release.
+2. Builds the deployed Workers at the same time; their source maps (only theirs) upload in the background in one
+   request for the release (the shared uploader, `@kit/watch/bundle`), retried and verified, while the versions
+   upload. The first traffic move waits for them (at most 60 s). Maps that still fail are a warning (output,
+   `sourceMaps` in the deploy log, a watch warning of the release), wait in the pending queue (`watch sourcemaps
+   pending --flush`) and reach the owner through the host's hooks; never a failed release. Any other release
+   script uploads maps only with `watch sourcemaps upload <dir> --release R` (exit 0 with a warning on failure).
 3. With the API in the release: records a database restore point in `.kit/deploys/`, then applies pending migrations.
 4. All deployed Workers at once: uploads a version without traffic, then gives it a small share (10%).
 5. Polls health pinned to the new version, then observes (120 s with the API in the release, 45 s without):

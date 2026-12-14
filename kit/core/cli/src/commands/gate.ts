@@ -46,6 +46,10 @@ import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
 
 const GATES: GateName[] = ["fast", "full", "deploy", "extended"];
+// Existing client diagnostics; no extra polling and no streaming of the remote command's ordinary output.
+const BUILD_RUN_PROGRESS =
+  /^build-run: (?:job j[0-9a-f]{16} queued in buildq\b|waiting in buildq: |[\w.-]+ \(via buildq job j[0-9a-f]{16}, waited \d+s\)$)/;
+const BUILDQ_PROGRESS = /^buildq: job j[0-9a-f]{16} (?:queued\b|waiting: |on [\w.-]+ \(waited \d+s\)$)/;
 
 /** True when `dir/package.json` declares the script. */
 export function hasScript(dir: string, script: string): boolean {
@@ -732,6 +736,14 @@ export async function gate(ctx: Ctx): Promise<Result> {
     hosts: host.caps,
     ...(remote ? { remote } : {}),
     ...(remoteWaitSec !== undefined ? { remoteWaitSec } : {}),
+    ...(ctx.json
+      ? {}
+      : {
+          onRemoteLine(step, line) {
+            if (BUILD_RUN_PROGRESS.test(line) || BUILDQ_PROGRESS.test(line))
+              ctx.print(`  ${step.id}: ${line.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
+          },
+        }),
   });
   const seconds = Math.round((performance.now() - started) / 100) / 10;
   for (const line of formatResults(outcome.results)) ctx.print(line);

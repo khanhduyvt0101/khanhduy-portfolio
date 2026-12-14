@@ -54,6 +54,7 @@ export const PHRASES: Record<string, string> = {
   over_spend: "over budget",
   quiet: "quiet",
   products: "products",
+  release_streak: "releases failing",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -79,7 +80,7 @@ export function classify(r: RunRecord): Severity | null {
   // A spend cap stops every run of the product until the window moves on: the owner hears it once a day.
   if (r.outcome === "over_budget") return "needs you";
   // The one "needs you" rule (`asks.ts` waitsForOwner, the same word on the hub via `runResult`): an owner ask
-  // (`needs: owner(money|identity|legal|destructive)`) reaches the owner at once, even from a failed run (a deploy that
+  // (`needs: owner(money|identity|legal|destructive|device)`) reaches the owner at once, even from a failed run (a deploy that
   // stopped at a 2FA prompt). Any other ask is handed off (follow-up job or the job's next run): never "needs you".
   if (waitsForOwner(r)) return "needs you";
   // Failed and no-change runs wait for the digest. Claimed urgent issues have their own two messages.
@@ -337,6 +338,31 @@ const count = (n: number, word: string) => (n ? `${n} ${word}` : "");
 const join3 = (items: string[], sep: string) =>
   items.slice(0, 3).join(sep) + (items.length > 3 ? ` (+${items.length - 3})` : "");
 
+/** Outcomes of a run that tried to ship and did not; `released` is the success. */
+const RELEASE_FAILED = new Set(["deploy_failed", "release_failed", "rollback", "verify_failed"]);
+
+/**
+ * Release streak guard: one line when 2 or more of the product's last 3 release attempts (30 days) failed, settled
+ * or not. A re-run that ships settles each failure, so without it a release path that breaks every other time never
+ * shows in the digest. Null when fine; `latest` = when the newest of those failures ended.
+ */
+export function releaseStreak(ledger: Ledger, s: Settings, now: number): { text: string; latest: number } | null {
+  const last = ledger
+    .listRuns(now - 30 * 86400_000, 2000, s.product)
+    .filter(
+      (r) =>
+        !r.run_id.includes(".") && r.kind !== "decision" && (r.outcome === "released" || RELEASE_FAILED.has(r.outcome)),
+    )
+    .slice(0, 3);
+  const failed = last.filter((r) => RELEASE_FAILED.has(r.outcome));
+  if (failed.length < 2) return null;
+  const day = (ms: number) => new Date(ms).toISOString().slice(5, 10);
+  const text = `${t(s, "release_streak")}: ${failed.length} of the last ${last.length} (${failed
+    .map((r) => `${r.job} ${r.outcome} ${day(r.started_at)}`)
+    .join("; ")})`;
+  return { text: one(text, 200), latest: Math.max(...failed.map((r) => r.ended_at ?? r.started_at)) };
+}
+
 /**
  * The daily digest of one product: everything that was not worth a message of its own since the last digest.
  * Nothing shipped, nothing to review, nothing repeated: no message.
@@ -366,6 +392,8 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
       into.set(`${r.job} ${r.outcome}`, (into.get(`${r.job} ${r.outcome}`) ?? 0) + 1);
     }
   const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
+  // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
+  const streak = releaseStreak(ledger, s, now);
   const severity: Severity = prs.length ? "needs you" : repeats.length || fails.size ? "failed" : "ok";
   const head = [
     count(runs.length, t(s, "runs")),
@@ -376,6 +404,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const file = detailPath(s, p, `digest-${new Date(now).toISOString().slice(0, 10)}`);
   const lines = [
     `[${p}] ${t(s, "daily")} · ${severity}: ${head.filter(Boolean).join(", ")}`,
+    streak?.text ?? "", // second, so the line cap never drops it
     prs.length
       ? `${t(s, "do")}: ${t(s, "review_do")} ${join3(
           prs.map((r) => r.pr_url ?? r.job),
@@ -415,7 +444,13 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     `${t(s, "details")}: ${file}`,
   ];
   const text = cap(lines.filter(Boolean).join("\n"), s.report.maxChars);
-  const quiet = !prs.length && !shipped.length && !repeats.length && !fails.size && !over.length;
+  const quiet =
+    !prs.length &&
+    !shipped.length &&
+    !repeats.length &&
+    !fails.size &&
+    !over.length &&
+    !(streak && streak.latest > since);
   const row = { id: `digest:${p}:${now}`, product: p, job: t(s, "daily"), key, severity, text, created_at: now };
   if (quiet) {
     ledger.addReport({ ...row, text: "", sent_at: now, repeats: 0 });

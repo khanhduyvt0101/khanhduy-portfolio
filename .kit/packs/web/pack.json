@@ -98,7 +98,8 @@
         "id": "website:test",
         "run": "bun run test",
         "cwd": "{website}",
-        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"]
+        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"],
+        "fallback": "true"
       },
       {
         "id": "client:typecheck",
@@ -211,7 +212,8 @@
         "id": "website:test",
         "run": "bun run test",
         "cwd": "{website}",
-        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"]
+        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"],
+        "fallback": "true"
       },
       {
         "id": "website:build",

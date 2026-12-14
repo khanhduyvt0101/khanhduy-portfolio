@@ -154,9 +154,13 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
     Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
 
-17. Self-handling: the owner is asked only for money, identity (captcha, SMS/2FA, passkey, a fresh login
-    only a person passes; never a form a signed-in team session can submit), legal and irreversible destructive
-    steps, tagged `needs: owner(<category>)` by the agent. A job prompt that tells the run to release or deploy
+17. Self-handling: the owner is asked only for money, identity (a check only he passes: his passkey or
+    biometric/"Verify it's you" prompt, his personal account, ID documents; never a team account's password,
+    2FA/TOTP, SMS or email code the host's documented vault, company phone or team mailbox provides, never a form a
+    signed-in team session can submit), legal, irreversible destructive and device steps (his hands on a machine:
+    a macOS privacy permission switch, a cable, a phone tap), tagged `needs: owner(<category>)` by the agent. A
+    scoped token or key an agent can create in a team console, a console permission, config or a retry is always
+    the agent's (the follow-up job's when the run cannot reach it), never an owner step. A job prompt that tells the run to release or deploy
     something itself overrides the shared "never deploy" line for that step. With
     `autopilot.followup` on (`$KIT_AUTOPILOT_FOLLOWUP=1` or `<stateDir>/FOLLOWUP`, written by the host runner) the
     runner decides once per finished run (`asks.ts` `handoffOf`): an untagged ask, a real failure (`followup`) and an

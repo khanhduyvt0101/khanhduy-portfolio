@@ -9,10 +9,10 @@ import type { RunRecord } from "./types.ts";
  * - operator: any other ask. With the follow-up job on (`Settings.followup`) the host's `ops-followup` job does it
  *   with the host's permissions and closes the run; the hub never shows it as waiting.
  */
-export const OWNER_CATEGORIES = ["money", "identity", "legal", "destructive"] as const;
+export const OWNER_CATEGORIES = ["money", "identity", "legal", "destructive", "device"] as const;
 export type OwnerCategory = (typeof OWNER_CATEGORIES)[number];
 
-const TAG = /\bneeds:\s*owner\(\s*(money|identity|legal|destructive)\s*\)/i;
+const TAG = /\bneeds:\s*owner\(\s*(money|identity|legal|destructive|device)\s*\)/i;
 
 /** The owner category an ask is tagged with, or null (untagged = an operator task). */
 export function ownerTag(action: string): OwnerCategory | null {
@@ -23,7 +23,7 @@ export function ownerTag(action: string): OwnerCategory | null {
 /** `action` with the tag in front when result.json named the category in its own `needs` field. */
 export function tagAction(action: string, needs: unknown): string {
   if (typeof needs !== "string" || ownerTag(action)) return action;
-  const m = /^\s*owner\s*[(:]\s*(money|identity|legal|destructive)\s*\)?\s*$/i.exec(needs);
+  const m = /^\s*owner\s*[(:]\s*(money|identity|legal|destructive|device)\s*\)?\s*$/i.exec(needs);
   if (!m) return action;
   return `needs: owner(${m[1]?.toLowerCase()})${action ? ` ${action}` : ""}`;
 }
@@ -52,7 +52,7 @@ export function askOf(r: Pick<RunRecord, "outcome" | "action">): "owner" | "oper
 
 /**
  * The one "needs you" rule (runner result, hub event, chat report, digest): a run waits for the owner only when its
- * ask is owner-tagged (money, identity, legal, destructive). Any other ask (a proposal for another job, an operator
+ * ask is owner-tagged (money, identity, legal, destructive, device). Any other ask (a proposal for another job, an operator
  * step) is handed off: to the follow-up job with self-handling on, else to the job's own next run (`next_run`).
  */
 export function waitsForOwner(r: Pick<RunRecord, "status" | "outcome" | "action">): boolean {

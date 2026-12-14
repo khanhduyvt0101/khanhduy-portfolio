@@ -2,13 +2,14 @@
  * The chat launcher: a small fixed button (48 px desktop, 44 px phone) that must never cover the site. The desk's
  * own bubble is always hidden; this one is placed by `place()`:
  *
- * 1. Start in the product's corner with its offset.
- * 2. Probe a grid of points over the button's box (`elementsFromPoint`, `caretPositionFromPoint`) and the boxes of
- *    visible interactive and media elements that intersect it: anything fixed or
- *    sticky (cookie banner, bottom nav, CTA bar, toast, another widget), anything interactive, any text or media
- *    under it is a collision.
+ * 1. Start in the product's corner with its offset (or where the visitor dragged it on a touch screen).
+ * 2. Probe a grid of points over the button's box (`elementsFromPoint`) for anything fixed or sticky under it
+ *    (cookie banner, bottom nav, CTA bar, toast, another widget). Ordinary page content (text, links, cards, media
+ *    in normal flow) is NOT a collision: it scrolls under the fixed button, as with every common chat widget. The
+ *    button never moves or switches corners because content passes under it while scrolling (that jump is
+ *    disorienting; decided 2026-12-13), so no text/link/media probing is done at all.
  * 3. A fixed/sticky blocker: move above it (up to 40 % of the viewport), else try the other bottom corner, else stay
- *    in the product's corner. Content under it (text, links) prefers the other corner but never collapses the button:
+ *    in the product's corner. No blocker: the product's corner at its offset is final. Never collapsed by itself:
  *    the full round button is the default everywhere (desktop, phone, website, web app; owner 2026-12-11).
  * 4. A small "x" badge on the button's top-left corner (shown on hover/focus with a mouse, always on touch screens)
  *    collapses it to a slim edge tab at the right edge; a tap on the tab brings the button back (it does not open the
@@ -67,9 +68,6 @@ interface Box {
   bottom: number;
 }
 
-const INTERACTIVE =
-  "a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[contenteditable=''],[contenteditable=true],[tabindex]:not([tabindex='-1'])";
-const MEDIA = "img,video,canvas,svg,iframe,picture,object,embed";
 const GAP = 8;
 const EDGE_TAB = 12;
 /** The unread count (18 px + 2 px ring, 5 px out) and the "x" badge overhang the button's top corners by 7 px: the
@@ -125,57 +123,12 @@ function pinnedAncestor(el: Element | null): Element | null {
   return null;
 }
 
-/**
- * Media the launcher must not cover: images, video, canvas, ... but not a page-sized backdrop (a dotted or gradient
- * background drawn as an SVG/canvas behind the whole hero), which would otherwise count as "covered" everywhere.
- */
-function isMedia(el: Element): boolean {
-  if (!el.matches(MEDIA)) return false;
-  const r = el.getBoundingClientRect();
-  return r.width * r.height < (window.innerWidth * window.innerHeight) / 2;
-}
-
-/** True when a text glyph (not just the empty part of a text block) is at the point. */
-function textAt(x: number, y: number): boolean {
-  const doc = document as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-    caretRangeFromPoint?: (x: number, y: number) => Range | null;
-  };
-  let node: Node | null = null;
-  let offset = 0;
-  const pos = doc.caretPositionFromPoint?.(x, y);
-  if (pos) {
-    node = pos.offsetNode;
-    offset = pos.offset;
-  } else {
-    const r = doc.caretRangeFromPoint?.(x, y);
-    if (r) {
-      node = r.startContainer;
-      offset = r.startOffset;
-    }
-  }
-  if (!node || node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) return false;
-  const range = document.createRange();
-  const len = node.textContent.length;
-  for (const start of [Math.max(0, offset - 1), Math.min(offset, len - 1)]) {
-    if (start < 0 || start >= len) continue;
-    range.setStart(node, start);
-    range.setEnd(node, start + 1);
-    for (const rect of range.getClientRects()) {
-      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return true;
-    }
-  }
-  return false;
-}
-
 export interface Collision {
-  /** Fixed/sticky boxes under the launcher (move above them). */
+  /** Fixed/sticky boxes under the launcher (move above them). Normal-flow content never counts. */
   pinned: Box[];
-  /** Anything else visible under it (interactive, text, media). */
-  content: boolean;
 }
 
-/** What lies under `box` on the page, ignoring `self` (the launcher and the desk's own elements). */
+/** The fixed/sticky boxes under `box`, ignoring the launcher and the desk's own elements (`isOurs`). */
 export function collisions(box: Box, isOurs: (el: Element) => boolean): Collision {
   const steps = collisionSteps(box, isOurs);
   for (;;) {
@@ -184,10 +137,9 @@ export function collisions(box: Box, isOurs: (el: Element) => boolean): Collisio
   }
 }
 
-/** `collisions` in small steps (one row of probe points each), for idle-time placement. */
+/** `collisions` in small steps (one column of probe points each), for idle-time placement. */
 export function* collisionSteps(box: Box, isOurs: (el: Element) => boolean): Generator<void, Collision> {
   const pinned = new Map<Element, Box>();
-  let content = false;
   const steps = 4;
   for (let i = 0; i <= steps; i++) {
     if (i > 0) yield;
@@ -195,61 +147,16 @@ export function* collisionSteps(box: Box, isOurs: (el: Element) => boolean): Gen
       const x = Math.round(box.left + ((box.right - box.left) * i) / steps);
       const y = Math.round(box.top + ((box.bottom - box.top) * j) / steps);
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
-      const stack = document.elementsFromPoint(x, y);
-      for (const el of stack) {
+      // only the topmost page element counts
+      for (const el of document.elementsFromPoint(x, y)) {
         if (isOurs(el) || el === document.body || el === document.documentElement) continue;
         const pin = pinnedAncestor(el);
-        if (pin) {
-          if (!isOurs(pin)) pinned.set(pin, pin.getBoundingClientRect());
-          break;
-        }
-        if (el.closest(INTERACTIVE) || isMedia(el)) content = true;
-        break; // only the topmost page element counts ...
-      }
-      // ... except media under a see-through overlay (a demo video's frame or play controls): still covered.
-      if (!content && stack.some((el) => !isOurs(el) && isMedia(el))) content = true;
-      if (!content && textAt(x, y)) content = true;
-    }
-  }
-  // Point probes miss the rounded ends of pill inputs and buttons (hit testing follows border-radius) and anything
-  // between the grid points: any visible interactive or media box near the launcher (found by probing a ring around
-  // it, never by walking the whole document) that intersects it counts too.
-  if (!content) content = yield* boxesUnder(box, isOurs);
-  return { pinned: [...pinned.values()], content };
-}
-
-const RING = 24;
-
-function* boxesUnder(box: Box, isOurs: (el: Element) => boolean): Generator<void, boolean> {
-  const near = new Set<Element>();
-  const l = box.left - RING;
-  const t = box.top - RING;
-  const w = box.right - box.left + 2 * RING;
-  const h = box.bottom - box.top + 2 * RING;
-  for (let i = 0; i <= 4; i++) {
-    yield;
-    for (let j = 0; j <= 4; j++) {
-      if (i > 0 && i < 4 && j > 0 && j < 4) continue; // the inside is probed already
-      const x = Math.round(l + (w * i) / 4);
-      const y = Math.round(t + (h * j) / 4);
-      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
-      for (const el of document.elementsFromPoint(x, y)) {
-        if (el === document.body || el === document.documentElement) break;
-        const target = el.closest(INTERACTIVE) ?? (isMedia(el) ? el : null);
-        if (target) near.add(target);
+        if (pin && !isOurs(pin)) pinned.set(pin, pin.getBoundingClientRect());
+        break;
       }
     }
   }
-  yield;
-  for (const el of near) {
-    const r = el.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0 && r.left < box.right && r.right > box.left && r.top < box.bottom)) continue;
-    if (!(r.bottom > box.top) || isOurs(el) || pinnedAncestor(el)) continue;
-    const s = getComputedStyle(el);
-    if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) <= 0.05) continue;
-    return true;
-  }
-  return false;
+  return { pinned: [...pinned.values()] };
 }
 
 const boxAt = (corner: Corner, x: number, y: number, size: number): Box => {
@@ -302,23 +209,19 @@ export function* placeSteps(o: LauncherOptions, isOurs: (el: Element) => boolean
   const first: Corner = o.corner ?? "bottom-right";
   const corners: Corner[] = [first, first === "bottom-right" ? "bottom-left" : "bottom-right"];
   const maxY = window.innerHeight * 0.4;
-  // Clear of pinned bars but with content under it: used when no corner is completely free (never collapsed).
-  let overContent: Placement | null = null;
+  // Only fixed/sticky blockers move the button: up first, the other corner only when moving up fails. Content in
+  // normal flow under the corner never changes the corner (it scrolls under the button).
   for (const corner of corners) {
     let y = y0;
     for (let round = 0; round < 6 && y <= maxY; round++) {
       const hit = yield* collisionSteps(boxAt(corner, x0, y, size), isOurs);
-      if (hit.pinned.length === 0 && !hit.content) return { mode: "button", corner, x: x0, y };
+      if (hit.pinned.length === 0) return { mode: "button", corner, x: x0, y };
       yield;
-      if (hit.pinned.length === 0) {
-        overContent ??= { mode: "button", corner, x: x0, y };
-        break;
-      }
       const highest = Math.min(...hit.pinned.map((b) => b.top));
       y = window.innerHeight - highest + GAP;
     }
   }
-  return overContent ?? { mode: "button", corner: first, x: x0, y: y0 };
+  return { mode: "button", corner: first, x: x0, y: y0 };
 }
 
 /** Where the launcher goes now, all steps at once (tests, a forced re-place). Pure apart from reading the page. */

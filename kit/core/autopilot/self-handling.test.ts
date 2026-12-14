@@ -13,7 +13,7 @@ import { buildPrompt } from "./src/prompt.ts";
 import { classify } from "./src/report.ts";
 import type { RunRecord, Settings } from "./src/types.ts";
 
-// Self-handling (owner rule): only money, identity, legal and destructive steps wait for the owner; every other ask
+// Self-handling (owner rule): only money, identity, legal, destructive and device steps wait for the owner; every other ask
 // and every failure goes to the follow-up job first, and the hub shows `failing` only when that did not help.
 
 let seq = 0;
@@ -58,6 +58,7 @@ describe("classify an ask", () => {
     expect(ownerTag("Enter the SMS code. needs: owner(identity)")).toBe("identity");
     expect(ownerTag("needs: owner(Legal) accept the new DPA")).toBe("legal");
     expect(ownerTag("needs: owner(destructive) drop table events_2024")).toBe("destructive");
+    expect(ownerTag("needs: owner(device) enable Accessibility for /usr/local/bin/buildq")).toBe("device");
     expect(ownerTag("needs: owner(convenience) restore the read token")).toBeNull();
     expect(ownerTag("Operator: grant read-only prod-postgres MCP to Kit")).toBeNull();
     const at = (action: string, outcome = "released") => askOf({ outcome, action });
@@ -71,6 +72,7 @@ describe("classify an ask", () => {
   test("result.json `needs` puts the tag on the action; `done` / `rerun` are read for follow-up runs", () => {
     expect(tagAction("raise the plan", "owner(money)")).toBe("needs: owner(money) raise the plan");
     expect(tagAction("raise the plan", "owner:identity")).toBe("needs: owner(identity) raise the plan");
+    expect(tagAction("toggle the switch", "owner(device)")).toBe("needs: owner(device) toggle the switch");
     expect(tagAction("restore the token", "operator")).toBe("restore the token");
     const dir = mkdtempSync(join(tmpdir(), "kit-result-"));
     mkdirSync(join(dir, ".autopilot"));

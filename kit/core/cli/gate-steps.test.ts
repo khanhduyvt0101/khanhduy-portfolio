@@ -35,6 +35,34 @@ test("a pack package the product does not have (web.util) drops out of other ste
   expect(byId.has("web:util:typecheck")).toBe(false);
 });
 
+test("web:website:test runs the website's `test` script, and passes when an older website has none", async () => {
+  // Kit #274 added the step; every product website without a `test` script failed gate full on the Kit sync
+  // ("a package.json script \"test\" was not found").
+  const manifest: Manifest = {
+    schema: 1,
+    kind: "product",
+    kit: { version: "0.1.0", upstream: kitRoot, tagPrefix: "acme-kit@", commit: "test" },
+    product: { id: "acme", name: "Acme" } as Manifest["product"],
+    modules: {},
+    platforms: { web: { version: "0.1.0", paths: { server: "packages/server", website: "packages/website" } } },
+    changes: { applied: [], skipped: {} },
+  };
+  for (const [scripts, want] of [
+    [{ build: "vite build" }, "true"],
+    [{ test: "bun test test" }, "bun run test"],
+  ] as const) {
+    const dir = mkdtempSync(join(tmp, "website-test-"));
+    mkdirSync(join(dir, ".kit/packs/web"), { recursive: true });
+    copyFileSync(join(kitRoot, "platforms/web/pack.json"), join(dir, packCopyPath("web")));
+    mkdirSync(join(dir, "packages/website"), { recursive: true });
+    writeFileSync(join(dir, "packages/website/package.json"), JSON.stringify({ name: "website", scripts }));
+    for (const mode of ["fast", "full"] as const) {
+      const { steps } = await collectSteps(dir, manifest, mode);
+      expect(steps.find((step) => step.id === "web:website:test")?.run).toBe(want);
+    }
+  }
+});
+
 test("gates.steps.<id>.run replaces a pack step's command (same id, no disable); host: null drops its capability", async () => {
   const dir = mkdtempSync(join(tmp, "replace-"));
   mkdirSync(join(dir, ".kit/packs/ios"), { recursive: true });
