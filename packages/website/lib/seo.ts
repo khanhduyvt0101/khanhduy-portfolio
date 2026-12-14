@@ -1,5 +1,6 @@
 import { hostsFor } from "@khanhduy-portfolio/util/hosts";
 import type { MetaDescriptor } from "react-router";
+import { appLinks, webProducts } from "./profile.ts";
 
 /**
  * SEO of the portfolio, ported from the Next.js metadata (lib/seo.ts + app/layout.tsx): the same tags, values and
@@ -8,12 +9,13 @@ import type { MetaDescriptor } from "react-router";
 export const siteUrl = hostsFor({ kind: "production" }).website;
 export const siteName = "Khanh Duy";
 /** Name first, then what he does: the query people type is the name. */
-export const homeTitle = "Khanh Duy – Indie Mac & iPhone App Developer";
+export const homeTitle = "Khanh Duy - Indie hacker";
+/** 140-160 characters and no platform names (owner rule): what he does, not where it runs. */
 export const defaultSeoDescription =
-  "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and the web, like LofiHood, WakeArc and CommentVia.";
+  "Khanh Duy is an indie hacker in Ho Chi Minh City who designs, builds and ships his own small, calm apps, from the first sketch to launch day and beyond.";
 
 export const homeImageAlt =
-  "Khanh Duy's desk at night in Saigon: glass app tiles beside a Mac mini that boots each app on its device";
+  "Khanh Duy's desk at night in Ho Chi Minh City: seven glass app tiles on a desk mat beside a Mac mini and a display";
 
 export interface PageSeo {
   title: string;
@@ -36,10 +38,7 @@ export function siteMeta(): MetaDescriptor[] {
     { name: "format-detection", content: "telephone=no, address=no, email=no" },
     { property: "og:site_name", content: siteName },
     { property: "og:locale", content: "en_US" },
-    { property: "og:type", content: "profile" },
-    { property: "profile:first_name", content: "Khanh" },
-    { property: "profile:last_name", content: "Duy" },
-    { property: "profile:username", content: "khanhduyvt" },
+    { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary_large_image" },
     { name: "twitter:creator", content: "@khanhduyvt" },
   ];
@@ -77,7 +76,7 @@ export function pageMeta({ title, description, path, imageAlt }: PageSeo): MetaD
 /** The 404 page: no canonical and noindex, so it never inherits the home page's (the fix of PR #8). */
 export function notFoundMeta(): MetaDescriptor[] {
   return [
-    { title: "Page not found – Khanh Duy" },
+    { title: "Page not found - Khanh Duy" },
     { name: "description", content: "This page does not exist or has moved." },
     { name: "robots", content: "noindex" },
     ...siteMeta(),
@@ -105,3 +104,39 @@ export function serializeJsonLd(value: unknown): string {
 
 /** Public, indexable paths: the sitemap lists exactly these. */
 export const sitemapPaths = ["/"] as const;
+
+/**
+ * schema.org facts of each app for the JSON-LD ItemList: category and operating systems. `offers` only where the
+ * price is known: free apps (and free apps with a Pro upgrade) cost 0; the paid app's price and the invite-only beta
+ * are left out rather than guessed.
+ */
+const appFacts: Record<string, { category: string; os: string }> = {
+  LofiHood: { category: "MultimediaApplication", os: "macOS" },
+  CafeSignal: { category: "UtilitiesApplication", os: "macOS" },
+  CampusCue: { category: "EducationalApplication", os: "iOS" },
+  SpotterFuel: { category: "HealthApplication", os: "iOS" },
+  WakeArc: { category: "HealthApplication", os: "iOS, watchOS" },
+  MoveHalo: { category: "HealthApplication", os: "iOS" },
+  CommentVia: { category: "BusinessApplication", os: "Web" },
+};
+
+export function softwareApplications() {
+  return [...appLinks, ...webProducts].map((app, index) => {
+    const facts = appFacts[app.label] ?? { category: "UtilitiesApplication", os: app.platform };
+    const free = app.price === "FREE" || app.price === "FREE + PRO";
+    return {
+      "@type": "ListItem",
+      position: index + 1,
+      item: {
+        "@type": "SoftwareApplication",
+        name: app.label,
+        url: app.href,
+        description: app.description,
+        applicationCategory: facts.category,
+        operatingSystem: facts.os,
+        author: { "@id": `${siteUrl}/#person` },
+        ...(free ? { offers: { "@type": "Offer", price: "0", priceCurrency: "USD" } } : {}),
+      },
+    };
+  });
+}

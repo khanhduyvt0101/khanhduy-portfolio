@@ -1,4 +1,4 @@
-export const profileUpdatedAt = "2026-12-13T00:00:00.000Z";
+export const profileUpdatedAt = "2026-12-14T00:00:00.000Z";
 
 /**
  * His own apps, in the owner's order (model numbers KD-01..KD-07 follow it). `price` is the
@@ -86,10 +86,4 @@ export const profileSameAs = [
   "https://hevy.com/user/khanhduyvt0101",
 ] as const;
 
-export const profileTopics = [
-  "independent software development",
-  "macOS application development",
-  "iOS application development",
-  "web application development",
-  "product design",
-] as const;
+export const profileTopics = ["independent software development", "product design", "app development"] as const;

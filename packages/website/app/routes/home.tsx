@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { useLoaderData } from "react-router";
 import { windowPartAt } from "~/components/mini/layout.ts";
 import { Mini } from "~/components/mini/mini-page.tsx";
-import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
+import { profileSameAs, profileTopics, profileUpdatedAt } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
   homeImageAlt,
@@ -11,6 +11,7 @@ import {
   serializeJsonLd,
   siteName,
   siteUrl,
+  softwareApplications,
 } from "~/lib/seo.ts";
 import { readStatus } from "~/lib/status.ts";
 
@@ -60,8 +61,9 @@ const homeJsonLd = {
       "@type": "ProfilePage",
       "@id": profilePageId,
       url: siteUrl,
-      name: siteName,
+      name: homeTitle,
       description: defaultSeoDescription,
+      inLanguage: "en",
       dateModified: profileUpdatedAt,
       mainEntity: { "@id": personId },
       isPartOf: { "@id": websiteId },
@@ -73,7 +75,7 @@ const homeJsonLd = {
       alternateName: ["Bui Trong Khanh Duy", "khanhduyvt"],
       email: "mailto:khanhduyvt0101@gmail.com",
       url: siteUrl,
-      description: defaultSeoDescription,
+      description: "Indie hacker in Ho Chi Minh City who designs, builds and ships his own small, calm apps.",
       image: {
         "@type": "ImageObject",
         url: `${siteUrl}/avatar.webp`,
@@ -82,7 +84,7 @@ const homeJsonLd = {
         height: 1920,
         caption: "Portrait of Khanh Duy",
       },
-      jobTitle: "Indie App Developer",
+      jobTitle: "Indie hacker",
       address: {
         "@type": "PostalAddress",
         addressLocality: "Ho Chi Minh City",
@@ -95,21 +97,18 @@ const homeJsonLd = {
     {
       "@type": "WebSite",
       "@id": websiteId,
-      name: siteName,
+      name: homeTitle,
+      alternateName: siteName,
       url: siteUrl,
       description: defaultSeoDescription,
-      inLanguage: "en-US",
+      inLanguage: "en",
       publisher: { "@id": personId },
     },
     {
       "@type": "ItemList",
       name: "Apps by Khanh Duy",
-      itemListElement: [...appLinks, ...webProducts].map(({ href, label }, index) => ({
-        "@type": "ListItem",
-        position: index + 1,
-        name: label,
-        url: href,
-      })),
+      numberOfItems: softwareApplications().length,
+      itemListElement: softwareApplications(),
     },
   ],
 };

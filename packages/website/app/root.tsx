@@ -23,6 +23,7 @@ export const links: Route.LinksFunction = () => [
   { rel: "icon", href: "/brand/kd-signature-icon.svg", type: "image/svg+xml" },
   { rel: "icon", href: "/icon.png", sizes: "512x512", type: "image/png" },
   { rel: "icon", href: "/favicon.ico", sizes: "any" },
+  { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
 ];
 
 /** Public config for the browser: release and the watch ingest (production only; the site's only analytics). */
@@ -37,7 +38,7 @@ export function shouldRevalidate() {
 export function Layout({ children }: { children: ReactNode }) {
   const config = useRouteLoaderData<PublicConfig>("root");
   return (
-    <html className="dark" style={{ colorScheme: "dark" }} dir="ltr" lang="en-US">
+    <html className="dark" style={{ colorScheme: "dark" }} dir="ltr" lang="en">
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
