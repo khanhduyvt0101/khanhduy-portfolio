@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { developerProjects } from "~/lib/profile.ts";
 import { isStale, type Status, type StatusApp, shortDate } from "~/lib/status.ts";
 import { bootsOn, type MiniApp, miniApps } from "./apps.ts";
+import { type IconName, iconPaths } from "./icons.ts";
 
 /**
  * The server-rendered half of the page: the live status line of each app, the app card, the HTML app list (the
@@ -9,15 +10,55 @@ import { bootsOn, type MiniApp, miniApps } from "./apps.ts";
  */
 
 export const socials = [
-  ["GitHub", "https://github.com/khanhduyvt0101"],
-  ["LinkedIn", "https://www.linkedin.com/in/buitrongkhanhduy/"],
-  ["X", "https://x.com/khanhduyvt"],
-  ["Threads", "https://www.threads.net/@_khanhduy"],
-  ["Instagram", "https://www.instagram.com/_khanhduy/"],
-  ["Facebook", "https://www.facebook.com/khanhduyvt0101"],
-  ["Strava", "https://strava.app.link/cPWy22txK5b"],
-  ["Hevy", "https://hevy.com/user/khanhduyvt0101"],
+  ["GitHub", "https://github.com/khanhduyvt0101", "github"],
+  ["LinkedIn", "https://www.linkedin.com/in/buitrongkhanhduy/", "linkedin"],
+  ["X", "https://x.com/khanhduyvt", "x"],
+  ["Threads", "https://www.threads.net/@_khanhduy", "threads"],
+  ["Instagram", "https://www.instagram.com/_khanhduy/", "instagram"],
+  ["Facebook", "https://www.facebook.com/khanhduyvt0101", "facebook"],
+  ["Strava", "https://strava.app.link/cPWy22txK5b", "strava"],
+  ["Hevy", "https://hevy.com/user/khanhduyvt0101", "hevy"],
 ] as const;
+
+/** One row of round glass icon buttons: email first, then every profile. */
+export function SocialIcons({ className }: { className?: string }): ReactNode {
+  return (
+    <ul aria-label="Find me online" className={`socials ${className ?? ""}`}>
+      <li>
+        <a
+          aria-label="Email khanhduyvt0101@gmail.com"
+          data-analytics-cta="contact:email"
+          href="mailto:khanhduyvt0101@gmail.com"
+          title="Email"
+        >
+          <Icon name="email" />
+        </a>
+      </li>
+      {socials.map(([label, href, icon]) => (
+        <li key={href}>
+          <a
+            aria-label={label}
+            data-analytics-cta={label === "LinkedIn" ? "contact:LinkedIn" : undefined}
+            href={href}
+            rel="me noopener"
+            target="_blank"
+            title={label}
+          >
+            <Icon name={icon} />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Icon({ name }: { name: IconName }): ReactNode {
+  return (
+    <svg aria-hidden="true" fill="currentColor" focusable="false" height="20" viewBox="0 0 24 24" width="20">
+      <path d={iconPaths[name]} />
+    </svg>
+  );
+}
 
 export interface Live {
   status: Status | null;
@@ -166,20 +207,7 @@ export function MiniFooter({ status, now }: Live): ReactNode {
         <a className="foot-mail" data-analytics-cta="contact:Email" href="mailto:khanhduyvt0101@gmail.com">
           khanhduyvt0101@gmail.com
         </a>
-        <ul aria-label="Profiles" className="foot-socials">
-          {socials.map(([label, href]) => (
-            <li key={href}>
-              <a
-                data-analytics-cta={label === "LinkedIn" ? "contact:LinkedIn" : undefined}
-                href={href}
-                rel="me noopener"
-                target="_blank"
-              >
-                {label}
-              </a>
-            </li>
-          ))}
-        </ul>
+        <SocialIcons className="foot-icons" />
       </div>
       {status ? (
         <p className="foot-status">

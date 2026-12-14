@@ -57,7 +57,7 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
   return health.ok ? undefined : `${health.detail} after ${Math.round(health.waitedMs / 1000)} s`;
 });
 if (failures === 0) {
-  await page("/", 200, "One Mac mini.");
+  await page("/", 200, "I design and ship small, calm apps");
   await page("/", 200, "Skip to apps");
   await page("/robots.txt", 200, target.kind === "production" ? "Sitemap:" : "Disallow: /");
   await page("/sitemap.xml", 200, "<urlset");

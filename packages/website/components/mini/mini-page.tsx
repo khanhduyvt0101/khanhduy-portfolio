@@ -1,10 +1,10 @@
 import "./mini.css";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { releasesLabel, type Status, isStale } from "~/lib/status.ts";
+import type { Status } from "~/lib/status.ts";
 import { appBySlug, miniApps } from "./apps.ts";
 import { type DayPart, shareCaption } from "./layout.ts";
 import type { MiniController } from "./scene/engine.ts";
-import { AppCard, AppList, MiniFooter } from "./sections.tsx";
+import { AppCard, AppList, MiniFooter, SocialIcons } from "./sections.tsx";
 import { pickTier, type Tier } from "./tier.ts";
 
 /**
@@ -207,7 +207,6 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
 
   const app = booted ? (appBySlug(booted) ?? null) : null;
   const interactive = tier !== null && tier !== "none";
-  const stale = isStale(status, now);
   const prompt = hover ? "Let go to boot it." : "Drop an app on the Mac mini.";
 
   return (
@@ -222,20 +221,12 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
         <canvas aria-hidden="true" className="canvas" ref={canvasRef} />
         <header className="hud-top">
           <p className="brand">Khanh Duy</p>
-          <h1>
-            Seven apps.
-            <br />
-            One Mac mini.
-          </h1>
-          <p className="sub">Indie apps for Mac, iPhone, Watch and the web, made in Ho Chi Minh City.</p>
-          {status ? (
-            <p className="pulse">
-              <span aria-hidden="true" className={`dot dot-${stale ? "none" : "up"}`} />
-              {stale
-                ? "The Mac mini has been quiet for a day"
-                : `Mac mini up ${status.uptimeDays} ${status.uptimeDays === 1 ? "day" : "days"} · ${releasesLabel(status)}`}
-            </p>
-          ) : null}
+          <h1>Hi, I'm Duy.</h1>
+          <p className="sub">
+            An indie developer in Ho Chi Minh City. I design and ship small, calm apps for Mac, iPhone, Apple Watch and
+            the web, seven of them live and all running from the Mac mini on this desk.
+          </p>
+          <SocialIcons className="hero-socials" />
         </header>
         <nav aria-label="Desk tools" className="hud-tools">
           <a className="btn btn-glass" href="#apps">
