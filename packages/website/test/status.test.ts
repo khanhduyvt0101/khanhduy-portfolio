@@ -1,16 +1,11 @@
 import { expect, test } from "vitest";
-import {
-  isStale,
-  parseStatus,
-  readStatus,
-  releasesDetail,
-  releasesLabel,
-  STALE_AFTER_MS,
-  skyAt,
-} from "~/lib/status.ts";
+import { isStale, parseStatus, readStatus, releasesDetail, releasesLabel, STALE_AFTER_MS } from "~/lib/status.ts";
+import { miniApps } from "~/components/mini/apps.ts";
+import { dayPartAt } from "~/components/mini/layout.ts";
+import { liveLine } from "~/components/mini/sections.tsx";
 
 /**
- * Essential flow (data honesty): the alley shows only what the Mac mini reported. A malformed or missing value is
+ * Essential flow (data honesty): the desk shows only what the Mac mini reported. A malformed or missing value is
  * "no data", old data is marked stale, and KV failures never break the page.
  */
 const good = {
@@ -74,11 +69,25 @@ test("KV is read with the 60 s edge cache and a failing read is no data", async 
   expect(await readStatus(undefined)).toBeNull();
 });
 
-test("the sky follows Saigon time and never shows daylight", () => {
-  expect(skyAt(Date.parse("2026-12-13T14:00:00Z"))).toBe("night"); // 21:00 ICT
-  expect(skyAt(Date.parse("2026-12-13T18:30:00Z"))).toBe("late-night"); // 01:30
-  expect(skyAt(Date.parse("2026-12-13T22:00:00Z"))).toBe("pre-dawn"); // 05:00
-  expect(skyAt(Date.parse("2026-12-14T05:00:00Z"))).toBe("blue-hour"); // 12:00
+test("the window follows Saigon time", () => {
+  expect(dayPartAt(Date.parse("2026-12-13T14:00:00Z"))).toBe("night"); // 21:00 ICT
+  expect(dayPartAt(Date.parse("2026-12-13T22:30:00Z"))).toBe("dawn"); // 05:30
+  expect(dayPartAt(Date.parse("2026-12-14T05:00:00Z"))).toBe("day"); // 12:00
+  expect(dayPartAt(Date.parse("2026-12-14T10:30:00Z"))).toBe("dusk"); // 17:30
+});
+
+test("an app card shows only what the Mac mini reported, and says when it is old", () => {
+  const status = parseStatus(good);
+  const lofi = miniApps.find((a) => a.id === "kd-01");
+  const cue = miniApps.find((a) => a.id === "kd-03");
+  if (!status || !lofi || !cue) throw new Error("fixture");
+  const fresh = Date.parse(good.updatedAt) + 60_000;
+  expect(liveLine(lofi, { status, now: fresh })).toEqual({ tone: "up", text: "Live · v1.5.0 · updated 17 Nov 2026" });
+  expect(liveLine(cue, { status, now: fresh }).tone).toBe("none");
+  expect(liveLine(lofi, { status: null, now: fresh }).text).toBe("Live status unavailable");
+  const old = liveLine(lofi, { status, now: fresh + STALE_AFTER_MS });
+  expect(old.tone).toBe("none");
+  expect(old.text).toMatch(/^Last report /);
 });
 
 test("the release count is labelled with its month and where it comes from", () => {

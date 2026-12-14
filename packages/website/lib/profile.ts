@@ -1,8 +1,8 @@
 export const profileUpdatedAt = "2026-12-13T00:00:00.000Z";
 
 /**
- * His own apps, in the owner's order (model numbers KD-01..KD-07 follow it). `price` is the stamp's
- * denomination. Never add a product he does not own (docs/PRODUCT.md).
+ * His own apps, in the owner's order (model numbers KD-01..KD-07 follow it). `price` is the
+ * price chip. Never add a product he does not own (docs/PRODUCT.md).
  */
 export const appLinks = [
   {
@@ -10,7 +10,7 @@ export const appLinks = [
     label: "LofiHood",
     href: "https://lofihood.com",
     platform: "Mac",
-    description: "Offline, local-first lofi for the Mac menu bar.",
+    description: "Lofi that lives on your Mac.",
     price: "PAID",
   },
   {
@@ -18,7 +18,7 @@ export const appLinks = [
     label: "CafeSignal",
     href: "https://cafesignal.com",
     platform: "Mac",
-    description: "Checks whether public Wi-Fi is ready for work.",
+    description: "Know the café Wi-Fi before you order.",
     price: "FREE",
   },
   {
@@ -26,7 +26,7 @@ export const appLinks = [
     label: "CampusCue",
     href: "https://campuscue.app",
     platform: "iPhone",
-    description: "Turns school notices into reviewable action cards.",
+    description: "School notices, turned into action cards.",
     price: "FREE + PRO",
   },
   {
@@ -34,15 +34,15 @@ export const appLinks = [
     label: "SpotterFuel",
     href: "https://spotterfuel.com",
     platform: "iPhone",
-    description: "Exercise reroutes when the equipment you need is taken.",
+    description: "Machine taken? Get the reroute.",
     price: "FREE + PRO",
   },
   {
     model: "KD-05",
     label: "WakeArc",
     href: "https://wakearc.com",
-    platform: "iPhone & Apple Watch",
-    description: "Plans wake times around 90-minute sleep cycles.",
+    platform: "iPhone + Watch",
+    description: "Wake at the end of a cycle, not the middle.",
     price: "FREE + PRO",
   },
   {
@@ -50,7 +50,7 @@ export const appLinks = [
     label: "MoveHalo",
     href: "https://movehalo.pages.dev",
     platform: "iPhone + widgets",
-    description: "Two daily movement goals, one calm Apple Health ritual.",
+    description: "Your Apple Health movement goals, always in view.",
     price: "FREE",
   },
 ] as const;
@@ -63,7 +63,7 @@ export const webProducts = [
     href: "https://commentvia.com",
     platform: "Web",
     tag: "Beta · invite-only",
-    description: "Auto-DMs your link when a viewer comments a keyword on Instagram.",
+    description: "Instagram comment in, DM out. Invite-only.",
     price: "BETA",
   },
 ] as const;

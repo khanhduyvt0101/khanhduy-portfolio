@@ -17,8 +17,6 @@ import { type PublicConfig, publicConfig } from "~/lib/public-config.ts";
 import { notFoundMeta } from "~/lib/seo.ts";
 import { captureException } from "~/lib/telemetry.ts";
 import type { Route } from "./+types/root";
-import "@fontsource/be-vietnam-pro/400.css";
-import "@fontsource/be-vietnam-pro/600.css";
 import "./app.css";
 
 export const links: Route.LinksFunction = () => [

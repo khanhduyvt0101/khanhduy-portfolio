@@ -50,12 +50,14 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
   return health.ok ? undefined : `${health.detail} after ${Math.round(health.waitedMs / 1000)} s`;
 });
 if (failures === 0) {
-  await page("/", 200, "Seven apps in production");
+  await page("/", 200, "One Mac mini.");
+  await page("/", 200, "Skip to apps");
   await page("/robots.txt", 200, target.kind === "production" ? "Sitemap:" : "Disallow: /");
   await page("/sitemap.xml", 200, "<urlset");
   await page("/llms.txt", 200, `# ${product.name}`);
   await page("/opengraph-image", 200);
-  await page("/alley/house-01.avif", 200);
+  await page("/mini/poster-night-l.avif", 200);
+  await page("/mini/tex/sky-night.webp", 200);
   await page("/this-page-does-not-exist", 404, "Return home");
   if (target.kind === "production")
     await check(`https://${product.domain}/ -> 308 ${website}/`, async () => {

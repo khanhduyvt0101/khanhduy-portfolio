@@ -1,5 +1,5 @@
 /**
- * Live status of the alley (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
+ * Live status of the apps (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
  * (`~/.hermes/scripts/khanhduy-status-push.sh`). The site only reads it; the Mac mini is never reachable from here.
  * Everything is validated: a missing, malformed or old value gives an honest degraded state, never invented data.
  */
@@ -14,7 +14,7 @@ export interface StatusApp {
 }
 
 export interface StatusLogEntry {
-  /** kd-01..kd-09 = a house; kd-00 = this site. */
+  /** kd-01..kd-09 = an app; kd-00 = this site. */
   id: string;
   version: string;
   date: string;
@@ -34,7 +34,7 @@ export interface Status {
   log: StatusLogEntry[];
 }
 
-/** Older than this, the workshop light dims and the plate says when the Mac mini was last heard from. */
+/** Older than this, the page says when the Mac mini was last heard from instead of showing it as live. */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const STATUS_KEY = "status:v1";
 
@@ -128,19 +128,6 @@ export async function readStatus(kv: StatusKv | undefined): Promise<Status | nul
   } catch {
     return null;
   }
-}
-
-export type Sky = "blue-hour" | "night" | "late-night" | "pre-dawn";
-
-/** The sky's colour grade by the hour in Saigon. The alley is lit for night, so daytime shows the blue hour. */
-export function skyAt(now: number): Sky {
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Ho_Chi_Minh" }).format(now),
-  );
-  if (hour >= 20) return "night";
-  if (hour < 3) return "late-night";
-  if (hour < 6) return "pre-dawn";
-  return "blue-hour";
 }
 
 /** "13 Dec 2026" in Saigon time (stable between server and browser). */

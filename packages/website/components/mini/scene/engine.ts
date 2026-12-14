@@ -1,0 +1,342 @@
+import { pass } from "three/tsl";
+import * as THREE from "three/webgpu";
+import { bloom } from "three/addons/tsl/display/BloomNode.js";
+import type { MiniApp } from "../apps.ts";
+import { type DayPart, type Layout, layoutFor, saigonClock } from "../layout.ts";
+import { pixelRatioFor, type Tier } from "../tier.ts";
+import { createDirector, type Director } from "./director.ts";
+import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
+import { buildEnvironment } from "./environment.ts";
+import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
+import type { Physics } from "./physics.ts";
+import { createRoom, LIGHT } from "./room.ts";
+import { displayIdle, phoneIdle, watchFace } from "./screens.ts";
+import { blobShadow } from "./shapes.ts";
+import { createSound } from "./sound.ts";
+import { createTile, type Tile, tileKit } from "./tiles.ts";
+import { cableGeometry, deviceColliders, glowTexture, visibleDesk, wallsFor } from "./util.ts";
+
+/**
+ * The desk: renderer (WebGPU, WebGL2 fallback), scene, lights, devices and tiles, the loop and the public API the
+ * page talks to. Interaction and the dock sequence live in `director.ts`.
+ */
+
+export interface MiniOptions {
+  canvas: HTMLCanvasElement;
+  tier: Exclude<Tier, "none">;
+  part: DayPart;
+  apps: MiniApp[];
+  /** App to boot first (deep link), else one is picked. */
+  initial: string | null;
+  /** Poster mode: empty desk, no physics (renders the server poster). */
+  poster?: boolean;
+  onBoot(slug: string | null): void;
+  onHover(on: boolean): void;
+  onFirstFrame(): void;
+}
+
+export interface MiniController {
+  dock(slug: string): void;
+  eject(): void;
+  focus(index: number | null): void;
+  setSound(on: boolean): void;
+  share(caption: string): Promise<Blob | null>;
+  /** Screen position (CSS px) of a tile, for the keyboard focus ring. */
+  project(index: number): { x: number; y: number } | null;
+  dispose(): void;
+}
+
+export interface Stage {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  layout: Layout;
+  tiles: Tile[];
+  apps: MiniApp[];
+  physics: Physics | null;
+  mini: ReturnType<typeof createMacMini>;
+  halo: THREE.MeshBasicMaterial;
+  screens: { display: Screen; iphone: Screen; watch: Screen };
+  part: DayPart;
+  canvas: HTMLCanvasElement;
+  sound: ReturnType<typeof createSound>;
+  reduced: boolean;
+  /** Ask for frames for the next `seconds`. */
+  wake(seconds?: number): void;
+}
+
+const loader = new THREE.TextureLoader();
+const load = (url: string, srgb = true) =>
+  loader.loadAsync(url).then((t) => {
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return t;
+  });
+const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
+
+export async function createMini(o: MiniOptions): Promise<MiniController> {
+  const high = o.tier === "high";
+  const reduced = o.tier === "reduced";
+  const forceWebGL = new URLSearchParams(location.search).get("gl") === "webgl" || !("gpu" in navigator);
+  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL });
+  // Physics loads in parallel with the renderer and the textures (it is the largest download).
+  const physicsP = o.poster || reduced ? Promise.resolve(null) : import("./physics.ts").then((m) => m.createPhysics());
+  await renderer.init();
+  const L = LIGHT[o.part];
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = L.exposure;
+  renderer.shadowMap.enabled = high;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  const [walnut, leather, smudge, plate, env, rainNormal, rainMask, ...icons] = await Promise.all([
+    load("/mini/tex/walnut.webp"),
+    maybe("/mini/tex/leather.webp"),
+    maybe("/mini/tex/smudge.webp", false),
+    load(`/mini/tex/sky-${o.part}.webp`),
+    maybe("/mini/tex/room.webp"),
+    high ? maybe("/mini/tex/rain-normal.webp", false) : Promise.resolve(null),
+    high ? maybe("/mini/tex/rain-mask.webp", false) : Promise.resolve(null),
+    ...o.apps.map((a) => load(a.icon)),
+  ]);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050608);
+  scene.environment = buildEnvironment(renderer, env, plate, o.part);
+  scene.environmentIntensity = L.env;
+
+  const room = createRoom({ walnut, leather, smudge, plate, rainNormal, rainMask }, o.part, high);
+  scene.add(room.group);
+  if (new URLSearchParams(location.search).has("envbg")) {
+    scene.background = scene.environment;
+    room.group.visible = false;
+  }
+
+  const bead = beadBlastMaps();
+  for (const t of [bead.normal, bead.roughness]) t.repeat.set(4, 4);
+  const mats = deviceMaterials(bead);
+  const mini = createMacMini(bead);
+  const display = createDisplay(mats);
+  const iphone = createIphone(mats);
+  const watch = createWatch(mats);
+  scene.add(mini.group, display.group, iphone.group, watch.group);
+  const glow = glowTexture();
+  const halo = new THREE.MeshBasicMaterial({
+    color: 0xf4f7ff,
+    alphaMap: glow,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const haloMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.36), halo);
+  haloMesh.rotation.x = -Math.PI / 2;
+  haloMesh.renderOrder = 2;
+  scene.add(haloMesh);
+  const cable = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshPhysicalMaterial({ color: 0x0d0d0f, roughness: 0.42, clearcoat: 0.4 }),
+  );
+  cable.castShadow = true;
+  scene.add(cable);
+  // Blob shadows under the devices ground them on every tier (the shadow map only exists on high).
+  const blob = blobShadow(0.3);
+  const deviceShadow = (w: number, d: number, opacity: number) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({ color: 0, alphaMap: blob, transparent: true, opacity, depthWrite: false }),
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = 0.0032;
+    scene.add(m);
+    return m;
+  };
+  const miniShadow = deviceShadow(0.24, 0.24, 0.85);
+
+  const kit = tileKit(high, { ...bead, smudge }, blob);
+  const tiles = o.poster ? [] : o.apps.map((a, i) => createTile(kit, icons[i] as THREE.Texture, a.slug));
+  for (const t of tiles) scene.add(t.group, t.shadow);
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.02, 20);
+  const pipeline = high ? new THREE.RenderPipeline(renderer) : null;
+  if (pipeline) {
+    const scenePass = pass(scene, camera);
+    const color = scenePass.getTextureNode("output");
+    pipeline.outputNode = color.add(bloom(color, 0.32, 0.4, 0.95));
+  }
+
+  const now = Date.now();
+  const clock = saigonClock(now);
+  const date = new Intl.DateTimeFormat("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "Asia/Ho_Chi_Minh",
+  }).format(now);
+  display.screen.show(displayIdle(o.part, clock), true);
+  iphone.screen.show(phoneIdle(clock, date), true);
+  watch.screen.show(watchFace(clock, null), true);
+
+  const physics = await physicsP;
+  let awakeUntil = performance.now() + 4000;
+  const sound = createSound();
+  const stage: Stage = {
+    scene,
+    camera,
+    layout: layoutFor(1, 1),
+    tiles,
+    apps: o.apps,
+    physics,
+    mini,
+    halo,
+    screens: { display: display.screen, iphone: iphone.screen, watch: watch.screen },
+    part: o.part,
+    canvas: o.canvas,
+    sound,
+    reduced,
+    wake(seconds = 1.5) {
+      awakeUntil = Math.max(awakeUntil, performance.now() + seconds * 1000);
+    },
+  };
+
+  let width = 0;
+  let height = 0;
+  const base = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
+  function applyLayout() {
+    const rect = o.canvas.getBoundingClientRect();
+    width = Math.max(1, Math.round(rect.width));
+    height = Math.max(1, Math.round(rect.height));
+    renderer.setPixelRatio(pixelRatioFor(o.tier, window.devicePixelRatio || 1, width, height));
+    renderer.setSize(width, height, false);
+    const l = layoutFor(width, height);
+    const turned = l.portrait !== stage.layout.portrait;
+    stage.layout = l;
+    camera.aspect = width / height;
+    camera.fov = l.camera.fov;
+    base.pos.set(...l.camera.position);
+    base.target.set(...l.camera.target);
+    camera.position.copy(base.pos);
+    camera.lookAt(base.target);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    mini.group.position.set(l.mini.x, 0, l.mini.z);
+    mini.group.rotation.y = l.mini.yaw;
+    miniShadow.position.set(l.mini.x, 0.0032, l.mini.z);
+    haloMesh.position.set(l.mini.x, 0.0035, l.mini.z);
+    display.group.position.set(l.display.x, 0, l.display.z);
+    iphone.group.position.set(l.iphone.x, 0, l.iphone.z);
+    iphone.group.rotation.y = l.iphone.yaw;
+    watch.group.position.set(l.watch.x, 0, l.watch.z);
+    watch.group.rotation.y = l.watch.yaw;
+    room.lamp.position.set(...l.lamp);
+    const mat = scene.getObjectByName("mat");
+    mat?.position.set(l.portrait ? 0 : -0.07, 0, l.portrait ? -0.01 : 0.14);
+    cable.geometry.dispose();
+    cable.geometry = cableGeometry(l);
+    physics?.setStatics([...deviceColliders(l), ...wallsFor(visibleDesk(camera, l.safe))]);
+    dir?.relayout(turned);
+    stage.wake(1);
+  }
+
+  let dir: Director | null = null;
+  applyLayout();
+  const director = createDirector(stage, o);
+  dir = director;
+  director.relayout(true);
+  const ro = new ResizeObserver(() => applyLayout());
+  ro.observe(o.canvas);
+
+  // Pointer parallax (fine pointers only): the camera drifts a centimetre towards the cursor.
+  const par = new THREE.Vector2();
+  const parTarget = new THREE.Vector2();
+  const fine = matchMedia("(pointer: fine)").matches && !reduced;
+  const onMove = (e: PointerEvent) => {
+    if (!fine) return;
+    parTarget.set((e.clientX / window.innerWidth) * 2 - 1, (e.clientY / window.innerHeight) * 2 - 1);
+    stage.wake(1.2);
+  };
+  window.addEventListener("pointermove", onMove, { passive: true });
+
+  let raf = 0;
+  let last = performance.now();
+  let frame = 0;
+  let first = true;
+  let visible = true;
+  const io = new IntersectionObserver(([e]) => {
+    visible = !!e?.isIntersecting;
+  });
+  io.observe(o.canvas);
+  const envScene = new URLSearchParams(location.search).has("envscene")
+    ? (globalThis as { __envScene?: THREE.Scene }).__envScene
+    : null;
+  const render = () => {
+    if (envScene) return renderer.render(envScene, camera);
+    if (pipeline) pipeline.render();
+    else renderer.render(scene, camera);
+  };
+
+  const tick = () => {
+    raf = requestAnimationFrame(tick);
+    const t = performance.now();
+    const dt = Math.min(0.05, (t - last) / 1000);
+    last = t;
+    frame++;
+    if (!visible || document.hidden) return;
+    const busy = director.update(dt, t);
+    let moving = busy;
+    for (const s of Object.values(stage.screens)) moving = s.update(dt) || moving;
+    par.lerp(parTarget, 1 - Math.exp(-dt * 4));
+    camera.position.copy(base.pos).add(new THREE.Vector3(par.x * 0.018, -par.y * 0.01, 0));
+    camera.lookAt(base.target);
+    // On demand: full rate while anything moves, a slow breath for the LED when idle.
+    const awake = moving || t < awakeUntil;
+    if (!awake && frame % (high ? 3 : 6) !== 0) return;
+    render();
+    if (first) {
+      first = false;
+      o.onFirstFrame();
+    }
+  };
+  raf = requestAnimationFrame(tick);
+
+  return {
+    dock: (slug) => director.dock(slug),
+    eject: () => director.eject(),
+    focus: (i) => director.focus(i),
+    setSound: (on) => sound.setOn(on),
+    project(i) {
+      const p = director.tilePosition(i);
+      if (!p) return null;
+      const v = p.clone().project(camera);
+      return { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height };
+    },
+    async share(caption) {
+      render();
+      const src = o.canvas;
+      const w = 1600;
+      const h = Math.round((w * src.height) / src.width);
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h + 120;
+      const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+      ctx.drawImage(src, 0, 0, w, h);
+      ctx.fillStyle = "#0b0c0e";
+      ctx.fillRect(0, h, w, 120);
+      ctx.fillStyle = "#f4f7ff";
+      ctx.font = `500 34px -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(caption, 48, h + 50);
+      ctx.fillStyle = "rgba(244,247,255,0.55)";
+      ctx.font = `400 24px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif`;
+      ctx.fillText("www.khanhduy.com", 48, h + 90);
+      return new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+    },
+    dispose() {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      io.disconnect();
+      window.removeEventListener("pointermove", onMove);
+      director.dispose();
+      sound.setOn(false);
+      void renderer.dispose();
+    },
+  };
+}
