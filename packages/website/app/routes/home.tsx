@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { useLoaderData } from "react-router";
-import { dayPartAt } from "~/components/mini/layout.ts";
+import { windowPartAt } from "~/components/mini/layout.ts";
 import { Mini } from "~/components/mini/mini-page.tsx";
 import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
 import {
@@ -19,7 +19,7 @@ import { readStatus } from "~/lib/status.ts";
  * at high priority before the CSS and the JS: one for portrait screens, one for landscape.
  */
 export const links = () => {
-  const part = dayPartAt(Date.now());
+  const part = windowPartAt(Date.now());
   return [
     {
       rel: "preload",
@@ -123,7 +123,7 @@ export async function loader({ request }: { request: Request }) {
   const status = await readStatus(env.STATUS);
   // `?part=night` previews another time of day (QA, the share frames).
   const asked = new URL(request.url).searchParams.get("part");
-  const part = asked === "dawn" || asked === "day" || asked === "dusk" || asked === "night" ? asked : dayPartAt(now);
+  const part = asked === "dawn" || asked === "day" || asked === "dusk" || asked === "night" ? asked : windowPartAt(now);
   return { status, now, part };
 }
 

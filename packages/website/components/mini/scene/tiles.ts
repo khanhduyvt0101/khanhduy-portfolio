@@ -55,16 +55,16 @@ export function tileKit(
         clearcoatRoughness: 0.04,
         clearcoatRoughnessMap: maps.smudge,
         specularIntensity: 1,
-        // Thick soda-lime glass: clear from above, a cool green-teal along the edges.
-        attenuationColor: new THREE.Color("#a8d8cc"),
-        attenuationDistance: 0.014,
+        // Thick low-iron glass: clear over the icon, a faint cool tint only along the long edge paths.
+        attenuationColor: new THREE.Color("#dcefea"),
+        attenuationDistance: 0.04,
       })
     : new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         metalness: 0,
         roughness: 0.04,
         transparent: true,
-        opacity: 0.3,
+        opacity: 0.14,
         ior: 1.52,
         specularIntensity: 1,
         clearcoat: 1,

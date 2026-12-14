@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { isStale, parseStatus, readStatus, releasesDetail, releasesLabel, STALE_AFTER_MS } from "~/lib/status.ts";
 import { miniApps } from "~/components/mini/apps.ts";
-import { dayPartAt } from "~/components/mini/layout.ts";
+import { dayPartAt, windowPartAt } from "~/components/mini/layout.ts";
 import { liveLine } from "~/components/mini/sections.tsx";
 
 /**
@@ -74,6 +74,9 @@ test("the window follows Saigon time", () => {
   expect(dayPartAt(Date.parse("2026-12-13T22:30:00Z"))).toBe("dawn"); // 05:30
   expect(dayPartAt(Date.parse("2026-12-14T05:00:00Z"))).toBe("day"); // 12:00
   expect(dayPartAt(Date.parse("2026-12-14T10:30:00Z"))).toBe("dusk"); // 17:30
+  // The desk is a night scene: daytime hours show the rainy night city, dawn and dusk keep their skies.
+  expect(windowPartAt(Date.parse("2026-12-14T05:00:00Z"))).toBe("night"); // 12:00
+  expect(windowPartAt(Date.parse("2026-12-14T10:30:00Z"))).toBe("dusk"); // 17:30
 });
 
 test("an app card shows only what the Mac mini reported, and says when it is old", () => {

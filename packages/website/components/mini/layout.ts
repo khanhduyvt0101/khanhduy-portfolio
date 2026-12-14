@@ -49,7 +49,7 @@ function landscape(aspect: number, width: number): Layout {
   const dist = aspect > 1.9 ? 1.42 : aspect > 1.45 ? 1.38 : 1.44 + (1.45 - aspect) * 0.6;
   // Aim left of the machine so the desk sits right of the HUD column (headline above, card below), and high
   // enough that the rain-streaked skyline fills the top of the frame above the display.
-  const target: Vec3 = [-0.08, 0.2, -0.16];
+  const target: Vec3 = [-0.05, 0.2, -0.16];
   const el = 0.27;
   const az = 0.16;
   return {
@@ -66,7 +66,7 @@ function landscape(aspect: number, width: number): Layout {
     mini: { x: 0.05, z: -0.04, yaw: -0.05 },
     display: { x: 0.06, z: -0.42, yaw: 0 },
     iphone: { x: 0.34, z: -0.12, yaw: -0.32 },
-    watch: { x: 0.33, z: 0.06, yaw: -0.5 },
+    watch: { x: 0.3, z: 0.02, yaw: -0.5 },
     displayScale: 0.84,
     lamp: [-0.75, 0.85, 0.35],
     safe: { top: 0.5, bottom: aspect > 1.9 ? -0.78 : -0.86, left: cardEdge(width), right: 0.95 },
@@ -114,6 +114,15 @@ export function dayPartAt(now: number): DayPart {
   if (h >= 7 && h < 17) return "day";
   if (h >= 17 && h < 19) return "dusk";
   return "night";
+}
+
+/**
+ * The window the desk shows: the concept is the desk at night, so daytime hours show the rainy night city too;
+ * dawn and dusk keep their own skies (Saigon time). `?part=` previews any plate.
+ */
+export function windowPartAt(now: number): DayPart {
+  const part = dayPartAt(now);
+  return part === "day" ? "night" : part;
 }
 
 /** "02:14" in Saigon. */

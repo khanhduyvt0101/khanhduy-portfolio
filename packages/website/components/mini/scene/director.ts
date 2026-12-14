@@ -5,7 +5,7 @@ import type { MiniOptions, Stage } from "./engine.ts";
 import type { Body } from "./physics.ts";
 import { displayApp, displayIdle, phoneApp, phoneIdle, watchFace } from "./screens.ts";
 import { rng } from "./shapes.ts";
-import { TILE_H } from "./tiles.ts";
+import { TILE, TILE_H } from "./tiles.ts";
 import { clamp01, easeInOut, easeOut, freeSpot, LIFT, MINI_TOP, visibleDesk } from "./util.ts";
 
 /**
@@ -85,7 +85,16 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
       p.y = TILE_H / 2;
       q = new THREE.Quaternion();
     } else {
+      // Spread the drop: each tile lands at least 1.3 tile widths from the ones before it, so all seven icons
+      // usually end face-up and readable instead of stacked.
       p = freeSpot(desk(), s.layout, rand);
+      for (
+        let k = 0;
+        k < 30 &&
+        tiles.some((t, j) => j < i && Math.hypot(t.group.position.x - p.x, t.group.position.z - p.z) < TILE.size * 1.3);
+        k++
+      )
+        p = freeSpot(desk(), s.layout, rand);
       p.y = drop ? 0.1 + i * 0.04 + rand() * 0.02 : 0.16;
       q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rand() * 0.6 - 0.3, rand() * 6.28, rand() * 0.6 - 0.3));
     }
@@ -145,7 +154,8 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     if (!physics || !b) return;
     physics.setMode(b, "free");
     const r = freeSpot(desk(), s.layout, rand);
-    const T = 0.52;
+    // A short hop (peak about 0.2 m): it never flies up in front of the display.
+    const T = 0.38;
     const dx = r.x - b.curr.p.x;
     const dz = r.z - b.curr.p.z;
     const dy = TILE_H / 2 - b.curr.p.y;

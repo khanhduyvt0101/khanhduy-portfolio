@@ -71,10 +71,11 @@ export function buildEnvironment(
   // a three-quarter view shows a soft gradient across it (the bead-blasted look), not one flat tone.
   const overhead = ramp([
     [0, "#ffffff"],
-    [0.45, "#a9a6a2"],
-    [1, "#2a2826"],
+    [0.3, "#9c9a97"],
+    [0.7, "#4a4846"],
+    [1, "#1c1b1a"],
   ]);
-  const top = panel(3.2, 2.2, basic(overhead, 0xf6f8ff, k.soft * 1.25), [0, 2.4, 0]);
+  const top = panel(3.2, 2.2, basic(overhead, 0xf6f8ff, k.soft), [0, 2.4, 0]);
   s.add(top);
   // Thin strips: the crisp highlight lines along the bevels and the chamfer.
   s.add(panel(3.2, 0.09, basic(null, 0xffffff, k.strip), [0, 1.9, -0.9]));

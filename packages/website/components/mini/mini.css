@@ -500,6 +500,11 @@
   text-underline-offset: 3px;
 }
 
+/* Inline links in the work line: vertical padding grows the tap area to 44px without moving the text. */
+.foot-also a {
+  padding-block: 13px;
+}
+
 .foot-also {
   margin: 0;
   font-size: 16px;
@@ -534,7 +539,9 @@
 .foot-socials a {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   min-height: 44px;
+  min-width: 44px;
   padding: 0 8px;
 }
 
@@ -627,6 +634,8 @@
   .prompt {
     bottom: auto;
     top: calc(var(--pad) + 118px);
+    padding: 9px 16px;
+    font-size: 13.5px;
   }
   .stage::after {
     background:
@@ -635,8 +644,11 @@
   }
 }
 
-/* Short landscape phones: a compact HUD. */
+/* Short landscape phones: a compact HUD; the hint lives on the idle display (the pill would sit under the card). */
 @media (max-height: 480px) {
+  .prompt {
+    display: none;
+  }
   .hud-top h1 {
     font-size: 26px;
   }
@@ -645,14 +657,14 @@
     display: none;
   }
   .card-dock {
-    width: min(360px, 46vw);
+    width: min(300px, 40vw);
   }
   .card {
     padding: 12px;
     gap: 8px 12px;
   }
   .card-line {
-    font-size: 13.5px;
+    display: none;
   }
 }
 

@@ -58,10 +58,11 @@ export function createRoom(tex: RoomTextures, part: DayPart, high: boolean): Roo
     new THREE.BoxGeometry(2.6, 0.04, 1.0),
     new THREE.MeshPhysicalMaterial({
       map: tex.walnut,
-      roughness: 0.55,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.35,
-      color: 0x9c8a7c,
+      // Oiled walnut under a satin finish: it picks up the city and the display as soft reflections.
+      roughness: 0.42,
+      clearcoat: 0.3,
+      clearcoatRoughness: 0.2,
+      color: 0xa08672,
     }),
   );
   desk.position.set(0, -0.02, WALL_Z + 0.5);
