@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { useLoaderData } from "react-router";
 import { DenPage } from "~/components/den/den-page.tsx";
+import { posterUrl } from "~/components/den/film-player/urls.ts";
 import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
@@ -21,6 +22,17 @@ export const meta = () =>
     imageAlt: homeImageAlt,
     path: "/",
   });
+
+/** The poster is the LCP image: preload the cut the media query will pick. */
+export const links = () =>
+  (["landscape", "portrait"] as const).map((cut) => ({
+    rel: "preload",
+    as: "image",
+    href: posterUrl(cut),
+    type: "image/avif",
+    media: `(orientation: ${cut})`,
+    fetchPriority: "high",
+  }));
 
 const profilePageId = `${siteUrl}/#profile`;
 const personId = `${siteUrl}/#person`;

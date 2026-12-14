@@ -97,3 +97,10 @@ export function filmFrame(p: number, frames: number): number {
 /** Seconds on the deterministic film clock (rain, flicker) for a frame. */
 export const FILM_FPS = 30;
 export const filmTime = (frame: number) => frame / FILM_FPS;
+
+/** Half-width of the film <-> live crossfade around each cut (inside the white-out, which peaks at the cut). */
+export const CUT_FADE = 0.01;
+
+/** Opacity of the live corridor canvas over the film on the high tier: 1 between the cuts, 0 outside. */
+export const liveOpacity = (p: number) =>
+  smooth(FILM_END - CUT_FADE, FILM_END + CUT_FADE, p) * (1 - smooth(EXIT_START - CUT_FADE, EXIT_START + CUT_FADE, p));

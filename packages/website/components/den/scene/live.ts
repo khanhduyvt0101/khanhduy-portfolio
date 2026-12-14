@@ -1,13 +1,22 @@
 import type { LedState } from "./corridor.ts";
+import { attachSlabInteraction, type SlabHost, type SlabInteraction } from "./interact.ts";
 import { createStage, type Stage } from "./stage.ts";
 
 /**
- * Live entry: the page's fixed canvas. Scroll progress drives the same spline as the film through a critically
- * damped follower (~0.35 s); the clock is wall time. DPR capped at 2.
+ * Live entry (high tier): the page's fixed canvas. Scroll progress drives the same spline as the film through a
+ * critically damped follower (~0.35 s); the clock is wall time. DPR capped at 2. `visible()` says whether the
+ * canvas is on screen (the corridor range): when it is not, nothing is rendered. The slabs tilt to the pointer and
+ * open their app on click when the stage exposes `slabs` and `camera` (see `interact.ts`).
  */
 export async function startLive(
   canvas: HTMLCanvasElement,
-  opts: { leds: LedState[]; progress: () => number; portrait: boolean },
+  opts: {
+    leds: LedState[];
+    progress: () => number;
+    portrait: boolean;
+    visible?: () => boolean;
+    hrefs?: readonly string[];
+  },
 ): Promise<() => void> {
   const size = () => ({ w: canvas.clientWidth || innerWidth, h: canvas.clientHeight || innerHeight });
   const dpr = () => Math.min(2, devicePixelRatio || 1);
@@ -21,6 +30,11 @@ export async function startLive(
     portrait: opts.portrait,
     leds: opts.leds,
   });
+  const host = stage as Stage & Partial<SlabHost>;
+  const interaction: SlabInteraction | null =
+    host.slabs && host.camera && opts.hrefs
+      ? attachSlabInteraction({ slabs: host.slabs, camera: host.camera }, opts.hrefs, canvas)
+      : null;
   let p = opts.progress();
   let v = 0;
   let last = performance.now();
@@ -34,7 +48,9 @@ export async function startLive(
     const a = -omega * omega * x - 2 * omega * v;
     v += a * dt;
     p += v * dt;
-    stage.frame({ p: Math.min(1, Math.max(0, p)), time: now / 1000 });
+    const visible = opts.visible?.() ?? true;
+    interaction?.update(dt, visible);
+    if (visible) stage.frame({ p: Math.min(1, Math.max(0, p)), time: now / 1000 });
     raf = requestAnimationFrame(tick);
   };
   raf = requestAnimationFrame(tick);
@@ -46,6 +62,7 @@ export async function startLive(
   return () => {
     cancelAnimationFrame(raf);
     removeEventListener("resize", onResize);
+    interaction?.dispose();
     stage.dispose();
   };
 }
