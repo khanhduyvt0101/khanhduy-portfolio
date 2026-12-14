@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
-import { developerProjects } from "~/lib/profile.ts";
 import { isStale, type Status, type StatusApp, shortDate } from "~/lib/status.ts";
 import { bootsOn, type MiniApp, miniApps } from "./apps.ts";
 import { type IconName, iconPaths } from "./icons.ts";
 
+export { MiniFooter } from "./footer.tsx";
+
 /**
  * The server-rendered half of the page: the live status line of each app, the app card, the HTML app list (the
- * complete site without WebGL, and the "Skip to apps" target) and the footer.
+ * complete site without WebGL, and the `#apps` deep-link target) and the footer (`footer.tsx`).
  */
 
 export const socials = [
@@ -20,14 +21,14 @@ export const socials = [
   ["Hevy", "https://hevy.com/user/khanhduyvt0101", "hevy"],
 ] as const;
 
-/** One row of round glass icon buttons: email first, then every profile. */
+/** One row of round glass icon buttons (the hero only): email first, then every profile. */
 export function SocialIcons({ className }: { className?: string }): ReactNode {
   return (
     <ul aria-label="Find me online" className={`socials ${className ?? ""}`}>
       <li>
         <a
           aria-label="Email khanhduyvt0101@gmail.com"
-          data-analytics-cta="contact:email"
+          data-analytics-cta="contact:Email"
           href="mailto:khanhduyvt0101@gmail.com"
           data-tip="Email"
         >
@@ -185,37 +186,5 @@ export function AppList({ live, onBoot }: { live: Live; onBoot?: (slug: string) 
         })}
       </ol>
     </section>
-  );
-}
-
-export function MiniFooter({ status, now }: Live): ReactNode {
-  return (
-    <footer className="foot" id="contact">
-      <p className="foot-also">
-        I also work on{" "}
-        {developerProjects.map((p, i) => (
-          <span key={p.href}>
-            <a data-analytics-cta={`developer_showcase:${p.label}`} href={p.href} rel="noopener" target="_blank">
-              {p.label}
-            </a>
-            {i < developerProjects.length - 2 ? ", " : i === developerProjects.length - 2 ? " and " : ""}
-          </span>
-        ))}
-        .
-      </p>
-      <div className="foot-contact">
-        <a className="foot-mail" data-analytics-cta="contact:Email" href="mailto:khanhduyvt0101@gmail.com">
-          khanhduyvt0101@gmail.com
-        </a>
-        <SocialIcons className="foot-icons" />
-      </div>
-      {status ? (
-        <p className="foot-status">
-          The Mac mini last reported on {shortDate(status.updatedAt)}
-          {isStale(status, now) ? "." : `, up ${status.uptimeDays} ${status.uptimeDays === 1 ? "day" : "days"}.`}
-        </p>
-      ) : null}
-      <p className="foot-sign">Khanh Duy · Ho Chi Minh City</p>
-    </footer>
   );
 }

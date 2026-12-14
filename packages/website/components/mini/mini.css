@@ -157,9 +157,6 @@
 .socials a:active {
   transform: scale(0.95);
 }
-.foot-icons {
-  margin: 0;
-}
 
 .pulse {
   margin: 14px 0 0;
@@ -522,77 +519,7 @@
   color: var(--muted);
 }
 
-/* --- footer -------------------------------------------------------------------------------------------------- */
-
-.foot {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 32px var(--pad) 48px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.foot a {
-  text-underline-offset: 3px;
-}
-
-/* Inline links in the work line: vertical padding grows the tap area to 44px without moving the text. */
-.foot-also a {
-  padding-block: 13px;
-}
-
-.foot-also {
-  margin: 0;
-  font-size: 16px;
-  color: var(--led);
-}
-
-.foot-contact {
-  margin-top: 20px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 20px;
-}
-
-.foot-mail {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font-weight: 600;
-  color: var(--led);
-}
-
-.foot-socials {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 4px;
-}
-
-.foot-socials a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 8px;
-}
-
-.foot-status {
-  margin: 16px 0 0;
-  max-width: 90ch;
-  font-size: 12.5px;
-}
-
-.foot-sign {
-  margin: 20px 0 0;
-  font-size: 12.5px;
-}
+/* The footer: footer.css. */
 
 /* --- small screens ------------------------------------------------------------------------------------------- */
 
