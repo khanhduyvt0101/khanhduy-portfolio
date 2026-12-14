@@ -135,8 +135,8 @@ export function saigonClock(now: number): string {
   }).format(now);
 }
 
-/** The share caption: "02:14 in Ho Chi Minh City — the Mac mini is running WakeArc." */
+/** The share caption: "02:14 in Ho Chi Minh City — WakeArc on the desk." */
 export function shareCaption(now: number, label: string | null): string {
-  const tail = label ? `the Mac mini is running ${label}.` : "the Mac mini is waiting for an app.";
+  const tail = label ? `${label} on the desk.` : "a quiet night at the desk.";
   return `${saigonClock(now)} in Ho Chi Minh City — ${tail}`;
 }

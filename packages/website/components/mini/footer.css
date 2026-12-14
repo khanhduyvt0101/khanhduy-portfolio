@@ -196,48 +196,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.foot-mini {
-  margin: 14px 0 0;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.foot-dot {
-  position: relative;
-  top: -1px;
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: rgba(244, 247, 255, 0.35);
-}
-
-.foot-dot-up {
-  background: #4ade80;
-}
-
-.foot-dot-up::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: #4ade80;
-  animation: foot-pulse 2.4s ease-out infinite;
-}
-
-@keyframes foot-pulse {
-  from {
-    opacity: 0.7;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(3.2);
-  }
-}
-
 /* --- bottom bar ---------------------------------------------------------------------------------------------- */
 
 .foot-bar {
@@ -293,10 +251,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .foot-dot-up::after {
-    animation: none;
-    opacity: 0;
-  }
   .foot-copy,
   .foot-top,
   .foot-col ul a {

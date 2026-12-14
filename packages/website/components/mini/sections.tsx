@@ -1,6 +1,6 @@
 import "./sections.css";
 import type { CSSProperties, ReactNode } from "react";
-import { isStale, type Status, type StatusApp, shortDate } from "~/lib/status.ts";
+import { isStale, type Status, type StatusApp } from "~/lib/status.ts";
 import { type MiniApp, miniApps } from "./apps.ts";
 import { type IconName, iconPaths } from "./icons.ts";
 
@@ -67,12 +67,12 @@ export interface Live {
   now: number;
 }
 
-/** What the Mac mini last reported for one app; never more than it reported. */
+/** One app's status chip from the live status feed; never more than the feed says, and no infrastructure detail. */
 export function liveLine(app: MiniApp, { status, now }: Live): { tone: "up" | "down" | "beta" | "none"; text: string } {
   const s: StatusApp | undefined = status?.apps.find((a) => a.id === app.id);
   if (!status || !s) return { tone: "none", text: "Live status unavailable" };
   const version = s.version ? ` · v${s.version.replace(/^v/, "")}` : "";
-  if (isStale(status, now)) return { tone: "none", text: `Last report ${shortDate(status.updatedAt)}${version}` };
+  if (isStale(status, now)) return { tone: "none", text: version ? version.slice(3) : "Live status unavailable" };
   if (s.status === "down") return { tone: "down", text: `Down right now${version}` };
   if (s.status === "beta") return { tone: "beta", text: `In beta${version}` };
   return { tone: "up", text: `Live${version}` };
@@ -116,7 +116,7 @@ function Pill(): ReactNode {
   );
 }
 
-/** The app docked on the Mac mini, floating over the desk: one link to its site and the eject control. */
+/** The app docked on the desk's Mac mini, floating over the desk: one link to its site and the eject control. */
 export function AppCard({ app, live, onEject }: { app: MiniApp | null; live: Live; onEject: () => void }): ReactNode {
   if (!app) return null;
   const l = liveLine(app, live);

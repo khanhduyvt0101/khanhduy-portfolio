@@ -4,6 +4,10 @@ import { loader as robots } from "~/app/routes/robots-txt.ts";
 import { loader as sitemap } from "~/app/routes/sitemap-xml.ts";
 import { meta as homeMeta } from "~/app/routes/home.tsx";
 import { defaultSeoDescription, homeTitle, notFoundMeta, pageMeta, siteUrl, softwareApplications } from "~/lib/seo.ts";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { Mini } from "~/components/mini/mini-page.tsx";
+import { parseStatus } from "~/lib/status.ts";
 import { env } from "./support/cloudflare-workers.ts";
 
 /**
@@ -58,6 +62,22 @@ test("the JSON-LD lists the seven apps as software, with a price only where it i
   expect(offer("CafeSignal")).toEqual({ "@type": "Offer", price: "0", priceCurrency: "USD" });
   expect(offer("LofiHood")).toBeUndefined();
   expect(offer("CommentVia")).toBeUndefined();
+});
+
+test("the home page reveals no infrastructure: no uptime, no last report, nothing hosted on the desk", () => {
+  const status = parseStatus({
+    updatedAt: "2026-12-13T16:59:00Z",
+    uptimeDays: 3,
+    releasesThisMonth: 2,
+    apps: [{ id: "kd-01", status: "up", version: "1.5.0" }],
+  });
+  const at = Date.parse("2026-12-13T17:00:00Z");
+  for (const now of [at, at + 3 * 24 * 60 * 60 * 1000]) {
+    const html = renderToString(createElement(Mini, { status, now, part: "night" }));
+    expect(html).toContain("Hi, I&#x27;m Duy.");
+    expect(html).not.toMatch(/uptime|last report|\bICT\b|self-host|own hardware/i);
+    expect(html).not.toMatch(/Mac mini (is running|up \d)|running (from|on) the Mac mini/i);
+  }
 });
 
 test("the 404 page is noindex and has no canonical", () => {

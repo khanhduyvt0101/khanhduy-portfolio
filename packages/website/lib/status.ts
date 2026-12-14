@@ -24,7 +24,6 @@ export interface StatusLogEntry {
 
 export interface Status {
   updatedAt: string;
-  uptimeDays: number;
   /** Real production releases in `releasesMonth`: direct app releases, web deploys, App Store go-lives. */
   releasesThisMonth: number;
   /** YYYY-MM (Saigon) the release count belongs to. */
@@ -34,7 +33,7 @@ export interface Status {
   log: StatusLogEntry[];
 }
 
-/** Older than this, the page says when the Mac mini was last heard from instead of showing it as live. */
+/** Older than this, an app is no longer shown as live (the feed's time itself is never rendered). */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const STATUS_KEY = "status:v1";
 
@@ -94,7 +93,6 @@ export function parseStatus(raw: unknown): Status | null {
   );
   return {
     updatedAt: String(raw.updatedAt),
-    uptimeDays: count(raw.uptimeDays),
     releasesThisMonth: count(raw.releasesThisMonth),
     releasesMonth:
       typeof raw.releasesMonth === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.releasesMonth)
@@ -139,15 +137,4 @@ export function shortDate(iso: string): string {
     year: "numeric",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(Date.parse(iso));
-}
-
-/** "13 Dec 2026, 23:59 ICT" */
-export function stampTime(iso: string): string {
-  const time = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(Date.parse(iso));
-  return `${shortDate(iso)}, ${time} ICT`;
 }

@@ -1,23 +1,22 @@
 import "./footer.css";
 import { type ReactNode, useEffect, useState } from "react";
 import { developerProjects } from "~/lib/profile.ts";
-import { isStale, type Status, stampTime } from "~/lib/status.ts";
 import { miniApps } from "./apps.ts";
 
 /**
- * The footer: a contact call to action (mail link + copy), the apps, the other work, the time in Ho Chi Minh City and
- * the Mac mini's last report, then the signature bar. Server-rendered; only the clock and the copy button need
+ * The footer: a contact call to action (mail link + copy), the apps, the other work and the time in Ho Chi Minh City,
+ * then the signature bar. Server-rendered; only the clock and the copy button need
  * JavaScript. No socials here: they live in the hero.
  */
 
 const email = "khanhduyvt0101@gmail.com";
 
-/** "21:04" in Saigon (stable between server and browser). */
+/** "4:12 PM" in Saigon (stable between server and browser). */
 function saigonClock(ms: number): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
+  return new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
     minute: "2-digit",
-    hourCycle: "h23",
+    hour12: true,
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(ms);
 }
@@ -35,14 +34,6 @@ function useMinute(start: number): number {
     return () => clearTimeout(timer);
   }, []);
   return now;
-}
-
-/** The Mac mini's own line: pulsing only while its report is fresh; an old or missing report says so. */
-function macMiniLine(status: Status | null, now: number): { tone: "up" | "none"; text: string } {
-  if (!status) return { tone: "none", text: "The Mac mini has not reported yet." };
-  if (isStale(status, now)) return { tone: "none", text: `The Mac mini last reported ${stampTime(status.updatedAt)}.` };
-  const days = `${status.uptimeDays} ${status.uptimeDays === 1 ? "day" : "days"}`;
-  return { tone: "up", text: `Mac mini up ${days}, last report ${stampTime(status.updatedAt)}.` };
 }
 
 function CopyButton(): ReactNode {
@@ -114,9 +105,8 @@ function Signature(): ReactNode {
   );
 }
 
-export function MiniFooter({ status, now: served }: { status: Status | null; now: number }): ReactNode {
+export function MiniFooter({ now: served }: { now: number }): ReactNode {
   const now = useMinute(served);
-  const mini = macMiniLine(status, now);
   const year = new Date(served).getUTCFullYear();
   return (
     <footer className="foot" id="contact">
@@ -171,11 +161,7 @@ export function MiniFooter({ status, now: served }: { status: Status | null; now
             <h3 id="foot-now">Right now</h3>
             <p className="foot-clock">
               <time dateTime={new Date(now).toISOString()}>{saigonClock(now)}</time>
-              <span>in Ho Chi Minh City (GMT+7)</span>
-            </p>
-            <p className="foot-mini">
-              <span aria-hidden="true" className={`foot-dot foot-dot-${mini.tone}`} />
-              {mini.text}
+              <span>in Ho Chi Minh City</span>
             </p>
           </section>
         </div>

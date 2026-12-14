@@ -115,7 +115,7 @@ const homeJsonLd = {
 };
 
 /**
- * Live status from KV (`status:v1`, pushed by the Mac mini, 60 s edge cache). `now` travels with it so the server and
+ * Live status from KV (`status:v1`, pushed by the owner's status job, 60 s edge cache). `now` travels with it so the server and
  * the browser agree on staleness and on the time of day the window shows.
  */
 export async function loader({ request }: { request: Request }) {

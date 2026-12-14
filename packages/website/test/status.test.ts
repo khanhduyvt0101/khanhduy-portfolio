@@ -10,7 +10,6 @@ import { liveLine } from "~/components/mini/sections.tsx";
  */
 const good = {
   updatedAt: "2026-12-13T16:59:00Z",
-  uptimeDays: 3,
   releasesThisMonth: 2,
   apps: [
     { id: "kd-01", status: "up", version: "1.5.0", lastRelease: "2026-11-16T18:20:58Z" },
@@ -31,7 +30,6 @@ test("a status document keeps known apps and valid fields only", () => {
   expect(status?.log).toHaveLength(1);
   expect(parseStatus({ apps: [] })).toBeNull();
   expect(parseStatus("nope")).toBeNull();
-  expect(parseStatus({ ...good, uptimeDays: -4 })?.uptimeDays).toBe(0);
 });
 
 test("web deploys and this site's own deploys are postmarks too, so the log matches the release count", () => {
@@ -63,7 +61,7 @@ test("KV is read with the 60 s edge cache and a failing read is no data", async 
       return good;
     },
   };
-  expect((await readStatus(kv))?.uptimeDays).toBe(3);
+  expect((await readStatus(kv))?.apps).toHaveLength(2);
   expect(calls[0]).toEqual(["status:v1", { type: "json", cacheTtl: 60 }]);
   expect(await readStatus({ get: async () => Promise.reject(new Error("down")) })).toBeNull();
   expect(await readStatus(undefined)).toBeNull();
@@ -79,7 +77,7 @@ test("the window follows Saigon time", () => {
   expect(windowPartAt(Date.parse("2026-12-14T10:30:00Z"))).toBe("dusk"); // 17:30
 });
 
-test("an app card shows only what the Mac mini reported, and says when it is old", () => {
+test("an app card shows only what the feed reported, and stops saying Live when it is old", () => {
   const status = parseStatus(good);
   const lofi = miniApps.find((a) => a.id === "kd-01");
   const cue = miniApps.find((a) => a.id === "kd-03");
@@ -90,7 +88,7 @@ test("an app card shows only what the Mac mini reported, and says when it is old
   expect(liveLine(lofi, { status: null, now: fresh }).text).toBe("Live status unavailable");
   const old = liveLine(lofi, { status, now: fresh + STALE_AFTER_MS });
   expect(old.tone).toBe("none");
-  expect(old.text).toMatch(/^Last report /);
+  expect(old.text).toBe("v1.5.0");
 });
 
 test("the release count is labelled with its month and where it comes from", () => {

@@ -234,10 +234,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
         <header className="hud-top">
           <p className="brand">Khanh Duy</p>
           <h1>Hi, I'm Duy.</h1>
-          <p className="sub">
-            An indie hacker in Ho Chi Minh City. I design, build and ship my own small, calm apps, seven of them live
-            and all running from the Mac mini on this desk.
-          </p>
+          <p className="sub">An indie hacker in Ho Chi Minh City. I design, build and ship my own small, calm apps.</p>
           <SocialIcons className="hero-socials" />
         </header>
         <nav aria-label="Desk tools" className="hud-tools">
@@ -273,7 +270,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
                   onFocus={() => setFocus(i)}
                   type="button"
                 >
-                  {a.label}: boot on the Mac mini ({i + 1})
+                  {a.label}: drop on the Mac mini ({i + 1})
                 </button>
               ))}
             </div>
@@ -282,14 +279,14 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
               <AppCard app={app} live={{ status, now }} onEject={eject} />
             </div>
             <p aria-live="polite" className="sr-only">
-              {app ? `${app.label} is running on the Mac mini.` : ""}
+              {app ? `${app.label} is open on the desk.` : ""}
               {shareNote}
             </p>
           </>
         ) : null}
       </section>
       <AppList live={{ status, now }} />
-      <MiniFooter now={now} status={status} />
+      <MiniFooter now={now} />
     </div>
   );
 }
