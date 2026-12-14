@@ -31,7 +31,7 @@ Rules
 - Static files go in `public/`; product logos in `assets/products/`.
 
 Essential flows (tests in `test/`): SEO surface (`seo.test.ts`), old URLs and headers (`worker.test.ts`), no
-analytics cookie + link events (`link-events.test.ts`), live status honesty (`status.test.ts`), contact form validation and bot drop (`contact.test.ts`), English only (`english-only.test.ts`), deploy routing and watch key injection (`worker-config.test.ts`). Add a test only under
+analytics cookie + link events (`link-events.test.ts`), live status honesty (`status.test.ts`), contact form validation and bot drop (`contact.test.ts`), English only (`english-only.test.ts`), deploy routing and watch key injection (`worker-config.test.ts`), mobile tier, pixel ratio and WebGL2 choice (`tier.test.ts`). Add a test only under
 `.agents/skills/kit-testing/SKILL.md`.
 
 Commands: `bun run dev`, `bun run typecheck`, `bun run test`, `bun run build`; preview without DNS:
