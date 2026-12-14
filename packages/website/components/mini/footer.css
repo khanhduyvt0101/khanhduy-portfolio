@@ -1,0 +1,573 @@
+/* The footer (components/mini/footer.tsx): contact call to action, three columns, signature bar.
+   Night palette of mini.css; no backdrop blur; every target at least 44px. Only transform and opacity animate. */
+
+.foot {
+  position: relative;
+  overflow: hidden;
+  margin-top: clamp(24px, 4vw, 56px);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.55;
+  background:
+    radial-gradient(60% 120% at 50% 0%, rgba(244, 247, 255, 0.06), transparent 70%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.015), rgba(255, 255, 255, 0));
+}
+
+/* The top edge: a hairline that glows in the middle. */
+.foot::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(244, 247, 255, 0.14) 20%,
+    rgba(244, 247, 255, 0.55) 50%,
+    rgba(244, 247, 255, 0.14) 80%,
+    transparent
+  );
+}
+
+.foot-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: clamp(56px, 8vw, 112px) var(--pad) 0;
+}
+
+.foot a {
+  text-decoration: none;
+}
+
+/* --- contact ------------------------------------------------------------------------------------------------- */
+
+.foot-kicker {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+.foot-title {
+  margin: 14px 0 0;
+  max-width: 16ch;
+  font-size: clamp(36px, 6.2vw, 88px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  color: var(--led);
+}
+
+.foot-title span {
+  color: var(--muted);
+}
+
+.foot-mail-row {
+  margin-top: clamp(24px, 3vw, 40px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+
+.foot-mail {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: clamp(19px, 2.4vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--led);
+  background: linear-gradient(currentColor, currentColor) 0 calc(100% - 4px) / 100% 1px no-repeat;
+}
+
+.foot-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 247, 255, 0.2);
+  background: rgba(244, 247, 255, 0.06);
+  color: var(--led);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s ease;
+}
+.foot-copy:hover {
+  transform: translateY(-1px);
+}
+.foot-copy:active {
+  transform: scale(0.96);
+}
+
+/* --- contact form (components/mini/contact-dialog.tsx) -------------------------------------------------------- */
+
+/* The primary action: an LED-white pill on the ink page. */
+.foot-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 48px;
+  min-width: 44px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--led);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.4) inset,
+    0 10px 30px -12px rgba(244, 247, 255, 0.55);
+  transition: transform 0.18s ease;
+}
+.foot-send:hover {
+  transform: translateY(-1px);
+}
+.foot-send:active {
+  transform: scale(0.97);
+}
+.foot-send:disabled {
+  cursor: progress;
+  opacity: 0.8;
+  transform: none;
+}
+.foot-send:focus-visible,
+.foot-copy:focus-visible,
+.contact-x:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 3px;
+}
+.foot-mail-row .foot-send {
+  margin-right: 8px;
+}
+
+.contact {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgba(244, 247, 255, 0.14);
+  border-radius: 24px;
+  background: radial-gradient(120% 60% at 50% 0%, rgba(244, 247, 255, 0.07), transparent 70%), #121419;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.5;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 40px 120px -20px rgba(0, 0, 0, 0.85);
+  opacity: 0;
+  transform: translateY(12px) scale(0.98);
+  transition:
+    opacity 0.22s ease,
+    transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
+    overlay 0.28s allow-discrete,
+    display 0.28s allow-discrete;
+}
+.contact[open] {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  .contact[open] {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+}
+.contact::backdrop {
+  background: rgba(5, 6, 8, 0.78);
+  opacity: 0;
+  transition:
+    opacity 0.22s ease,
+    overlay 0.22s allow-discrete,
+    display 0.22s allow-discrete;
+}
+.contact[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  .contact[open]::backdrop {
+    opacity: 0;
+  }
+}
+:root:has(.contact[open]) {
+  overflow: hidden;
+}
+
+.contact-panel {
+  padding: clamp(20px, 4vw, 32px);
+}
+
+.contact-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.contact-title {
+  margin: 8px 0 0;
+  font-size: clamp(24px, 3.4vw, 30px);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--led);
+}
+
+.contact-x {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -6px -6px 0 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(244, 247, 255, 0.04);
+  color: var(--led);
+  cursor: pointer;
+}
+
+.contact-form {
+  margin-top: 22px;
+  display: grid;
+  gap: 14px;
+}
+
+.contact-row {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.contact-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.contact-field > span {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(244, 247, 255, 0.55);
+}
+
+.contact-field input,
+.contact-field select,
+.contact-field textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(244, 247, 255, 0.14);
+  background: rgba(0, 0, 0, 0.32);
+  color: var(--led);
+  font: inherit;
+  /* 16px keeps iOS from zooming into the field. */
+  font-size: 16px;
+  line-height: 1.4;
+  transition: border-color 0.18s ease;
+}
+.contact-field select {
+  appearance: none;
+  padding-right: 40px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23f4f7ff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1 1.5 5 5 5-5'/%3E%3C/svg%3E")
+    right 16px center / 12px 8px no-repeat,
+    rgba(0, 0, 0, 0.32);
+}
+.contact-field select option {
+  background: #121419;
+  color: var(--led);
+}
+.contact-field textarea {
+  min-height: 132px;
+  resize: vertical;
+}
+.contact-field input:focus,
+.contact-field select:focus,
+.contact-field textarea:focus {
+  outline: none;
+  border-color: rgba(255, 178, 90, 0.75);
+  box-shadow: 0 0 0 3px rgba(255, 178, 90, 0.16);
+}
+
+/* Off screen for people; still in the form for bots. */
+.contact-trap {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.contact-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.contact-count {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 247, 255, 0.5);
+}
+.contact-count[data-low="true"] {
+  color: var(--amber);
+}
+
+.contact-error {
+  margin: 0;
+  min-height: 0;
+  color: #ffb4a8;
+  font-size: 14px;
+}
+.contact-error:empty {
+  display: none;
+}
+
+.contact-spin {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(11, 12, 14, 0.25);
+  border-top-color: var(--ink);
+  animation: contact-spin 0.8s linear infinite;
+}
+@keyframes contact-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.contact-done {
+  margin-top: 24px;
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+.contact-done p {
+  margin: 0;
+  font-size: 18px;
+  color: var(--led);
+}
+.contact-check {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: rgba(20, 184, 166, 0.16);
+  color: #2dd4bf;
+}
+
+/* Phones: a full-width sheet from the bottom edge. */
+@media (max-width: 640px) {
+  .contact {
+    width: 100%;
+    max-height: calc(100dvh - 24px);
+    margin: auto 0 0;
+    border-radius: 24px 24px 0 0;
+    border-bottom: 0;
+    transform: translateY(24px);
+  }
+  @starting-style {
+    .contact[open] {
+      transform: translateY(24px);
+    }
+  }
+  .contact-panel {
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .contact-row {
+    grid-template-columns: 1fr;
+  }
+  .contact-foot .foot-send {
+    flex: 1;
+    max-width: 200px;
+  }
+}
+
+/* --- columns ------------------------------------------------------------------------------------------------- */
+
+.foot-grid {
+  margin-top: clamp(56px, 7vw, 96px);
+  display: grid;
+  gap: 40px clamp(24px, 4vw, 64px);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 700px) {
+  .foot-grid {
+    grid-template-columns: 1.3fr 1fr 1.1fr;
+  }
+}
+
+.foot-col h3 {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(244, 247, 255, 0.5);
+}
+
+.foot-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.foot-col ul a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: var(--led);
+  transition: opacity 0.18s ease;
+}
+.foot-col ul a:hover {
+  opacity: 0.72;
+}
+
+/* Two short columns of apps on tablets and up; one list on phones. */
+@media (min-width: 420px) and (max-width: 699px), (min-width: 1000px) {
+  .foot-col:first-child ul {
+    columns: 2;
+    column-gap: 24px;
+  }
+}
+
+.foot-app img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.foot-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 178, 90, 0.45);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.foot-clock {
+  margin: 4px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.foot-clock time {
+  font-size: 40px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--led);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- bottom bar ---------------------------------------------------------------------------------------------- */
+
+.foot-bar {
+  margin-top: clamp(48px, 6vw, 88px);
+  /* The page ends here: room below the bar, plus the home indicator on phones. */
+  padding: 16px 0 calc(clamp(24px, 3vw, 40px) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px 20px;
+  font-size: 13px;
+}
+
+.foot-bar p {
+  margin: 0;
+}
+
+.foot-sig {
+  width: 104px;
+  height: 33px;
+  color: var(--led);
+}
+
+.foot-top {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--led);
+  font-weight: 600;
+  transition: transform 0.18s ease;
+}
+.foot-top:hover {
+  transform: translateY(-2px);
+}
+
+@media (max-width: 640px) {
+  .foot-bar {
+    grid-template-columns: 1fr auto;
+  }
+  .foot-bar p {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+  .foot-sig {
+    justify-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .foot-copy,
+  .foot-send,
+  .contact,
+  .contact::backdrop,
+  .foot-top,
+  .foot-col ul a {
+    transition: none;
+  }
+  .contact,
+  .contact[open] {
+    transform: none;
+  }
+  .contact-spin {
+    animation-duration: 2.4s;
+  }
+  .foot-copy:hover,
+  .foot-send:hover,
+  .foot-top:hover {
+    transform: none;
+  }
+}

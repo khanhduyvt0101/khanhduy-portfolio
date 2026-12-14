@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { useLoaderData } from "react-router";
-import { HemKd } from "~/components/alley/hem.tsx";
-import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
+import { windowPartAt } from "~/components/mini/layout.ts";
+import { Mini } from "~/components/mini/mini-page.tsx";
+import { profileSameAs, profileTopics, profileUpdatedAt } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
   homeImageAlt,
@@ -9,34 +10,39 @@ import {
   pageMeta,
   serializeJsonLd,
   siteName,
+  homeUrl,
   siteUrl,
+  softwareApplications,
 } from "~/lib/seo.ts";
-import { readStatus, skyAt } from "~/lib/status.ts";
+import { readStatus } from "~/lib/status.ts";
 
 /**
- * The skyline (a CSS background, the largest paint on phones) is found only after the CSS loads; preloading it at high
- * priority keeps it ahead of the JS on slow mobile links (LCP).
+ * The poster of the desk (the LCP image) is chosen by the time of day in Saigon on the server, so it is preloaded
+ * at high priority before the CSS and the JS: one for portrait screens, one for landscape.
  */
-export const links = () => [
-  {
-    rel: "preload",
-    as: "image",
-    href: "/alley/skyline-sm.avif",
-    type: "image/avif",
-    media: "(max-width: 899px)",
-    fetchPriority: "high",
-  },
-  {
-    rel: "preload",
-    as: "image",
-    href: "/alley/skyline.avif",
-    type: "image/avif",
-    media: "(min-width: 900px)",
-    fetchPriority: "high",
-  },
-];
+export const links = () => {
+  const part = windowPartAt(Date.now());
+  return [
+    {
+      rel: "preload",
+      as: "image",
+      href: `/mini/poster-${part}-p.avif`,
+      type: "image/avif",
+      media: "(max-aspect-ratio: 41/50)",
+      fetchPriority: "high",
+    },
+    {
+      rel: "preload",
+      as: "image",
+      href: `/mini/poster-${part}-l.avif`,
+      type: "image/avif",
+      media: "(min-aspect-ratio: 41/50)",
+      fetchPriority: "high",
+    },
+  ];
+};
 
-/** The landing page: Hẻm KD, the miniature Saigon alley (components/alley). */
+/** The landing page: "Mini", the interactive desk (components/mini). */
 export const meta = () =>
   pageMeta({
     title: homeTitle,
@@ -55,9 +61,10 @@ const homeJsonLd = {
     {
       "@type": "ProfilePage",
       "@id": profilePageId,
-      url: siteUrl,
-      name: siteName,
+      url: homeUrl,
+      name: homeTitle,
       description: defaultSeoDescription,
+      inLanguage: "en",
       dateModified: profileUpdatedAt,
       mainEntity: { "@id": personId },
       isPartOf: { "@id": websiteId },
@@ -66,10 +73,10 @@ const homeJsonLd = {
       "@type": "Person",
       "@id": personId,
       name: siteName,
-      alternateName: ["Bui Trong Khanh Duy", "Bùi Trọng Khánh Duy", "khanhduyvt"],
+      alternateName: ["Bui Trong Khanh Duy", "khanhduyvt"],
       email: "mailto:khanhduyvt0101@gmail.com",
-      url: siteUrl,
-      description: defaultSeoDescription,
+      url: homeUrl,
+      description: "Indie hacker in Ho Chi Minh City who designs, builds and ships his own small, calm apps.",
       image: {
         "@type": "ImageObject",
         url: `${siteUrl}/avatar.webp`,
@@ -78,7 +85,7 @@ const homeJsonLd = {
         height: 1920,
         caption: "Portrait of Khanh Duy",
       },
-      jobTitle: "Indie App Developer",
+      jobTitle: "Indie hacker",
       address: {
         "@type": "PostalAddress",
         addressLocality: "Ho Chi Minh City",
@@ -91,37 +98,37 @@ const homeJsonLd = {
     {
       "@type": "WebSite",
       "@id": websiteId,
-      name: siteName,
-      url: siteUrl,
+      name: homeTitle,
+      alternateName: siteName,
+      url: homeUrl,
       description: defaultSeoDescription,
-      inLanguage: "en-US",
+      inLanguage: "en",
       publisher: { "@id": personId },
     },
     {
       "@type": "ItemList",
       name: "Apps by Khanh Duy",
-      itemListElement: [...appLinks, ...webProducts].map(({ href, label }, index) => ({
-        "@type": "ListItem",
-        position: index + 1,
-        name: label,
-        url: href,
-      })),
+      numberOfItems: softwareApplications().length,
+      itemListElement: softwareApplications(),
     },
   ],
 };
 
 /**
- * Live status from KV (`status:v1`, pushed by the Mac mini, 60 s edge cache). `now` travels with it so the server and
- * the browser agree on staleness and the sky.
+ * Live status from KV (`status:v1`, pushed by the owner's status job, 60 s edge cache). `now` travels with it so the server and
+ * the browser agree on staleness and on the time of day the window shows.
  */
-export async function loader() {
+export async function loader({ request }: { request: Request }) {
   const now = Date.now();
   const status = await readStatus(env.STATUS);
-  return { status, now, sky: skyAt(now) };
+  // `?part=night` previews another time of day (QA, the share frames).
+  const asked = new URL(request.url).searchParams.get("part");
+  const part = asked === "dawn" || asked === "day" || asked === "dusk" || asked === "night" ? asked : windowPartAt(now);
+  return { status, now, part };
 }
 
 export default function Home() {
-  const { status, now, sky } = useLoaderData<typeof loader>();
+  const { status, now, part } = useLoaderData<typeof loader>();
   return (
     <>
       <script
@@ -129,7 +136,7 @@ export default function Home() {
         // biome-ignore lint/security/noDangerouslySetInnerHtml: JSON-LD is serialized from static profile data and escapes tag starts.
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(homeJsonLd) }}
       />
-      <HemKd now={now} sky={sky} status={status} />
+      <Mini now={now} part={part} status={status} />
     </>
   );
 }

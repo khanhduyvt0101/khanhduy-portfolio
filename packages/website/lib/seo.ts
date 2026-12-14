@@ -1,5 +1,6 @@
 import { hostsFor } from "@khanhduy-portfolio/util/hosts";
 import type { MetaDescriptor } from "react-router";
+import { appLinks, webProducts } from "./profile.ts";
 
 /**
  * SEO of the portfolio, ported from the Next.js metadata (lib/seo.ts + app/layout.tsx): the same tags, values and
@@ -7,12 +8,16 @@ import type { MetaDescriptor } from "react-router";
  */
 export const siteUrl = hostsFor({ kind: "production" }).website;
 export const siteName = "Khanh Duy";
+/** The home page URL with its trailing slash: canonical, og:url, sitemap and JSON-LD agree on it. */
+export const homeUrl = `${siteUrl}/`;
 /** Name first, then what he does: the query people type is the name. */
-export const homeTitle = "Khanh Duy – Indie Mac & iPhone App Developer";
+export const homeTitle = "Khanh Duy - Indie hacker";
+/** 140-160 characters and no platform names (owner rule): what he does, not where it runs. */
 export const defaultSeoDescription =
-  "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and the web, like LofiHood, WakeArc and CommentVia.";
+  "Khanh Duy is an indie hacker in Ho Chi Minh City who designs, builds and ships his own small, calm apps, from the first sketch to launch day and beyond.";
 
-export const homeImageAlt = "Hẻm KD: a miniature Saigon alley at night where each lit house is one of Khanh Duy's apps";
+export const homeImageAlt =
+  "Khanh Duy's desk at night in Ho Chi Minh City: seven glass app tiles on a desk mat beside a Mac mini and a display";
 
 export interface PageSeo {
   title: string;
@@ -25,7 +30,7 @@ export interface PageSeo {
 /** Tags every page carries (the Next.js root layout's metadata). Canonical and robots are per page. */
 export function siteMeta(): MetaDescriptor[] {
   return [
-    { name: "theme-color", content: "#0b1020" },
+    { name: "theme-color", content: "#0b0c0e" },
     { name: "color-scheme", content: "dark light" },
     { name: "application-name", content: siteName },
     { tagName: "link", rel: "author", href: siteUrl },
@@ -35,10 +40,7 @@ export function siteMeta(): MetaDescriptor[] {
     { name: "format-detection", content: "telephone=no, address=no, email=no" },
     { property: "og:site_name", content: siteName },
     { property: "og:locale", content: "en_US" },
-    { property: "og:type", content: "profile" },
-    { property: "profile:first_name", content: "Khanh" },
-    { property: "profile:last_name", content: "Duy" },
-    { property: "profile:username", content: "khanhduyvt" },
+    { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary_large_image" },
     { name: "twitter:creator", content: "@khanhduyvt" },
   ];
@@ -46,7 +48,7 @@ export function siteMeta(): MetaDescriptor[] {
 
 /** Title, description, canonical, robots, Open Graph and Twitter tags of one indexable page. */
 export function pageMeta({ title, description, path, imageAlt }: PageSeo): MetaDescriptor[] {
-  const url = `${siteUrl}${path === "/" ? "" : path}`;
+  const url = `${siteUrl}${path}`;
   const image = (name: string) => `${siteUrl}${path === "/" ? "" : path}/${name}`;
   const alt = imageAlt ?? title;
   return [
@@ -76,13 +78,13 @@ export function pageMeta({ title, description, path, imageAlt }: PageSeo): MetaD
 /** The 404 page: no canonical and noindex, so it never inherits the home page's (the fix of PR #8). */
 export function notFoundMeta(): MetaDescriptor[] {
   return [
-    { title: "Page not found – Khanh Duy" },
+    { title: "Page not found - Khanh Duy" },
     { name: "description", content: "This page does not exist or has moved." },
     { name: "robots", content: "noindex" },
     ...siteMeta(),
     { property: "og:title", content: siteName },
     { property: "og:description", content: defaultSeoDescription },
-    { property: "og:url", content: siteUrl },
+    { property: "og:url", content: `${siteUrl}/` },
     { property: "og:image", content: `${siteUrl}/opengraph-image` },
     { property: "og:image:type", content: "image/png" },
     { property: "og:image:width", content: "1200" },
@@ -104,3 +106,39 @@ export function serializeJsonLd(value: unknown): string {
 
 /** Public, indexable paths: the sitemap lists exactly these. */
 export const sitemapPaths = ["/"] as const;
+
+/**
+ * schema.org facts of each app for the JSON-LD ItemList: category and operating systems. `offers` only where the
+ * price is known: free apps (and free apps with a Pro upgrade) cost 0; the paid app's price and the invite-only beta
+ * are left out rather than guessed.
+ */
+const appFacts: Record<string, { category: string; os: string }> = {
+  LofiHood: { category: "MultimediaApplication", os: "macOS" },
+  CafeSignal: { category: "UtilitiesApplication", os: "macOS" },
+  CampusCue: { category: "EducationalApplication", os: "iOS" },
+  SpotterFuel: { category: "HealthApplication", os: "iOS" },
+  WakeArc: { category: "HealthApplication", os: "iOS, watchOS" },
+  MoveHalo: { category: "HealthApplication", os: "iOS" },
+  CommentVia: { category: "BusinessApplication", os: "Web" },
+};
+
+export function softwareApplications() {
+  return [...appLinks, ...webProducts].map((app, index) => {
+    const facts = appFacts[app.label] ?? { category: "UtilitiesApplication", os: app.platform };
+    const free = app.price === "FREE" || app.price === "FREE + PRO";
+    return {
+      "@type": "ListItem",
+      position: index + 1,
+      item: {
+        "@type": "SoftwareApplication",
+        name: app.label,
+        url: app.href,
+        description: app.description,
+        applicationCategory: facts.category,
+        operatingSystem: facts.os,
+        author: { "@id": `${siteUrl}/#person` },
+        ...(free ? { offers: { "@type": "Offer", price: "0", priceCurrency: "USD" } } : {}),
+      },
+    };
+  });
+}

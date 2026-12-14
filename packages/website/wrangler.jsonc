@@ -4,7 +4,10 @@
  * Environments are named: `env.production` and `env.preview` (the values a preview slot uses; packages/server/scripts
  * derive the slot's name and domain; `bun run preview <slot> --workers-dev <subdomain>` uses workers.dev instead). The top level holds shared settings only and has no `main`, so a command
  * without an environment has nothing to deploy; a build without `CLOUDFLARE_ENV` uses `preview` (vite.config.ts).
- * No D1, email, payment or AI bindings and no secrets: the portfolio has no API. KV `STATUS` (khanhduy-portfolio-status)
+ * No D1, email, payment or AI bindings. One secret, FEEDBACK_SERVER_KEY (the contact form's key on the kit feedback
+ * service, `wrangler secret put FEEDBACK_SERVER_KEY`; production and every preview Worker), and the service binding
+ * FEEDBACK -> Worker `kit-feedback`: a Worker cannot fetch another workers.dev Worker of the same account over HTTP
+ * (Cloudflare error 1042), so `POST /api/contact` reaches the feedback service through the binding. KV `STATUS` (khanhduy-portfolio-status)
  * holds `status:v1`, the live alley status the owner's Mac mini pushes (~/.hermes/scripts/khanhduy-status-push.sh);
  * the site only reads it. Previews read the same namespace (read-only data, no secrets).
  * Analytics: the kit's self-hosted watch only (no third-party analytics). WATCH_HOST (ingest base URL) and WATCH_KEY
@@ -45,6 +48,7 @@
         "INDEXNOW_KEY": ""
       },
       "kv_namespaces": [{ "binding": "STATUS", "id": "73af1ae8bb5c4ea0b3ff612782e2bd50" }],
+      "services": [{ "binding": "FEEDBACK", "service": "kit-feedback" }],
       "version_metadata": { "binding": "CF_VERSION_METADATA" }
     },
     "preview": {
@@ -57,6 +61,7 @@
         "WEBSITE_URL": "https://staging.khanhduy.com"
       },
       "kv_namespaces": [{ "binding": "STATUS", "id": "73af1ae8bb5c4ea0b3ff612782e2bd50" }],
+      "services": [{ "binding": "FEEDBACK", "service": "kit-feedback" }],
       "version_metadata": { "binding": "CF_VERSION_METADATA" }
     }
   }

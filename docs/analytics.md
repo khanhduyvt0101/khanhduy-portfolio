@@ -16,7 +16,7 @@ none may be added (owner order, 2026-12-13). Rules: `kit/core/docs/standards/tra
   property (not deleted).
 - `link_clicked` from the Worker on `/go/` links (`app/routes/go.ts`), and server errors (`workers/app.ts`).
 
-## Privacy (the statement shown on the site: `packages/website/lib/privacy.ts`)
+## Privacy (owner decision 2026-12-14: no privacy paragraph is shown on the site; these are the facts behind it)
 
 - The analytics id is in no cookie and nothing is in localStorage: the SDK runs with `persistence: "sessionStorage"`,
   so the anonymous id lives in one tab and is gone when it closes. No consent banner is rendered. The only cookies

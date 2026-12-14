@@ -17,22 +17,19 @@
     "smoke": "bun scripts/smoke.ts"
   },
   "dependencies": {
-    "@fontsource/be-vietnam-pro": "^5.3.1",
-    "@fontsource/bungee": "^5.3.1",
-    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@dimforge/rapier3d-compat": "0.14.0",
     "@khanhduy-portfolio/util": "workspace:*",
     "@kit/rollout": "workspace:*",
     "@kit/watch": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "isbot": "^5.2.2",
-    "lenis": "1.3.26",
-    "motion": "^15.0.2",
     "radix-ui": "^1.8.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router": "^8.5.0",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.0",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.66.0",
@@ -42,6 +39,7 @@
     "@types/node": "^24",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
+    "@types/three": "0.187.0",
     "jsdom": "30.0.1",
     "shadcn": "^4.23.0",
     "tailwindcss": "^4.2.2",

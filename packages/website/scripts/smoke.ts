@@ -39,9 +39,16 @@ const get = (url: string) =>
 function page(path: string, status: number, needle?: string) {
   const url = `${website}${path}`;
   return check(`${url} -> ${status}${needle ? ` with "${needle}"` : ""}`, async () => {
-    const response = await get(url);
-    if (response.status !== status) return `status ${response.status}`;
-    return needle && !(await response.text()).includes(needle) ? "content missing" : undefined;
+    // A fresh deploy can serve the previous version's assets for a few seconds while the edge catches up: retry.
+    let problem: string | undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await Bun.sleep(4000);
+      const response = await get(url);
+      if (response.status !== status) problem = `status ${response.status}`;
+      else problem = needle && !(await response.text()).includes(needle) ? "content missing" : undefined;
+      if (!problem) return undefined;
+    }
+    return problem;
   });
 }
 
@@ -50,12 +57,18 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
   return health.ok ? undefined : `${health.detail} after ${Math.round(health.waitedMs / 1000)} s`;
 });
 if (failures === 0) {
-  await page("/", 200, "Seven apps in production");
+  await page("/", 200, "I design, build and ship my own small, calm apps.");
+  await page("/", 200, "LofiHood");
+  await page("/", 200, "<title>Khanh Duy - Indie hacker</title>");
+  await page("/apple-touch-icon.png", 200);
   await page("/robots.txt", 200, target.kind === "production" ? "Sitemap:" : "Disallow: /");
   await page("/sitemap.xml", 200, "<urlset");
   await page("/llms.txt", 200, `# ${product.name}`);
   await page("/opengraph-image", 200);
-  await page("/alley/house-01.avif", 200);
+  await page("/mini/poster-night-l.avif", 200);
+  await page("/mini/tex/sky-night.webp", 200);
+  await page("/mini/tex/rain-mask.webp", 200);
+  await page("/mini/shots/lofihood.webp", 200);
   await page("/this-page-does-not-exist", 404, "Return home");
   if (target.kind === "production")
     await check(`https://${product.domain}/ -> 308 ${website}/`, async () => {

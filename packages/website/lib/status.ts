@@ -1,5 +1,5 @@
 /**
- * Live status of the alley (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
+ * Live status of the apps (`status:v1` in the `STATUS` KV namespace), pushed by the owner's Mac mini
  * (`~/.hermes/scripts/khanhduy-status-push.sh`). The site only reads it; the Mac mini is never reachable from here.
  * Everything is validated: a missing, malformed or old value gives an honest degraded state, never invented data.
  */
@@ -14,7 +14,7 @@ export interface StatusApp {
 }
 
 export interface StatusLogEntry {
-  /** kd-01..kd-09 = a house; kd-00 = this site. */
+  /** kd-01..kd-09 = an app; kd-00 = this site. */
   id: string;
   version: string;
   date: string;
@@ -24,7 +24,6 @@ export interface StatusLogEntry {
 
 export interface Status {
   updatedAt: string;
-  uptimeDays: number;
   /** Real production releases in `releasesMonth`: direct app releases, web deploys, App Store go-lives. */
   releasesThisMonth: number;
   /** YYYY-MM (Saigon) the release count belongs to. */
@@ -34,7 +33,7 @@ export interface Status {
   log: StatusLogEntry[];
 }
 
-/** Older than this, the workshop light dims and the plate says when the Mac mini was last heard from. */
+/** Older than this, an app is no longer shown as live (the feed's time itself is never rendered). */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const STATUS_KEY = "status:v1";
 
@@ -94,7 +93,6 @@ export function parseStatus(raw: unknown): Status | null {
   );
   return {
     updatedAt: String(raw.updatedAt),
-    uptimeDays: count(raw.uptimeDays),
     releasesThisMonth: count(raw.releasesThisMonth),
     releasesMonth:
       typeof raw.releasesMonth === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.releasesMonth)
@@ -130,19 +128,6 @@ export async function readStatus(kv: StatusKv | undefined): Promise<Status | nul
   }
 }
 
-export type Sky = "blue-hour" | "night" | "late-night" | "pre-dawn";
-
-/** The sky's colour grade by the hour in Saigon. The alley is lit for night, so daytime shows the blue hour. */
-export function skyAt(now: number): Sky {
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Ho_Chi_Minh" }).format(now),
-  );
-  if (hour >= 20) return "night";
-  if (hour < 3) return "late-night";
-  if (hour < 6) return "pre-dawn";
-  return "blue-hour";
-}
-
 /** "13 Dec 2026" in Saigon time (stable between server and browser). */
 export function shortDate(iso: string): string {
   if (!iso) return "";
@@ -152,15 +137,4 @@ export function shortDate(iso: string): string {
     year: "numeric",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(Date.parse(iso));
-}
-
-/** "13 Dec 2026, 23:59 ICT" */
-export function stampTime(iso: string): string {
-  const time = new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(Date.parse(iso));
-  return `${shortDate(iso)}, ${time} ICT`;
 }

@@ -33,7 +33,8 @@ Visitors primarily scan the home page, move between his Mac, iPhone and web apps
 
 - Preserve the name Khanh Duy, the signature mark, portrait, existing product logos, and the direct first-person voice.
 - The landing page is "Hẻm KD" (owner-approved redesign, 2026-12-14): a photoreal miniature Saigon alley at night. Each lit house is one app; its sign is lit while the app is up; tapping it opens a perforated stamp with a spec sheet; every release leaves a postmark in the ship log; the footer is the back of an envelope with his KD signature. All copy stays in server-rendered HTML so it is crawlable and readable without JavaScript.
-- Live values (status, versions, releases, Mac mini uptime) come only from the Mac mini's `status:v1` push; old or missing data is shown as such, never filled in.
+- Live values (per-app status and version) come only from the `status:v1` push; old or missing data is never shown as live or filled in.
+- Owner rule: the site reveals no infrastructure. No text may say the apps, sites or servers run on a Mac mini or his own hardware, and no uptime, "last report" or feed timestamps are rendered. The 3D Mac mini is only a desk object ("Drop an app on the Mac mini" is the toy).
 - Reduced motion gets a static street (no pan, no smooth scroll, signs already lit).
 - Glass UI remains the visual system for the 404 and error pages.
 

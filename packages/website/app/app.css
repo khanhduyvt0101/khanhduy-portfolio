@@ -6,10 +6,9 @@
 
 @custom-variant dark (&:is(.dark *, html:has(.wow) *));
 
-/* Fonts: self-hosted @fontsource Be Vietnam Pro (UI, imported in app/root.tsx); the alley adds Bungee and JetBrains
-   Mono (components/alley/hem.tsx). */
+/* Fonts: the system UI face (San Francisco on Apple devices); no web font on the critical path. */
 :root {
-  --font-ui: "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 @theme inline {

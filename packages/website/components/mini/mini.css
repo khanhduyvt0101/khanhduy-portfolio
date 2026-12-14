@@ -1,0 +1,557 @@
+/* "Mini": the interactive desk (components/mini). Night palette: ink, walnut, aluminium, LED white, sodium amber,
+   rain teal. Only transform and opacity animate. */
+
+.mini {
+  --ink: #0b0c0e;
+  --walnut: #2a1d14;
+  --alu: #c9ccd1;
+  --led: #f4f7ff;
+  --amber: #ffb25a;
+  --teal: #1e6f78;
+  --muted: rgba(244, 247, 255, 0.66);
+  --glass: rgba(18, 20, 26, 0.58);
+  --line: rgba(255, 255, 255, 0.12);
+  --pad: clamp(16px, 3.2vw, 44px);
+  background: var(--ink);
+  color: var(--led);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mini a {
+  color: inherit;
+}
+
+.mini :focus-visible {
+  outline: 2px solid var(--led);
+  outline-offset: 3px;
+}
+
+/* --- the stage -------------------------------------------------------------------------------------------- */
+
+.stage {
+  -webkit-user-select: none;
+  user-select: none;
+  position: relative;
+  height: 100svh;
+  min-height: 360px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.poster,
+.poster img,
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.poster img {
+  object-fit: cover;
+  display: block;
+}
+
+.canvas {
+  display: block;
+  opacity: 0;
+  /* The engine reads this duration: the opening drop starts when the fade is done. */
+  transition: opacity 700ms ease;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mini[data-live] .canvas {
+  opacity: 1;
+}
+
+.mini[data-tier="none"] .canvas {
+  display: none;
+}
+
+/* Below the fold: no layout or paint until it nears the viewport (the first load and scrolling stay light). */
+.apps,
+.foot {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1400px;
+}
+
+/* Soft edges: the HUD reads over the scene without boxes. */
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 60% at 0% 0%, rgba(5, 6, 8, 0.78) 0%, rgba(5, 6, 8, 0.35) 45%, rgba(5, 6, 8, 0) 70%),
+    linear-gradient(180deg, rgba(5, 6, 8, 0.5) 0%, rgba(5, 6, 8, 0) 24%),
+    linear-gradient(0deg, rgba(5, 6, 8, 0.55) 0%, rgba(5, 6, 8, 0) 22%);
+}
+
+.hud-top {
+  position: absolute;
+  z-index: 2;
+  top: var(--pad);
+  left: var(--pad);
+  max-width: min(560px, calc(100% - 2 * var(--pad) - 160px));
+  pointer-events: none;
+}
+
+.brand {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hud-top {
+  text-shadow: 0 1px 18px rgba(0, 0, 0, 0.55);
+}
+
+.hud-top h1 {
+  margin: 0;
+  font-size: clamp(30px, 4.4vw, 68px);
+  line-height: 1.02;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.sub {
+  margin: 12px 0 0;
+  max-width: 36ch;
+  font-size: clamp(14px, 1.15vw, 17px);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Round glass icon buttons (hero and footer). */
+.socials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: auto;
+}
+.socials a {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  /* Solid tint, no backdrop blur: nine blurred circles over a live WebGL canvas re-blur on every frame. */
+  background: rgba(18, 20, 26, 0.72);
+  color: var(--led);
+  text-shadow: none;
+  transition:
+    transform 0.18s ease,
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+.socials a:hover {
+  transform: translateY(-2px);
+  background: rgba(244, 247, 255, 0.16);
+  border-color: rgba(244, 247, 255, 0.32);
+}
+.socials a:active {
+  transform: scale(0.95);
+}
+/* Name tooltips (`data-tip`) under each icon on devices that hover; touch screens skip them (and the phone row
+   scrolls sideways, which would clip them). */
+@media (hover: hover) and (pointer: fine) {
+  .socials a {
+    position: relative;
+  }
+  .socials a::after {
+    content: attr(data-tip);
+    position: absolute;
+    z-index: 5;
+    left: 50%;
+    top: calc(100% + 8px);
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(244, 247, 255, 0.95);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    text-shadow: none;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, -4px);
+    transition:
+      opacity 0.15s ease,
+      transform 0.15s ease;
+  }
+  .socials a:hover::after,
+  .socials a:focus-visible::after {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.pulse {
+  margin: 14px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: rgba(244, 247, 255, 0.35);
+}
+
+.dot-up {
+  background: #4ade80;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.7);
+}
+
+.dot-beta {
+  background: var(--amber);
+  box-shadow: 0 0 10px rgba(255, 178, 90, 0.6);
+}
+
+.dot-down {
+  background: #f87171;
+}
+
+.hud-tools {
+  position: absolute;
+  z-index: 3;
+  top: var(--pad);
+  right: var(--pad);
+  display: flex;
+  gap: 8px;
+}
+
+/* "Tap anywhere for lofi & rain": under the speaker until audio runs (browsers wait for a gesture). */
+.sound-hint {
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--pad) + 54px);
+  right: var(--pad);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 16px 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(18, 20, 26, 0.78);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: hint-in 600ms ease 1.2s both;
+  transition: color 160ms ease;
+}
+
+.sound-hint:hover {
+  color: var(--led);
+}
+
+.eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+
+.eq i {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--amber, #ffb25a);
+  transform-origin: 50% 100%;
+  animation: eq 1.1s ease-in-out infinite alternate;
+}
+
+.eq i:nth-child(2) {
+  animation-duration: 0.8s;
+  animation-delay: -0.3s;
+}
+.eq i:nth-child(3) {
+  animation-duration: 1.3s;
+  animation-delay: -0.6s;
+}
+.eq i:nth-child(4) {
+  animation-duration: 0.95s;
+  animation-delay: -0.15s;
+}
+
+@keyframes eq {
+  from {
+    transform: scaleY(0.25);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 160ms ease,
+    opacity 160ms ease;
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn-glass,
+.btn-ghost {
+  color: var(--led);
+  /* Solid tint, no backdrop blur: a blur over the live canvas is recomputed on every canvas frame and while scrolling. */
+  background: rgba(18, 20, 26, 0.78);
+}
+
+.mini .btn-primary {
+  color: #0b0c0e;
+  background: var(--led);
+  border-color: transparent;
+}
+
+.btn-icon {
+  padding: 0;
+  width: 44px;
+}
+
+.prompt {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: calc(var(--pad) + 4px);
+  margin: 0;
+  padding: 12px 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(18, 20, 26, 0.8);
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 10px);
+  transition:
+    opacity 400ms ease,
+    transform 400ms ease;
+}
+
+.prompt[data-show] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Keyboard: the tile buttons are invisible until focused, then show as a label under the ring. */
+.tile-keys {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: calc(var(--pad) + 64px);
+  transform: translateX(-50%);
+}
+
+.tile-key {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  padding: 0;
+}
+
+.tile-key:focus-visible {
+  position: static;
+  width: auto;
+  height: auto;
+  min-height: 44px;
+  padding: 0 18px;
+  clip-path: none;
+  overflow: visible;
+  border-radius: 999px;
+  color: var(--ink);
+  background: var(--led);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+.ring {
+  position: absolute;
+  z-index: 2;
+  width: 76px;
+  height: 76px;
+  left: 0;
+  top: 0;
+  margin: -38px 0 0 -38px;
+  border-radius: 24px;
+  border: 2px solid var(--led);
+  box-shadow: 0 0 24px rgba(244, 247, 255, 0.45);
+  pointer-events: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The card, the app list and the footer: sections.css and footer.css. */
+
+/* --- small screens ------------------------------------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+  .hud-top {
+    max-width: calc(100% - 2 * var(--pad));
+  }
+  .brand,
+  .hud-top h1 {
+    padding-right: 104px;
+  }
+  /* One swipeable row of 44 px icons instead of two wrapped rows over the scene. */
+  .hero-socials {
+    flex-wrap: nowrap;
+    gap: 6px;
+    margin: 14px calc(-1 * var(--pad)) 0;
+    padding: 0 var(--pad);
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .hero-socials::-webkit-scrollbar {
+    display: none;
+  }
+  .hero-socials li {
+    flex: none;
+  }
+  .brand {
+    margin-bottom: 6px;
+    font-size: 11px;
+  }
+  .hud-top h1 {
+    font-size: 29px;
+  }
+  .sub {
+    margin-top: 8px;
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+  .pulse {
+    margin-top: 8px;
+    font-size: 12px;
+  }
+  .sub {
+    font-size: 14px;
+  }
+}
+
+/* Phones in portrait: the hero fills the width under the speaker, so the hint takes the prompt's place over the
+   display until sound starts (one pill at a time). */
+@media (max-width: 640px) and (max-aspect-ratio: 41 / 50) {
+  .sound-hint {
+    top: calc(var(--pad) + 250px);
+    right: auto;
+    left: 50%;
+    translate: -50% 0;
+  }
+  .stage:has(.sound-hint) .prompt {
+    visibility: hidden;
+  }
+}
+
+/* Portrait screens: the card is a bottom sheet and the headline stands alone once the desk is live. */
+@media (max-aspect-ratio: 41 / 50) {
+  .prompt {
+    bottom: auto;
+    top: calc(var(--pad) + 250px);
+    padding: 9px 16px;
+    font-size: 13.5px;
+  }
+  .stage::after {
+    background:
+      linear-gradient(180deg, rgba(5, 6, 8, 0.85) 0%, rgba(5, 6, 8, 0.55) 22%, rgba(5, 6, 8, 0) 36%),
+      linear-gradient(0deg, rgba(5, 6, 8, 0.55) 0%, rgba(5, 6, 8, 0) 22%);
+  }
+}
+
+/* Short landscape phones: a compact HUD; the hint lives on the idle display (the pill would sit under the card). */
+@media (max-height: 480px) {
+  .prompt {
+    display: none;
+  }
+  .hud-top h1 {
+    font-size: 26px;
+  }
+  .sub,
+  .pulse {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas,
+  .prompt,
+  .btn {
+    transition: none;
+  }
+  .sound-hint,
+  .eq i {
+    animation: none;
+  }
+  .eq i:nth-child(odd) {
+    transform: scaleY(0.6);
+  }
+}
