@@ -32,9 +32,15 @@ async function load(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
-async function webCodecsPlayer(canvas: HTMLCanvasElement, cut: Cut, signal: AbortSignal): Promise<FilmPlayer | null> {
+async function webCodecsPlayer(
+  canvas: HTMLCanvasElement,
+  cut: Cut,
+  signal: AbortSignal,
+  only?: FilmKind,
+): Promise<FilmPlayer | null> {
   const [w, h] = SIZE[cut];
   for (const c of CANDIDATES) {
+    if (only && c.kind !== only) continue;
     if (!(await canDecode(c.probe, w, h))) continue;
     let film: DemuxedFilm;
     try {
@@ -88,10 +94,18 @@ async function videoPlayer(video: HTMLVideoElement, cut: Cut, signal: AbortSigna
   video.playsInline = true;
   video.preload = "auto";
   video.src = url;
-  await new Promise<void>((resolve, reject) => {
-    video.addEventListener("loadeddata", () => resolve(), { once: true });
-    video.addEventListener("error", () => reject(new Error("video error")), { once: true });
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (video.readyState >= 2) resolve();
+      video.addEventListener("loadeddata", () => resolve(), { once: true });
+      video.addEventListener("error", () => reject(new Error("video error")), { once: true });
+      setTimeout(() => reject(new Error("video load timeout")), 15_000);
+    });
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    video.removeAttribute("src");
+    throw error;
+  }
   const frames = film.seekTimes.length;
   let shown = -1;
   let ready = false;
@@ -126,12 +140,12 @@ export async function createFilmPlayer(opts: {
   video: HTMLVideoElement;
   cut: Cut;
   signal: AbortSignal;
-  /** Test hook: `?film=video` forces the `<video>` fallback. */
-  forceVideo?: boolean;
+  /** QA hook (`?film=av1|h264|video`): only this file; `intra` forces the `<video>` fallback. */
+  only?: FilmKind;
 }): Promise<FilmPlayer | null> {
   try {
-    if (!opts.forceVideo && hasWebCodecs()) {
-      const player = await webCodecsPlayer(opts.canvas, opts.cut, opts.signal);
+    if (opts.only !== "intra" && hasWebCodecs()) {
+      const player = await webCodecsPlayer(opts.canvas, opts.cut, opts.signal, opts.only);
       if (player) return player;
     }
     return await videoPlayer(opts.video, opts.cut, opts.signal);

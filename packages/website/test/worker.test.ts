@@ -28,7 +28,13 @@ test("Worker responses carry the security headers; only production is indexable"
   expect(production.headers.get("x-frame-options")).toBe("DENY");
   expect(production.headers.get("permissions-policy")).toContain("camera=()");
   const csp = production.headers.get("content-security-policy") ?? "";
-  for (const directive of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'"])
+  for (const directive of [
+    "default-src 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "media-src 'self' blob:",
+  ])
     expect(csp).toContain(directive);
 });
 

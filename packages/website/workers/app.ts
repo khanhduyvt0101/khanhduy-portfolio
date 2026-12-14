@@ -18,8 +18,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 /**
  * Content-Security-Policy of every Worker response (all HTML is server-rendered here; static assets carry no CSP).
- * React Router's hydration and the theme script are inline; the 3D desk decodes meshopt GLBs with WebAssembly and
- * blob: URLs. The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
+ * React Router's hydration is inline; the den film's `<video>` fallback (no WebCodecs) plays the demuxed file from a
+ * blob: URL (`media-src blob:`). The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
  * the `/k` first-party path is covered by `'self'`.
  */
 export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: string }): string {
@@ -40,7 +40,7 @@ export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: stri
     "font-src 'self' data:",
     `connect-src 'self' data: blob:${watch}`,
     "worker-src 'self' blob:",
-    "media-src 'self'",
+    "media-src 'self' blob:",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'self'",

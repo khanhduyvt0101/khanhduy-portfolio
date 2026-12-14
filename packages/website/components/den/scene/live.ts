@@ -36,6 +36,9 @@ export async function startLive(
       ? attachSlabInteraction({ slabs: host.slabs, camera: host.camera }, opts.hrefs, canvas)
       : null;
   let p = opts.progress();
+  // Warm-up: render both sides of the first cut once while the canvas is still hidden, so its shaders compile now and not on the
+  // first scroll into the corridor (a long task there would stall the scrub).
+  for (const warm of [0.32, 0.6]) stage.frame({ p: warm, time: performance.now() / 1000 });
   let v = 0;
   let last = performance.now();
   let raf = 0;

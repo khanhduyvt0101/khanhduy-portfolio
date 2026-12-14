@@ -14,7 +14,7 @@ import { liveOpacity } from "./scene/timeline.ts";
  *   low   film canvas for the whole journey, no WebGL
  *   still nine graded stills crossfaded by section (IntersectionObserver), no scrubbing
  * The film loads when the browser is idle after the poster has painted. One requestAnimationFrame loop does all the
- * per-frame work; React never re-renders while scrolling.
+ * per-frame work; React never re-renders while scrolling. QA: `?film=av1|h264|video` pins the file / the fallback.
  */
 /** Same rule as the poster's media query: portrait when the viewport is taller than wide. */
 const cutNow = (): Cut => (matchMedia("(orientation: portrait)").matches ? "portrait" : "landscape");
@@ -108,10 +108,11 @@ export function DenStage({
     const start = async () => {
       await poster.current?.decode().catch(() => undefined);
       if (abort.signal.aborted) return;
-      const forceVideo = new URLSearchParams(location.search).get("film") === "video";
+      const q = new URLSearchParams(location.search).get("film");
+      const only = q === "video" ? "intra" : q === "av1" || q === "h264" ? q : undefined;
       const { createFilmPlayer } = await import("./film-player/player.ts");
       if (abort.signal.aborted) return;
-      player = await createFilmPlayer({ canvas, video: vid, cut, signal: abort.signal, forceVideo });
+      player = await createFilmPlayer({ canvas, video: vid, cut, signal: abort.signal, only });
       if (abort.signal.aborted) {
         player?.dispose();
         return;
