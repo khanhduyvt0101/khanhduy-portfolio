@@ -30,6 +30,11 @@ export function ContactDialog(): ReactNode {
     openedAt.current = Date.now();
     if (state.kind !== "sending") setState({ kind: "idle" });
     d.showModal();
+    // Start in the first empty field (the browser would focus the close button).
+    const first = [...d.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[required], textarea")].find(
+      (field) => !field.value,
+    );
+    first?.focus();
   };
   const close = () => dialog.current?.close();
 
