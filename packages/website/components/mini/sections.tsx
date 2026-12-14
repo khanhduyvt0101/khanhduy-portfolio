@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
+import "./sections.css";
+import type { CSSProperties, ReactNode } from "react";
 import { isStale, type Status, type StatusApp, shortDate } from "~/lib/status.ts";
-import { bootsOn, type MiniApp, miniApps } from "./apps.ts";
+import { type MiniApp, miniApps } from "./apps.ts";
 import { type IconName, iconPaths } from "./icons.ts";
 
 export { MiniFooter } from "./footer.tsx";
 
 /**
- * The server-rendered half of the page: the live status line of each app, the app card, the HTML app list (the
- * complete site without WebGL, and the `#apps` deep-link target) and the footer (`footer.tsx`).
+ * The server-rendered half of the page: the live status line of each app, the docked app card, the HTML app list
+ * (the complete site without WebGL, and the `#apps` deep-link target) and the footer (`footer.tsx`).
  */
 
 export const socials = [
@@ -70,19 +71,23 @@ export interface Live {
 export function liveLine(app: MiniApp, { status, now }: Live): { tone: "up" | "down" | "beta" | "none"; text: string } {
   const s: StatusApp | undefined = status?.apps.find((a) => a.id === app.id);
   if (!status || !s) return { tone: "none", text: "Live status unavailable" };
-  const stale = isStale(status, now);
   const version = s.version ? ` · v${s.version.replace(/^v/, "")}` : "";
-  const released = s.lastRelease ? ` · updated ${shortDate(s.lastRelease)}` : "";
-  if (stale) return { tone: "none", text: `Last report ${shortDate(status.updatedAt)}${version}` };
+  if (isStale(status, now)) return { tone: "none", text: `Last report ${shortDate(status.updatedAt)}${version}` };
   if (s.status === "down") return { tone: "down", text: `Down right now${version}` };
-  if (s.status === "beta") return { tone: "beta", text: `In beta${version}${released}` };
-  return { tone: "up", text: `Live${version}${released}` };
+  if (s.status === "beta") return { tone: "beta", text: `In beta${version}` };
+  return { tone: "up", text: `Live${version}` };
 }
 
-function ArrowIcon(): ReactNode {
+/** The quiet platform line: "Mac", "iPhone & Apple Watch", "Web". */
+export function platformLine(app: Pick<MiniApp, "platform">): string {
+  return app.platform.replace(" + Watch", " & Apple Watch").replace(" + widgets", " & widgets");
+}
+
+export function ArrowIcon(): ReactNode {
   return (
     <svg
       aria-hidden="true"
+      className="arrow"
       fill="none"
       height="14"
       stroke="currentColor"
@@ -99,87 +104,127 @@ export function StatusDot({ tone }: { tone: string }): ReactNode {
   return <span aria-hidden="true" className={`dot dot-${tone}`} />;
 }
 
+const tinted = (app: MiniApp) => ({ "--tint": app.tint }) as CSSProperties;
+
+/** The quiet action pill of a card: the whole card is the link, this only shows where it goes. */
+function Pill(): ReactNode {
+  return (
+    <span aria-hidden="true" className="pill">
+      Visit site
+      <ArrowIcon />
+    </span>
+  );
+}
+
+/** The app docked on the Mac mini, floating over the desk: one link to its site and the eject control. */
 export function AppCard({ app, live, onEject }: { app: MiniApp | null; live: Live; onEject: () => void }): ReactNode {
   if (!app) return null;
   const l = liveLine(app, live);
   return (
-    <article aria-label={`${app.label}, running on the Mac mini`} className="card" key={app.slug}>
-      <img alt="" className="card-icon" height={52} src={app.icon} width={52} />
-      <div className="card-body">
-        <p className="card-kicker">
-          <span>{app.platform}</span>
-          <span aria-hidden="true">·</span>
-          <span>{app.host}</span>
-          <span className="chip">{app.note ?? app.price}</span>
-        </p>
-        <h2 className="card-title">{app.label}</h2>
-        <p className="card-line">{app.line}</p>
+    <article aria-label={`${app.label} on the Mac mini`} className="card" key={app.slug} style={tinted(app)}>
+      <div className="card-head">
+        <img alt={`${app.label} app icon`} className="card-icon" height={64} src={app.icon} width={64} />
+        <div className="card-name">
+          <h2 className="card-title">
+            <a
+              className="card-link"
+              data-analytics-cta={`owner_showcase:${app.label}`}
+              href={app.href}
+              rel="noopener"
+              target="_blank"
+            >
+              {app.label}
+              <span className="sr-only"> (opens {app.host})</span>
+            </a>
+          </h2>
+          <p className="card-platform">
+            {platformLine(app)} <span className="chip">{app.note ?? app.price}</span>
+          </p>
+        </div>
+      </div>
+      <p className="card-line">{app.line}</p>
+      <div className="card-foot">
         <p className="card-status">
           <StatusDot tone={l.tone} />
           {l.text}
         </p>
+        <Pill />
       </div>
-      <div className="card-actions">
-        <a
-          className="btn btn-primary"
-          data-analytics-cta={`owner_showcase:${app.label}`}
-          href={app.href}
-          rel="noopener"
-          target="_blank"
+      <button aria-label={`Eject ${app.label}`} className="card-eject" onClick={onEject} type="button">
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="18"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="18"
         >
-          Open {app.label}
-          <ArrowIcon />
-        </a>
-        <button aria-label={`Eject ${app.label}`} className="btn btn-ghost" onClick={onEject} type="button">
-          Eject
-        </button>
-      </div>
+          <path d="M12 5 5 13h14z" strokeLinejoin="round" />
+          <path d="M5 18h14" strokeLinecap="round" />
+        </svg>
+      </button>
     </article>
   );
 }
 
-export function AppList({ live, onBoot }: { live: Live; onBoot?: (slug: string) => void }): ReactNode {
+/** Every app as a card with its real screenshot; the first one spans the row. */
+export function AppList({ live }: { live: Live }): ReactNode {
   return (
     <section aria-labelledby="apps-title" className="apps" id="apps">
       <div className="apps-head">
-        <h2 id="apps-title">The apps</h2>
-        <p>Seven apps I design, build and ship myself. Each one boots on the Mac mini above.</p>
+        <h2 id="apps-title">Apps</h2>
+        <p>Seven small apps I design, build and ship myself, each with its own site.</p>
       </div>
       <ol className="apps-list">
-        {miniApps.map((app, i) => {
+        {miniApps.map((app) => {
           const l = liveLine(app, live);
+          const tall = app.shot.h > app.shot.w;
           return (
-            <li className="app" id={`app-${app.slug}`} key={app.slug}>
-              <img alt="" className="app-icon" height={56} loading="lazy" src={app.icon} width={56} />
-              <div className="app-text">
-                <h3>
-                  {app.label} <span className="chip">{app.note ?? app.price}</span>
-                </h3>
-                <p className="app-line">{app.line}</p>
-                <p className="app-meta">
-                  {app.platform} · {bootsOn(app)}
-                </p>
-                <p className="app-status">
-                  <StatusDot tone={l.tone} />
-                  {l.text}
-                </p>
+            <li className="app" id={`app-${app.slug}`} key={app.slug} style={tinted(app)}>
+              <div className="app-shot" data-tall={tall ? "" : undefined}>
+                <img
+                  alt={`Screenshot of ${app.label}`}
+                  decoding="async"
+                  height={app.shot.h}
+                  loading="lazy"
+                  src={app.shot.src}
+                  width={app.shot.w}
+                />
               </div>
-              <div className="app-actions">
-                <a
-                  className="btn btn-primary"
-                  data-analytics-cta={`footer:${app.label}`}
-                  href={app.href}
-                  rel="noopener"
-                  target="_blank"
-                >
-                  Open {app.label}
-                  <ArrowIcon />
-                </a>
-                {onBoot ? (
-                  <button className="btn btn-ghost boot-btn" onClick={() => onBoot(app.slug)} type="button">
-                    <kbd>{i + 1}</kbd> Boot on the Mac mini
-                  </button>
-                ) : null}
+              <div className="app-body">
+                <div className="app-head">
+                  <img
+                    alt={`${app.label} app icon`}
+                    className="app-icon"
+                    height={64}
+                    loading="lazy"
+                    src={app.icon}
+                    width={64}
+                  />
+                  <span className="chip">{app.note ?? app.price}</span>
+                </div>
+                <h3 className="app-name">
+                  <a
+                    className="app-link"
+                    data-analytics-cta={`owner_showcase:${app.label}`}
+                    href={app.href}
+                    rel="noopener"
+                    target="_blank"
+                  >
+                    {app.label}
+                    <span className="sr-only"> (opens {app.host})</span>
+                  </a>
+                </h3>
+                <p className="app-platform">{platformLine(app)}</p>
+                <p className="app-line">{app.line}</p>
+                <div className="app-foot">
+                  <p className="app-status">
+                    <StatusDot tone={l.tone} />
+                    {l.text}
+                  </p>
+                  <Pill />
+                </div>
               </div>
             </li>
           );

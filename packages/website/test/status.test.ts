@@ -85,7 +85,7 @@ test("an app card shows only what the Mac mini reported, and says when it is old
   const cue = miniApps.find((a) => a.id === "kd-03");
   if (!status || !lofi || !cue) throw new Error("fixture");
   const fresh = Date.parse(good.updatedAt) + 60_000;
-  expect(liveLine(lofi, { status, now: fresh })).toEqual({ tone: "up", text: "Live · v1.5.0 · updated 17 Nov 2026" });
+  expect(liveLine(lofi, { status, now: fresh })).toEqual({ tone: "up", text: "Live · v1.5.0" });
   expect(liveLine(cue, { status, now: fresh }).tone).toBe("none");
   expect(liveLine(lofi, { status: null, now: fresh }).text).toBe("Live status unavailable");
   const old = liveLine(lofi, { status, now: fresh + STALE_AFTER_MS });

@@ -276,18 +276,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           </>
         ) : null}
       </section>
-      <AppList
-        live={{ status, now }}
-        onBoot={
-          interactive
-            ? (slug) => {
-                const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-                window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
-                boot(slug);
-              }
-            : undefined
-        }
-      />
+      <AppList live={{ status, now }} />
       <MiniFooter now={now} status={status} />
     </div>
   );
