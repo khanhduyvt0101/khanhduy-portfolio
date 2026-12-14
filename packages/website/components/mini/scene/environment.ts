@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import type { DayPart } from "../layout.ts";
+import { drawWarm } from "./loading.ts";
 
 /**
  * The light the metal and glass reflect: a studio-style room built around the Codex night-room panorama and
@@ -48,12 +49,12 @@ function panel(w: number, h: number, mat: THREE.Material, at: [number, number, n
   return m;
 }
 
-export function buildEnvironment(
+export async function buildEnvironment(
   renderer: THREE.WebGPURenderer,
   room: THREE.Texture | null,
   plate: THREE.Texture,
   part: DayPart,
-): THREE.Texture {
+): Promise<THREE.Texture> {
   const k = PANEL[part];
   const s = new THREE.Scene();
   if (room) {
@@ -103,8 +104,12 @@ export function buildEnvironment(
   floor.position.y = -1.2;
   s.add(floor);
   (globalThis as { __envScene?: THREE.Scene }).__envScene = s;
+  // Prefiltered once, with its shaders (the room, the blur and the GGX passes) compiled off the main thread.
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const rt = pmrem.fromScene(s, 0.02, 0.1, 20);
+  let rt: THREE.CubeRenderTarget | null = null;
+  await drawWarm(renderer, () => {
+    rt = pmrem.fromScene(s, 0.02, 0.1, 20, { renderTarget: rt });
+  });
   pmrem.dispose();
-  return rt.texture;
+  return (rt as unknown as THREE.CubeRenderTarget).texture;
 }

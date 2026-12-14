@@ -7,6 +7,7 @@ import { nextScale, pixelRatioFor, type Tier } from "../tier.ts";
 import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
+import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
@@ -67,29 +68,6 @@ export interface Stage {
   wake(seconds?: number): void;
 }
 
-/**
- * Textures decode off the main thread: fetch, then `createImageBitmap` (an `<img>` decodes on the main thread when
- * the renderer first uploads it, which stalled the first frames). WebGPU flips while copying (`flipY` is honoured for
- * bitmaps); WebGL ignores `UNPACK_FLIP_Y` for bitmaps, so there the bitmap itself is decoded flipped.
- */
-let flipInBitmap = false;
-async function load(url: string, srgb = true): Promise<THREE.Texture> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  const blob = await res.blob();
-  const bitmap = await createImageBitmap(blob, {
-    colorSpaceConversion: "none",
-    ...(flipInBitmap ? { imageOrientation: "flipY" as const } : {}),
-  });
-  const t = new THREE.Texture(bitmap as unknown as HTMLImageElement);
-  t.flipY = !flipInBitmap;
-  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  t.needsUpdate = true;
-  return t;
-}
-const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
-
 export async function createMini(o: MiniOptions): Promise<MiniController> {
   const high = o.tier === "high";
   const reduced = o.tier === "reduced";
@@ -120,7 +98,25 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   };
   if (new URLSearchParams(location.search).has("debug")) (window as { __miniSteps?: unknown }).__miniSteps = steps;
   await renderer.init();
-  flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+  const flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+  const load = (url: string, srgb = true) => loadTexture(url, flipInBitmap, srgb);
+  const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
+  // Size the canvas before any GPU work: a resize later waits for everything queued before it.
+  const sizeRenderer = (() => {
+    let applied = "";
+    return (w: number, h: number, ratio: number) => {
+      if (applied === `${w}x${h}@${ratio}`) return;
+      applied = `${w}x${h}@${ratio}`;
+      renderer.setPixelRatio(ratio);
+      renderer.setSize(w, h, false);
+    };
+  })();
+  {
+    const r = o.canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(r.width));
+    const h = Math.max(1, Math.round(r.height));
+    sizeRenderer(w, h, pixelRatioFor(o.tier, window.devicePixelRatio || 1, w, h));
+  }
   const L = LIGHT[o.part];
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = L.exposure;
@@ -145,10 +141,15 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       )
     : icons.map((t) => (t as THREE.Texture).image as ImageBitmap);
   await breathe("textures");
+  // Uploaded now, before the environment queues its GPU work (an upload behind that work waits for it). WebGL fixes
+  // the sampler at upload, so the tiling textures get the wrap `room.ts` gives them first.
+  for (const t of [walnut, leather, smudge, rainNormal, rainMask]) if (t) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  await uploadStaggered(renderer, [walnut, leather, smudge, plate, env, rainNormal, rainMask, ...icons]);
+  await breathe("upload");
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050608);
-  scene.environment = buildEnvironment(renderer, env, plate, o.part);
+  scene.environment = await buildEnvironment(renderer, env, plate, o.part);
   scene.environmentIntensity = L.env;
   await breathe("environment");
 
@@ -275,8 +276,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     const rect = o.canvas.getBoundingClientRect();
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
-    renderer.setPixelRatio(pixelRatioFor(o.tier, window.devicePixelRatio || 1, width, height, scale));
-    renderer.setSize(width, height, false);
+    sizeRenderer(width, height, pixelRatioFor(o.tier, window.devicePixelRatio || 1, width, height, scale));
     const l = layoutFor(width, height);
     const turned = l.portrait !== stage.layout.portrait;
     stage.layout = l;
@@ -325,8 +325,9 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   let dir: Director | null = null;
   applyLayout();
-  // Compile every pipeline, then draw one warm-up frame with the tiles on the desk while the canvas is still fully
-  // transparent: texture uploads, mipmaps and the tiles' shadow pipelines happen here, not during the drop.
+  // Compile every pipeline, then draw the warm-up frame with the tiles on the desk while the canvas is still fully
+  // transparent: the output pass, the tiles' shadow pipelines and mipmaps happen here, not during the drop. Neither
+  // step links a shader on the main thread (`drawWarm`).
   await renderer.compileAsync(scene, camera).catch(() => undefined);
   await breathe("compile");
   tiles.forEach((t, i) => {
@@ -336,7 +337,10 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       stage.layout.mini.z + 0.12 + (i >> 2) * 0.09,
     );
   });
-  render();
+  await drawWarm(renderer, () => {
+    room.lamp.shadow.needsUpdate = true;
+    render();
+  });
   room.lamp.shadow.needsUpdate = true;
   await breathe("warm");
   const director = createDirector(stage, o);
