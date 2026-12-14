@@ -6,7 +6,7 @@
  * Encodes one cut of the den film (landscape 1920x1080 or, with `--portrait`, 720x1280) into what the page plays
  * (`components/den/film-player/`):
  *   <cut>-av1.mp4     AV1, libsvtav1 -g 8 -crf 32 (WebCodecs, first choice)
- *   <cut>-h264.mp4    H.264, libx264 -g 8 -crf 22 +faststart (WebCodecs when AV1 is not supported)
+ *   <cut>-h264.mp4    H.264, libx264 -g 8 -crf 22 (landscape 25) +faststart (WebCodecs when AV1 is not supported)
  *   <cut>-intra.mp4   H.264 all-intra, -g 1 -crf 26 (the <video> currentTime fallback without WebCodecs)
  *   poster-<cut>.avif frame 0, the LCP image, the quality is searched down until it fits `--poster-kb`
  * and nine graded stills for the reduced-motion tier (`<stills>/<cut>-<n>.avif`, see `STILL_POINTS`).
@@ -41,7 +41,10 @@ const out = option("out", "public/den/film");
 const stillsDir = option("stills", "public/den/stills");
 const fps = option("fps", "30");
 const placeholder = flag("placeholder");
-const crf = placeholder ? { av1: "50", h264: "34", intra: "38" } : { av1: "32", h264: "22", intra: "26" };
+// Landscape H.264 at crf 25 keeps the high tier near its 9 MB budget on browsers without AV1 decode.
+const crf = placeholder
+  ? { av1: "50", h264: "34", intra: "38" }
+  : { av1: "32", h264: flag("portrait") ? "22" : "25", intra: "26" };
 const isPattern = input.includes("%");
 
 function ffmpeg(args: string[], quiet = true): string {
