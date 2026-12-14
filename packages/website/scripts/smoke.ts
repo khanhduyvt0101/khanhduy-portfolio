@@ -57,7 +57,7 @@ await check(`${website}${apiPaths.health} healthy`, async () => {
   return health.ok ? undefined : `${health.detail} after ${Math.round(health.waitedMs / 1000)} s`;
 });
 if (failures === 0) {
-  await page("/", 200, "I design and ship small, calm apps");
+  await page("/", 200, "I design, build and ship my own small, calm apps");
   await page("/", 200, "LofiHood");
   await page("/", 200, "<title>Khanh Duy - Indie hacker</title>");
   await page("/apple-touch-icon.png", 200);

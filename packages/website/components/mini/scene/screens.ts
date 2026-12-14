@@ -121,6 +121,11 @@ function rounded(ctx: CanvasRenderingContext2D, x: number, y: number, w: number,
 const CROP: Record<string, [number, number, number, number]> = {
   cafesignal: [44, 44, 872, 416],
 };
+/** Art wider than 16:9 whose text runs close to its sides: fit the width and extend its flat background colour
+ * (sampled at this source pixel) to the top and bottom edges, instead of cropping the text. */
+const BLEED: Record<string, [number, number]> = {
+  cafesignal: [60, 60],
+};
 
 /** The app in full screen (macOS full-screen mode: no menu bar, no window chrome): the real screenshot fills the
  * whole display, cropped from the top like a full-screen window; the web app keeps a small BETA pill. */
@@ -131,11 +136,14 @@ export function displayApp(app: MiniApp, shot: HTMLImageElement, part: DayPart, 
   wallpaper(ctx, W, H, part);
   // Some screenshots carry a light frame around the art: crop to the art so it can fill the screen edge to edge.
   const [sx, sy, sw, sh] = CROP[app.slug] ?? [0, 0, shot.naturalWidth, shot.naturalHeight];
-  const s = Math.max(W / sw, H / sh);
+  const bleed = BLEED[app.slug];
+  const s = bleed ? Math.min(W / sw, H / sh) : Math.max(W / sw, H / sh);
   const iw = Math.round(sw * s);
   const ih = Math.round(sh * s);
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(shot, sx, sy, sw, sh, Math.round((W - iw) / 2), 0, iw, ih);
+  // One source pixel stretched over the screen: the art's own background colour, edge to edge.
+  if (bleed) ctx.drawImage(shot, bleed[0], bleed[1], 1, 1, 0, 0, W, H);
+  ctx.drawImage(shot, sx, sy, sw, sh, Math.round((W - iw) / 2), bleed ? Math.round((H - ih) / 2) : 0, iw, ih);
   if (app.boot === "browser") {
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.35)";

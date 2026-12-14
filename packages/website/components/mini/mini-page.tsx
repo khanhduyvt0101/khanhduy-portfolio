@@ -235,8 +235,8 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           <p className="brand">Khanh Duy</p>
           <h1>Hi, I'm Duy.</h1>
           <p className="sub">
-            An indie developer in Ho Chi Minh City. I design and ship small, calm apps for Mac, iPhone, Apple Watch and
-            the web, seven of them live and all running from the Mac mini on this desk.
+            An indie hacker in Ho Chi Minh City. I design, build and ship my own small, calm apps, seven of them live
+            and all running from the Mac mini on this desk.
           </p>
           <SocialIcons className="hero-socials" />
         </header>
