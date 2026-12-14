@@ -241,6 +241,84 @@
   gap: 8px;
 }
 
+/* "Tap anywhere for lofi & rain": under the speaker until audio runs (browsers wait for a gesture). */
+.sound-hint {
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--pad) + 54px);
+  right: var(--pad);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 16px 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(18, 20, 26, 0.78);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  animation: hint-in 600ms ease 1.2s both;
+  transition: color 160ms ease;
+}
+
+.sound-hint:hover {
+  color: var(--led);
+}
+
+.eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+
+.eq i {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--amber, #ffb25a);
+  transform-origin: 50% 100%;
+  animation: eq 1.1s ease-in-out infinite alternate;
+}
+
+.eq i:nth-child(2) {
+  animation-duration: 0.8s;
+  animation-delay: -0.3s;
+}
+.eq i:nth-child(3) {
+  animation-duration: 1.3s;
+  animation-delay: -0.6s;
+}
+.eq i:nth-child(4) {
+  animation-duration: 0.95s;
+  animation-delay: -0.15s;
+}
+
+@keyframes eq {
+  from {
+    transform: scaleY(0.25);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -420,6 +498,20 @@
   }
 }
 
+/* Phones in portrait: the hero fills the width under the speaker, so the hint takes the prompt's place over the
+   display until sound starts (one pill at a time). */
+@media (max-width: 640px) and (max-aspect-ratio: 41 / 50) {
+  .sound-hint {
+    top: calc(var(--pad) + 250px);
+    right: auto;
+    left: 50%;
+    translate: -50% 0;
+  }
+  .stage:has(.sound-hint) .prompt {
+    visibility: hidden;
+  }
+}
+
 /* Portrait screens: the card is a bottom sheet and the headline stands alone once the desk is live. */
 @media (max-aspect-ratio: 41 / 50) {
   .prompt {
@@ -454,5 +546,12 @@
   .prompt,
   .btn {
     transition: none;
+  }
+  .sound-hint,
+  .eq i {
+    animation: none;
+  }
+  .eq i:nth-child(odd) {
+    transform: scaleY(0.6);
   }
 }

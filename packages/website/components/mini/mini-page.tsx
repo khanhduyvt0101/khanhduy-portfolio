@@ -4,6 +4,7 @@ import type { Status } from "~/lib/status.ts";
 import { appBySlug, miniApps } from "./apps.ts";
 import { type DayPart, shareCaption } from "./layout.ts";
 import type { MiniController } from "./scene/engine.ts";
+import { createSound, type Sound } from "./scene/sound.ts";
 import { AppCard, AppList, MiniFooter, SocialIcons } from "./sections.tsx";
 import { pickTier, type Tier } from "./tier.ts";
 
@@ -18,6 +19,9 @@ export interface MiniProps {
   now: number;
   part: DayPart;
 }
+
+/** The visitor's sound choice (a UI preference, not analytics): "off" keeps the desk quiet on later visits. */
+const SOUND_KEY = "mini-sound";
 
 const posterAlt = "Khanh Duy's desk at night in Ho Chi Minh City: a Mac mini, a display, an iPhone and an Apple Watch";
 
@@ -53,6 +57,8 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   const [hover, setHover] = useState(false);
   const [sound, setSound] = useState(true);
   const soundOn = useRef(true);
+  const audio = useRef<Sound | null>(null);
+  const [audible, setAudible] = useState(false);
   const [focus, setFocus] = useState<number | null>(null);
   const ringRef = useRef<HTMLSpanElement>(null);
   const [touched, setTouched] = useState(0);
@@ -64,6 +70,14 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
     // `#apps` and other anchors keep their target; anything else (no hash, an app deep link) opens at the desk.
     const target = location.hash.slice(1);
     if (!target || !document.getElementById(target)) scrollTo(0, 0);
+    try {
+      if (localStorage.getItem(SOUND_KEY) === "off") {
+        soundOn.current = false;
+        setSound(false);
+      }
+    } catch {
+      // Storage blocked: sound stays on by default.
+    }
     const t = detectTier();
     setTier(t);
     if (t === "none" || !canvasRef.current) return;
@@ -80,6 +94,11 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
             apps: miniApps,
             initial: appBySlug(hash) ? hash : null,
             poster: new URLSearchParams(location.search).has("poster"),
+            sound: {
+              clack: (force) => audio.current?.clack(force),
+              seat: () => audio.current?.seat(),
+              boot: () => audio.current?.boot(),
+            },
             onBoot: (slug) => {
               setBooted(slug);
               setTouched((n) => n + 1);
@@ -96,7 +115,6 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
         .then((c) => {
           if (disposed) return c.dispose();
           ctl.current = c;
-          c.setSound(soundOn.current);
           if (pending.current) c.dock(pending.current);
           // QA hook (`?debug`): where each tile is on screen.
           if (new URLSearchParams(location.search).has("debug"))
@@ -133,6 +151,38 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
       ctl.current = null;
     };
   }, [part]);
+
+  const interactive = tier !== null && tier !== "none";
+
+  // Audio: armed as soon as the desk is interactive; it starts on the visitor's first tap, click, touch or key.
+  useEffect(() => {
+    if (!interactive) return;
+    const s = createSound();
+    audio.current = s;
+    const off = s.subscribe(setAudible);
+    s.setOn(soundOn.current);
+    if (new URLSearchParams(location.search).has("debug"))
+      (window as { __miniAudio?: unknown }).__miniAudio = {
+        state: () => s.state(),
+        record: async (seconds: number) => {
+          const blob = await s.record(seconds);
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          return { type: blob.type, base64: btoa(bin) };
+        },
+      };
+    return () => {
+      off();
+      s.dispose();
+      audio.current = null;
+    };
+  }, [interactive]);
+
+  // LofiHood docked: the music opens up a little.
+  useEffect(() => {
+    audio.current?.setLift(booted === "lofihood");
+  }, [booted]);
 
   const boot = useCallback((slug: string) => {
     if (ctl.current) ctl.current.dock(slug);
@@ -192,7 +242,13 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
     const next = !sound;
     setSound(next);
     soundOn.current = next;
-    ctl.current?.setSound(next);
+    audio.current?.setOn(next);
+    try {
+      if (next) localStorage.removeItem(SOUND_KEY);
+      else localStorage.setItem(SOUND_KEY, "off");
+    } catch {
+      // Storage blocked: the choice lasts for this visit.
+    }
   };
 
   const share = async () => {
@@ -216,7 +272,6 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   };
 
   const app = booted ? (appBySlug(booted) ?? null) : null;
-  const interactive = tier !== null && tier !== "none";
   const prompt = hover ? "Let go to boot it." : "Drop an app on the Mac mini.";
 
   return (
@@ -255,6 +310,22 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
             </>
           ) : null}
         </nav>
+        {interactive && sound && !audible ? (
+          <button
+            aria-label="Tap anywhere for lofi & rain (starts the sound)"
+            className="sound-hint"
+            onClick={() => audio.current?.setOn(true)}
+            type="button"
+          >
+            <span aria-hidden="true" className="eq">
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
+            Tap anywhere for lofi &amp; rain
+          </button>
+        ) : null}
         {interactive ? (
           <>
             <p aria-live="polite" className="prompt" data-show={live && (touched === 1 || hover) ? "" : undefined}>

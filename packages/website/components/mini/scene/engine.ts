@@ -12,7 +12,7 @@ import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
 import { displayIdle, phoneIdle, setDockIcons, watchFace } from "./screens.ts";
 import { blobShadow } from "./shapes.ts";
-import { createSound } from "./sound.ts";
+import type { SoundFx } from "./sound.ts";
 import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
 import { cableGeometry, deviceColliders, glowTexture, visibleDesk, wallsFor } from "./util.ts";
 
@@ -30,6 +30,8 @@ export interface MiniOptions {
   initial: string | null;
   /** Poster mode: empty desk, no physics (renders the server poster). */
   poster?: boolean;
+  /** Effects (clacks, seat, boot chime); the page owns the audio. */
+  sound: SoundFx;
   onBoot(slug: string | null): void;
   onHover(on: boolean): void;
   onFirstFrame(): void;
@@ -39,7 +41,6 @@ export interface MiniController {
   dock(slug: string): void;
   eject(): void;
   focus(index: number | null): void;
-  setSound(on: boolean): void;
   share(caption: string): Promise<Blob | null>;
   /** Screen position (CSS px) of a tile, for the keyboard focus ring. */
   project(index: number): { x: number; y: number } | null;
@@ -58,7 +59,7 @@ export interface Stage {
   screens: { display: Screen; iphone: Screen; watch: Screen };
   part: DayPart;
   canvas: HTMLCanvasElement;
-  sound: ReturnType<typeof createSound>;
+  sound: SoundFx;
   reduced: boolean;
   /** Ask for frames for the next `seconds`. */
   wake(seconds?: number): void;
@@ -235,7 +236,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   await breathe("screens");
   let awakeUntil = 0;
-  const sound = createSound();
+  const sound = o.sound;
   const stage: Stage = {
     scene,
     camera,
@@ -417,7 +418,6 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     dock: (slug) => director.dock(slug),
     eject: () => director.eject(),
     focus: (i) => director.focus(i),
-    setSound: (on) => sound.setOn(on),
     project(i) {
       const p = director.tilePosition(i);
       if (!p) return null;
@@ -452,7 +452,6 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("scroll", onScroll);
       director.dispose();
-      sound.setOn(false);
       renderer.dispose().catch(() => undefined);
     },
   };
