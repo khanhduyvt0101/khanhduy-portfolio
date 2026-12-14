@@ -86,8 +86,6 @@ async function load(url: string, srgb = true): Promise<THREE.Texture> {
   return t;
 }
 const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
-/** Hand the main thread back between the heavy setup steps, so loading never blocks input or the poster. */
-const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
 
 export async function createMini(o: MiniOptions): Promise<MiniController> {
   const high = o.tier === "high";
@@ -109,6 +107,16 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   ).finally(() => {
     physicsDone = true;
   });
+  // Hand the main thread back between the heavy setup steps, so loading never blocks input or the poster.
+  // `?debug` exposes how long each step held the thread (`window.__miniSteps`).
+  const steps: [string, number][] = [];
+  let stepAt = performance.now();
+  const breathe = async (label: string) => {
+    steps.push([label, Math.round(performance.now() - stepAt)]);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    stepAt = performance.now();
+  };
+  if (new URLSearchParams(location.search).has("debug")) (window as { __miniSteps?: unknown }).__miniSteps = steps;
   await renderer.init();
   flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
   const L = LIGHT[o.part];
@@ -134,13 +142,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
         icons.map((t) => createImageBitmap((t as THREE.Texture).image as ImageBitmap, { imageOrientation: "flipY" })),
       )
     : icons.map((t) => (t as THREE.Texture).image as ImageBitmap);
-  await breathe();
+  await breathe("textures");
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050608);
   scene.environment = buildEnvironment(renderer, env, plate, o.part);
   scene.environmentIntensity = L.env;
-  await breathe();
+  await breathe("environment");
 
   const room = createRoom({ walnut, leather, smudge, plate, rainNormal, rainMask }, o.part, high);
   scene.add(room.group);
@@ -153,11 +161,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     room.group.visible = false;
   }
 
-  await breathe();
+  await breathe("room");
   const bead = beadBlastMaps();
+  await breathe("bead");
   for (const t of [bead.normal, bead.roughness]) t.repeat.set(4, 4);
   const mats = deviceMaterials(bead);
   const mini = createMacMini(bead);
+  await breathe("mac-mini");
   const display = createDisplay(mats);
   const iphone = createIphone(mats);
   const watch = createWatch(mats);
@@ -194,7 +204,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     return m;
   };
   const miniShadow = deviceShadow(0.24, 0.24, 0.85);
-  await breathe();
+  await breathe("devices");
 
   const kit = tileKit(high, { ...bead, smudge }, blob);
   const tiles = o.poster ? [] : o.apps.map((a, i) => createTile(kit, icons[i] as THREE.Texture, a.slug));
@@ -217,13 +227,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     month: "long",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(now);
-  await breathe();
+  await breathe("tiles");
   setDockIcons(dockIcons);
   display.screen.show(displayIdle(o.part, clock), true);
   iphone.screen.show(phoneIdle(clock, date), true);
   watch.screen.show(watchFace(clock, null), true);
 
-  await breathe();
+  await breathe("screens");
   let awakeUntil = 0;
   const sound = createSound();
   const stage: Stage = {
@@ -309,7 +319,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   // Compile every pipeline, then draw one warm-up frame with the tiles on the desk while the canvas is still fully
   // transparent: texture uploads, mipmaps and the tiles' shadow pipelines happen here, not during the drop.
   await renderer.compileAsync(scene, camera).catch(() => undefined);
-  await breathe();
+  await breathe("compile");
   tiles.forEach((t, i) => {
     t.group.position.set(
       stage.layout.mini.x + ((i % 4) - 1.5) * 0.09,
@@ -319,7 +329,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   });
   render();
   room.lamp.shadow.needsUpdate = true;
-  await breathe();
+  await breathe("warm");
   const director = createDirector(stage, o);
   dir = director;
   void physicsP.then((p) => {

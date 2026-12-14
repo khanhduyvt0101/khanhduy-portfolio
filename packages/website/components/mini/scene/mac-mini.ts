@@ -248,16 +248,21 @@ function noiseField(size: number, seed: number, octaves: [number, number][]): Fl
 
 function normalFromHeight(h: Float32Array, size: number, strength: number): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
+  // Plain arithmetic, no per-texel objects or closures: this runs on the main thread while the desk loads.
   for (let y = 0; y < size; y++) {
+    const row = y * size;
+    const up = ((y + 1) % size) * size;
+    const down = ((y - 1 + size) % size) * size;
     for (let x = 0; x < size; x++) {
-      const v = (i: number, j: number) => h[((j + size) % size) * size + ((i + size) % size)] as number;
-      const dx = (v(x + 1, y) - v(x - 1, y)) * strength;
-      const dy = (v(x, y + 1) - v(x, y - 1)) * strength;
-      const n = new THREE.Vector3(-dx, -dy, 1).normalize();
-      const o = (y * size + x) * 4;
-      data[o] = (n.x * 0.5 + 0.5) * 255;
-      data[o + 1] = (n.y * 0.5 + 0.5) * 255;
-      data[o + 2] = (n.z * 0.5 + 0.5) * 255;
+      const right = (x + 1) % size;
+      const left = (x - 1 + size) % size;
+      const nx = -((h[row + right] as number) - (h[row + left] as number)) * strength;
+      const ny = -((h[up + x] as number) - (h[down + x] as number)) * strength;
+      const len = Math.sqrt(nx * nx + ny * ny + 1);
+      const o = (row + x) * 4;
+      data[o] = ((nx / len) * 0.5 + 0.5) * 255;
+      data[o + 1] = ((ny / len) * 0.5 + 0.5) * 255;
+      data[o + 2] = ((1 / len) * 0.5 + 0.5) * 255;
       data[o + 3] = 255;
     }
   }
@@ -278,13 +283,16 @@ export function beadBlastMaps(): { normal: THREE.DataTexture; roughness: THREE.D
   const pits = new Float32Array(size * size).map(() => r());
   // Blur the white noise once so pits are 2-3 texels: reads as sand, not as pixels.
   const soft = new Float32Array(size * size);
-  for (let y = 0; y < size; y++)
+  for (let y = 0; y < size; y++) {
+    const rows = [((y - 1 + size) % size) * size, y * size, ((y + 1) % size) * size];
     for (let x = 0; x < size; x++) {
+      const xl = (x - 1 + size) % size;
+      const xr = (x + 1) % size;
       let s = 0;
-      for (let j = -1; j <= 1; j++)
-        for (let i = -1; i <= 1; i++) s += pits[((y + j + size) % size) * size + ((x + i + size) % size)] as number;
+      for (const b of rows) s += (pits[b + xl] as number) + (pits[b + x] as number) + (pits[b + xr] as number);
       soft[y * size + x] = s / 9;
     }
+  }
   const normal = normalFromHeight(soft, size, 2.2);
   const smudge = noiseField(256, 11, [
     [4, 0.5],
