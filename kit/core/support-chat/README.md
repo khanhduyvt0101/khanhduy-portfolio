@@ -13,7 +13,7 @@ One component, mounted once; products never call the desk themselves:
 | `src/token.ts` | `@kit/support-chat/token` | `chatClaims`, `signChatToken` (HS256, WebCrypto), `verifyChatToken` |
 | `src/loader.ts` | `@kit/support-chat/loader` | `mountSupportChat(options)`, `openSupportChat()`: framework-free browser loader |
 | `src/lazy.ts` | `@kit/support-chat/lazy` | `mountSupportChatLazy`, `openSupportChat`: the chat off the critical path |
-| `src/launcher.ts` | (loader) | The small launcher that never covers the page; the close button while the chat is open |
+| `src/launcher.ts` | (loader) | The small launcher that never covers fixed/sticky UI (content scrolls under it); the close button while the chat is open |
 | `src/sdk.ts` | (hosted) | Entry of the desk's hosted SDK `/sdk/v1/chat.js` (`window.OrcheSupport.init`, API v1); `lazy.ts` / `<SupportChat>` are the stub that loads it |
 | `src/panel.ts` | (loader) | The open panel: placed above the launcher, the branded loading panel while the desk loads |
 | `src/react.tsx` | `@kit/support-chat/react` | `<SupportChat />`, `openSupportChat()` |
@@ -97,9 +97,11 @@ paths or regexps; `false` = no launcher, the product's own Help button opens the
   sign-in or sign-out (`<SupportChat userId>` does it when the id changes).
 - The launcher: a full round button (48 px, 44 px on phones) at the product's corner everywhere (desktop, phone,
   website, web app); it is never collapsed by itself (no tab on scroll, on phones or over content, owner 2026-12-11).
-  It avoids the page by moving above fixed or sticky bars (cookie banner, bottom nav, CTA, toast, other widgets) or
-  switching to the other bottom corner (probes: `elementsFromPoint`, caret position). A small "x" badge on its
-  top-left corner (shown on hover/focus with a mouse, always on touch screens; >= 24 px tap target; label
+  Ordinary page content (text, links, cards, media) scrolls under it and never moves it or switches its corner. Only
+  fixed or sticky UI in its corner (cookie banner, bottom nav, CTA, toast, other widgets) moves it: above the bar
+  first (up to 40 % of the viewport), the other bottom corner only when that fails (probe: `elementsFromPoint`). A
+  visitor's drag position wins. A small "x" badge on its top-left corner (shown on hover/focus with a mouse, always
+  on touch screens; >= 24 px tap target; label
   `hideLabel`, default "Hide chat button") collapses it to a slim edge tab at the right edge; a tap on the tab
   (label `showLabel`, default "Show chat button") brings the button back without opening the chat. The choice is
   kept per site in localStorage (`kit-support-chat:collapsed`). Hidden while the on-screen keyboard is open and on

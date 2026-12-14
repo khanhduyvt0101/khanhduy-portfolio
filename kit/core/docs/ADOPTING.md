@@ -88,3 +88,37 @@ company already runs; watch, cashbook and the hub where they are, with their con
 - [ ] One kit release rolled out with `bun run kit fleet update` leaves a green `gate:full` in every product.
 - [ ] Re-measured for one week and compared with the numbers in `GOALS.md`: start context, gate times, queue
       time, turns spent waiting.
+
+## Rebuild a shipped iOS app from the template
+
+Use this only if you have chosen to replace the scaffold; otherwise adopt in place. Keep the shipped commit and a
+Release archive as your baseline. Do not mix the rebuild with a change of billing provider or a data migration.
+
+1. On a branch of the existing repo, replace the scaffold with a fresh iOS product generated with
+   `kit init product --id <id> --dir <scratch-dir> --platforms ios --bundle-id <shipped-bundle-id>`.
+   Copy the scaffold, not its Git history. Restore the shipped minimum iOS version with
+   `scripts/min-ios.sh <version>` in the generated iOS package if it differs from the default.
+2. Port the app code, data models and resources unchanged first. Carry over the signing team, capabilities and
+   Release identities of the app and each embedded target. Keep the app's existing storage locations, product IDs
+   and purchase/restore behaviour; record deviations from the template in `.kit/customizations.md`.
+3. Before uploading, compare the shipped and candidate Release archives: bundle IDs, effective signed entitlements,
+   minimum OS versions, and the bundle layout and resources for the app and every embedded target. Explain each
+   difference before proceeding. Check the actual signed artefacts, not just the settings in `project.yml`.
+4. Prove an in-place upgrade without uninstalling. On a simulator, use builds from the shipped and candidate
+   sources with the same Release bundle identity (not the Debug `.dev` identity): create representative data and
+   preferences in the old build, install the candidate over it and verify that the app can read them. A store IPA
+   cannot run on the simulator; use a device with the shipped app and a distribution-signed candidate when checking
+   actual signing-dependent behaviour such as shared keychain access. Stop if anything is lost or inaccessible.
+
+### App-owned extensions and companions
+
+Add share extensions, widgets or a watchOS companion as separate targets in `project.yml`, not in the generated
+project. Use the current XcodeGen target types, build dependencies and embedding settings for each target's
+platform. Preserve each Release bundle ID and target relationship, including the companion's link to its iOS app.
+
+Point each participating target's `CODE_SIGN_ENTITLEMENTS` at its own entitlements file. Match
+`com.apple.security.application-groups` and `keychain-access-groups` values across the targets that actually share
+data. Enable the corresponding capabilities on the App IDs and preserve the shipped group identifiers and team
+prefixes. Verify the entitlements on the signed bundles; a valid provisioning profile alone does not prove that
+group access survived an upgrade. Run the iOS package's `scripts/release.sh --verify-signing <version> <build>`
+before upload to check distribution profiles on embedded apps and extensions without changing the gates.

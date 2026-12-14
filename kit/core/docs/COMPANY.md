@@ -53,7 +53,7 @@ skill that holds the procedure; this page is the order and the map. `KIT` = a ch
    (`standards/naming.md` rule 11, README "Versions and updates"). Then
    `kit-fleet doctor --all` (release preflight per product). Every fix made outside a run ends with
    `kit-record` (`infra/host-runner/README.md`). Pause one product with the file `PAUSED.<product>` in the runner's
-   state directory. Owner asks are only money, identity, legal or destructive (`standards/autopilot.md` rule 17).
+   state directory. Owner asks are only money, identity, legal, destructive or device (`standards/autopilot.md` rule 17).
 
 ## Runner environment (one env file per product on the host, names only in git)
 

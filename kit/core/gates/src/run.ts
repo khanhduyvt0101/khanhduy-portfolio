@@ -80,6 +80,8 @@ export interface GateOptions {
   remoteWaitSec?: number;
   /** Seconds between SIGTERM and SIGKILL of a timed-out step's process group. Default `KILL_GRACE_S`. */
   killGraceSec?: number;
+  /** Inspect complete output lines as a remote or self-dispatching step runs. The failure log still gets all output. */
+  onRemoteLine?: (step: ResolvedStep, line: string) => void;
 }
 
 export interface GateOutcome {
@@ -218,8 +220,23 @@ async function runStep(options: GateOptions, step: ResolvedStep, passDir: string
   });
   const chunks: string[] = [];
   const decoder = new TextDecoder();
+  const onLine = remote || step.dispatch ? options.onRemoteLine : undefined;
+  // Keep the live line buffer bounded even if a step writes a large blob without newlines.
+  const maxLine = 4096;
+  let pending = "";
   const drained = (async () => {
-    for await (const part of child.stdout) chunks.push(decoder.decode(part, { stream: true }));
+    for await (const part of child.stdout) {
+      const text = decoder.decode(part, { stream: true });
+      chunks.push(text);
+      if (!onLine) continue;
+      const lines = text.split("\n");
+      const last = lines.pop() ?? "";
+      for (const line of lines) {
+        if (pending.length + line.length <= maxLine) onLine(step, (pending + line).replace(/\r$/, ""));
+        pending = "";
+      }
+      pending += last.slice(0, maxLine + 1 - pending.length);
+    }
   })().catch(() => {});
   let exitCode = await Promise.race([child.exited, stopped.then(() => null)]);
   // Timed out: the rest of the group (a remote client cancelling its job) gets the grace to end and close the pipe.

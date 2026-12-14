@@ -60,6 +60,10 @@ another service can replace it. The procedure is the skill `kit-tracking` (`.age
 
 8. A release MUST upload what makes stack traces readable (source maps, dSYMs, R8 mapping) as a named step of
    the pack's release script. A real release without upload credentials MUST fail; `--dry-run` skips the step.
+   Source maps go through the one shared uploader (`watch sourcemaps upload <dir> --release R`, `@kit/watch/bundle`):
+   one request per release, retried, verified. A failed map upload MUST NOT stop the release: it is a warning, the
+   maps wait in the pending queue (`watch sourcemaps pending --flush`, hourly on a host timer) and the host's
+   `sourcemaps-hooks.d` tell the owner until the queue is empty again.
 
 9. Product code MUST import telemetry only from its package's seam file (`lib/telemetry.ts`,
    `src/telemetry.ts`, `Telemetry.swift`, `Telemetry.kt`). Swapping the service means rewriting those files.

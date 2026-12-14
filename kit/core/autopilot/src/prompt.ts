@@ -36,7 +36,7 @@ export interface PromptParts {
 export const OPEN_ASK_LIMIT = 8;
 
 const ASK_RULE =
-  "Do it in this run if it is still needed and is not an owner step (money, identity, legal, destructive: those wait for the owner, tagged `needs: owner(<category>)`); put only what is left in `action`.";
+  "Do it in this run if it is still needed and is not an owner step (money, identity, legal, destructive, device: those wait for the owner, tagged `needs: owner(<category>)`); put only what is left in `action`.";
 
 /**
  * One open ask: one line as before. Several: every one of them, oldest first, bounded: the first `OPEN_ASK_LIMIT` in

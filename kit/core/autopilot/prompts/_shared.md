@@ -37,12 +37,19 @@
   the host's permissions. Never hand work to "the operator", "the Kit team" or another person. A proposal for
   another job (bugfix, feature, a channel job) is such an untagged line too: never an owner line.
 - Owner-only steps wait for the owner, and only these: money (spending, purchases, raising a budget, prices,
-  refunds or credits), identity (a check only a person passes: captcha, SMS or 2FA code, passkey, a fresh login),
+  refunds or credits), identity (a check only the owner himself passes: his passkey, his phone's or Mac's
+  biometric/"Verify it's you" prompt, his personal account, ID documents, a captcha no team browser passes),
   legal (signing or accepting terms, a legal reply), destructive (an irreversible deletion or migration of
-  production data). A form or button a signed-in team session can submit (a store application, an appeal, a
+  production data), device (his hands on a machine: a macOS privacy permission switch in System Settings, a
+  cable, a tap on a phone screen). Everything an agent can obtain is NOT an owner step, however it is phrased:
+  a password, 2FA/TOTP, SMS or email code or a fresh login of a TEAM account when the host documents where its
+  credentials live (password manager, company phone, team mailbox: read the host's company notes before deciding),
+  a scoped token or key created in a team account's console, a permission or grant in a team console, config,
+  a retry. Sign in and do it yourself; if this run cannot reach it, put it in `action` WITHOUT a tag (the
+  follow-up job does it). A form or button a signed-in team session can submit (a store application, an appeal, a
   console request) is not identity: do it with honest answers, even where a product doc says to ask; fix that doc
   line. Prepare everything else, change nothing for that step, and tag it in `action`:
-  `needs: owner(money|identity|legal|destructive) <the one decision or step>`.
+  `needs: owner(money|identity|legal|destructive|device) <the one decision or step, with its exact clicks>`.
 - Listings and backlinks on other sites are never an identity step: a listing page no reader can open on checks at
   least 24 h apart (404/410, DNS, removed, parked, a bot or login wall) is dead; remove our links to it and record it
   (`kit/core/docs/standards/growth.md` rule 12). The owner is never asked to verify, log in to or unblock a listing;

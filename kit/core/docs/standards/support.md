@@ -101,7 +101,8 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     Native mobile and desktop apps keep the in-app feedback instead. A signed-in user is identified by a token
     signed on the server with the inbox secret (production secret, never in a browser); an anonymous visitor keeps
     their conversation across reloads, tabs, restarts and the product's subdomains, and keeps it when they sign in;
-    a sign-out drops the chat from that browser. The launcher never covers the page and loads after it is idle.
+    a sign-out drops the chat from that browser. The launcher keeps its corner (page content scrolls under it),
+    never covers fixed or sticky UI and loads after the page is idle.
     Replies follow rules 3-5 like any other conversation. The responder answers greetings, small talk, how-to,
     bugs and feature requests itself; only money, legal, identity, irreversible actions, an angry user or a
     question the docs cannot answer reach the owner, and its own technical errors never do (monitoring instead).

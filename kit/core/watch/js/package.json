@@ -68,6 +68,10 @@
     "./sourcemaps": {
       "types": "./types/sourcemaps.d.ts",
       "default": "./src/sourcemaps.ts"
+    },
+    "./bundle": {
+      "types": "./types/bundle.d.ts",
+      "default": "./src/bundle.ts"
     }
   },
   "scripts": {

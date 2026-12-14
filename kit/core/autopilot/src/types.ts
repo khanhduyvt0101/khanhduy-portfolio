@@ -227,7 +227,7 @@ export interface AutopilotConfig {
    */
   trigger?: TriggerConfig;
   /**
-   * Self-handling (owner rule: only money, identity, legal and destructive steps wait for the owner). On: an ask
+   * Self-handling (owner rule: only money, identity, legal, destructive and device steps wait for the owner). On: an ask
    * without a `needs: owner(<category>)` tag and a failed run are handed to the `ops-followup` job (kind `followup`,
    * added unless a job of that kind exists), which re-runs an environmental failure once and gives the rest one agent
    * session with the host's permissions; the hub shows `needs you` only for owner asks and `failing` only after that

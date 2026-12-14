@@ -45,6 +45,7 @@ import {
   compose,
   digest,
   fleetDigest,
+  releaseStreak,
   reportNoStart,
   reportRun,
   stageRunReport,
@@ -1153,12 +1154,46 @@ describe("pipeline", () => {
     expect(d.text).toStartWith("[demo] daily · failed:");
     expect(d.text).toContain("failed: bugfix gate_failed ×1\n");
     expect(d.text).toContain("failed, since settled: bugfix deploy_failed ×1; bugfix human_needed ×1");
-    // once that one is settled too, a day of only settled failures is no news at all
+    // once that one is settled too, a day of only settled failures is no failure news; but two failed releases in a
+    // row still show as the one release-streak line (the guard counts settled release failures on purpose)
     closeDecision(ledger, s, open.run_id, "re-run green");
     const later = record({ status: "failed", outcome: "deploy_failed", ended_at: Date.now() + 1500 });
     ledger.upsertRun(later);
     closeDecision(ledger, s, later.run_id, "re-run released");
+    const settled = await digest(ledger, s, { now: Date.now() + 2000 });
+    expect(settled.text).toStartWith("[demo] daily · ok:");
+    expect(settled.text).toContain("\nreleases failing: 2 of the last 2 (bugfix deploy_failed");
+    expect(settled.text).not.toContain("failed:");
+    ledger.close();
+  });
+
+  test("digest: a product whose last 3 releases had 2+ failures gets one release-streak line until it ships clean", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const at = (minAgo: number, over: Partial<RunRecord>) =>
+      record({ started_at: Date.now() - minAgo * 60_000, ended_at: Date.now() - minAgo * 60_000 + 1000, ...over });
+    const day = (r: RunRecord) => new Date(r.started_at).toISOString().slice(5, 10);
+    // a pattern seen in a real fleet: release, fail, re-run ships, fail; each failure settled by its re-run
+    ledger.upsertRun(at(50, { job: "blog", outcome: "released" }));
+    const f1 = at(40, { job: "bugfix", status: "failed", outcome: "deploy_failed" });
+    ledger.upsertRun(f1);
+    ledger.upsertRun({ ...f1, run_id: `${f1.run_id}.unsettled` }); // follow-up markers are not releases
+    ledger.upsertRun(at(35, { job: "feature", status: "failed", outcome: "gate_failed" })); // never tried to ship
+    ledger.upsertRun(at(30, { job: "feature", outcome: "released" }));
+    const f2 = at(20, { job: "bugfix", status: "failed", outcome: "rollback" });
+    ledger.upsertRun(f2);
+    closeDecision(ledger, s, f2.run_id, "re-run released");
+    const d = await digest(ledger, s, { now: Date.now() + 1000 });
+    expect(d.text.split("\n")[1]).toBe(
+      `releases failing: 2 of the last 3 (bugfix rollback ${day(f2)}; bugfix deploy_failed ${day(f1)})`,
+    );
+    expect(releaseStreak(ledger, s, Date.now())?.text).toContain("2 of the last 3");
+    // the same streak is not news twice: the next digest with nothing new stays quiet
     expect(await digest(ledger, s, { now: Date.now() + 2000 })).toEqual({ sent: false, text: "" });
+    // two clean releases push the failures out of the window: no line
+    ledger.upsertRun(at(10, { job: "bugfix", outcome: "released" }));
+    ledger.upsertRun(at(5, { job: "blog", outcome: "released" }));
+    expect(releaseStreak(ledger, s, Date.now())).toBeNull();
     ledger.close();
   });
 
