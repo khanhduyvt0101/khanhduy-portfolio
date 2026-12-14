@@ -61,7 +61,7 @@ export default function App() {
   return <Outlet />;
 }
 
-/** 404 (night page with the footer; the site is night-only like the alley) and the error page. */
+/** 404 (night page with the footer; the site is night-only) and the error page. */
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const notFound = isRouteErrorResponse(error) && error.status === 404;
   if (!notFound && typeof window !== "undefined") captureException(error);
