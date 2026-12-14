@@ -156,7 +156,7 @@
 }
 
 /* Two short columns of apps on tablets and up; one list on phones. */
-@media (min-width: 380px) and (max-width: 699px), (min-width: 1000px) {
+@media (min-width: 420px) and (max-width: 699px), (min-width: 1000px) {
   .foot-col:first-child ul {
     columns: 2;
     column-gap: 24px;
