@@ -26,19 +26,22 @@ test("Worker responses carry the security headers; only production is indexable"
   expect(production.headers.get("x-robots-tag")).toBeNull();
   expect(withSecurityHeaders(page(), { APP_ENV: "preview" }).headers.get("x-robots-tag")).toBe("noindex, nofollow");
   expect(production.headers.get("x-frame-options")).toBe("DENY");
-  expect(production.headers.get("permissions-policy")).toContain("camera=()");
+  // The live chat's frame may use the microphone and camera (voice notes); nothing else may.
+  expect(production.headers.get("permissions-policy")).toContain('microphone=(self "https://support.khanhduy.com")');
+  expect(production.headers.get("permissions-policy")).toContain("geolocation=()");
   const csp = production.headers.get("content-security-policy") ?? "";
   for (const directive of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'"])
     expect(csp).toContain(directive);
 });
 
-test("the CSP lets the page reach the watch ingest from production only", () => {
+test("the CSP lets the page reach the watch ingest from production only, and the chat desk everywhere", () => {
   const connect = (env: { APP_ENV?: string; WATCH_HOST?: string }) =>
     contentSecurityPolicy(env)
       .split("; ")
       .find((d) => d.startsWith("connect-src"));
+  const desk = "https://support.khanhduy.com wss://support.khanhduy.com";
   expect(connect({ APP_ENV: "production", WATCH_HOST: "https://ingest.example.test/" })).toBe(
-    "connect-src 'self' data: blob: https://ingest.example.test",
+    `connect-src 'self' data: blob: https://ingest.example.test ${desk}`,
   );
   for (const env of [
     { APP_ENV: "preview", WATCH_HOST: "https://ingest.example.test" },
@@ -47,7 +50,8 @@ test("the CSP lets the page reach the watch ingest from production only", () => 
     { APP_ENV: "production", WATCH_HOST: "not a url" },
     { APP_ENV: "production", WATCH_HOST: "http://ingest.example.test" },
   ])
-    expect(connect(env)).toBe("connect-src 'self' data: blob:");
+    expect(connect(env)).toBe(`connect-src 'self' data: blob: ${desk}`);
+  expect(contentSecurityPolicy({ APP_ENV: "production" })).toContain("frame-src https://support.khanhduy.com");
   const redirect = apexRedirect(new Request("https://khanhduy.com/"));
   expect(redirect?.headers.get("x-frame-options")).toBe("DENY");
 });

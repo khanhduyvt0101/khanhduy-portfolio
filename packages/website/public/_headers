@@ -3,7 +3,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000
   X-Frame-Options: DENY
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()
+  Permissions-Policy: camera=(self "https://support.khanhduy.com"), microphone=(self "https://support.khanhduy.com"), geolocation=(), payment=(), usb=(), browsing-topics=()
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

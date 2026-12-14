@@ -428,6 +428,22 @@
   }
 }
 
+/* The live chat button (kit support-chat: fixed, 16 px from the bottom-right corner; 44 px up to 640 px wide, 48 px
+   above) sits beside the bottom sheet, sharing its bottom edge, 12 px clear of it (its touch "x" badge overhangs 7 px). */
+@media (max-width: 640px) and (min-height: 481px) {
+  .card-dock {
+    right: 72px; /* 16 + 44 + 12 */
+    bottom: 16px;
+  }
+}
+
+@media (min-width: 641px) and (max-width: 703px) and (max-aspect-ratio: 41 / 50) {
+  .card-dock {
+    right: 76px; /* 16 + 48 + 12 */
+    bottom: 16px;
+  }
+}
+
 /* Short landscape phones: a compact card. */
 @media (max-height: 480px) {
   .card-dock {

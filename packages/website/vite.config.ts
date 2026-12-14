@@ -31,6 +31,7 @@ export default defineConfig(({ command }) => ({
   ],
   define: { __APP_RELEASE__: JSON.stringify(process.env.APP_RELEASE ?? gitSha()) },
   build: { sourcemap: true },
-  resolve: { tsconfigPaths: true },
+  // One React: kit/core/support-chat carries its own dev copy; two Reacts in the bundle blank the page.
+  resolve: { tsconfigPaths: true, dedupe: ["react", "react-dom"] },
   server: { port: 5173, strictPort: true },
 }));

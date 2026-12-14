@@ -2,8 +2,10 @@ import { carryResponse } from "@khanhduy-portfolio/util/attribution";
 import { hostsFor } from "@khanhduy-portfolio/util/hosts";
 import { product } from "@khanhduy-portfolio/util/product";
 import { ingestProxyResponse } from "@kit/watch/kit/proxy";
-import { withKitWatch } from "@kit/watch/kit/worker";
+import { supportChatPermissions, withSupportChat } from "@kit/support-chat/csp";
+import { captureException, withKitWatch } from "@kit/watch/kit/worker";
 import { createRequestHandler } from "react-router";
+import { SUPPORT_DESK_URL, supportChat } from "../lib/support-chat.ts";
 
 const render = createRequestHandler(() => import("virtual:react-router/server-build"), import.meta.env.MODE);
 
@@ -13,14 +15,19 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "strict-origin-when-cross-origin",
   "strict-transport-security": "max-age=31536000",
   "x-frame-options": "DENY",
-  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+  // The live chat's frame may ask for the microphone (voice notes) and camera: this page and the desk only.
+  "permissions-policy": supportChatPermissions(
+    SUPPORT_DESK_URL,
+    "geolocation=(), payment=(), usb=(), browsing-topics=()",
+  ),
 };
 
 /**
  * Content-Security-Policy of every Worker response (all HTML is server-rendered here; static assets carry no CSP).
  * React Router's hydration is inline; the 3D desk ("Mini") runs Rapier physics as WebAssembly instantiated from an
  * inlined data: module ('wasm-unsafe-eval', connect-src data:) and three.js may decode textures in blob: workers. The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
- * the `/k` first-party path is covered by `'self'`.
+ * the `/k` first-party path is covered by `'self'`. Every page allows the live chat's desk (`withSupportChat`: its
+ * script, styles, images, media, frame, fonts, and https + wss in connect-src), in every environment (kit rule).
  */
 export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: string }): string {
   let watch = "";
@@ -32,7 +39,7 @@ export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: stri
       // a malformed host gets no CSP exception; the page still renders and its telemetry is blocked
     }
   }
-  return [
+  const base = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
@@ -48,6 +55,7 @@ export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: stri
     "frame-ancestors 'none'",
     "upgrade-insecure-requests",
   ].join("; ");
+  return withSupportChat(base, SUPPORT_DESK_URL);
 }
 
 /** Static-export paths that moved, answered 308 to the new path (relative, as Cloudflare Pages did). */
@@ -111,6 +119,9 @@ export default withKitWatch(
           upstream: env.WATCH_HOST,
           secret: (env as { WATCH_PROXY_SECRET?: string }).WATCH_PROXY_SECRET,
         })) ??
+          (await supportChat(request, env, (error, { code }) =>
+            captureException(error, { tags: { where: "support_chat", code } }),
+          )) ??
           carryResponse(request, { ownDomain: product.domain }) ??
           (await render(request)),
         env,
