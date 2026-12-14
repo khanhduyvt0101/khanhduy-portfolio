@@ -61,7 +61,8 @@ autopilot: {
   citations, findings, draft, actions, learned}; the runner copies it to `--out` and drops the worktree and branch.
   Outcome `answered`, or `agent_error` without a usable file. Defaults: 10 min, 80 turns, gate/merge none. The
   caller starts it with a clean environment (no deploy credentials) and owns budget and concurrency.
-- `precheck`: zero-token command first; exit 1 = nothing to do (no session, row, report), else `precheck_failed`.
+- `precheck`: zero-token command first; exit 1 = nothing to do (no session, row, report), else `precheck_failed`
+  (a machine failure, e.g. a timeout or 5xx, is `skipped/precheck_infra` for its first 2 h).
   Outage path (rule 14): `bun kit/core/autopilot/src/urgent-precheck.ts [--health <url>]` exits 0 only for an
   unclaimed urgent watch issue of the product or a failing health URL; the bugfix run then claims the issue.
   `deploy: true` runs `kit gate deploy --strict` after the merge (pack steps build and plan, roll nothing out; `deploy:

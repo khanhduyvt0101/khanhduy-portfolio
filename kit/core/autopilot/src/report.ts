@@ -40,6 +40,7 @@ export const PHRASES: Record<string, string> = {
   rate_limited: "too many urgent starts this hour",
   busy: "too many agent runs on this machine",
   failed_runs: "failed",
+  recovered: "failed, since settled",
   changed: "changed",
   do: "do",
   why: "why",
@@ -345,18 +346,25 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const p = s.product;
   const key = `${p}|${t(s, "daily")}|digest`;
   const since = ledger.lastReport(key, now - 7 * 86400_000)?.created_at ?? now - 86400_000;
-  // a `decision` row only settles an earlier run's ask (`autopilot close`): not a run of its own
-  const runs = ledger
-    .listRuns(since - 86400_000, 2000, p)
-    .filter((r) => (r.ended_at ?? 0) > since && r.kind !== "decision");
-  const prs = runs.filter((r) => r.outcome === "pr_open" && r.kind !== "adhoc"); // an ad-hoc PR has its owner
+  const listed = ledger.listRuns(since - 86400_000, 2000, p);
+  // Runs settled since (`autopilot close`, the follow-up's verified re-run): their failure or PR is done, not news.
+  const closed = new Set(listed.filter((r) => r.run_id.endsWith(".closed")).map((r) => r.run_id.slice(0, -7)));
+  // a `decision` row only settles an earlier run's ask, and `<run>.closed` / `.unsettled` rows are the follow-up's
+  // markers for another run: none of them is a run of its own (a marker counted every handed-on failure twice)
+  const runs = listed.filter((r) => (r.ended_at ?? 0) > since && r.kind !== "decision" && !r.run_id.includes("."));
+  // an ad-hoc PR has its owner; a closed run's PR was landed or closed with a reason
+  const prs = runs.filter((r) => r.outcome === "pr_open" && r.kind !== "adhoc" && !closed.has(r.run_id));
   const shipped = runs.filter((r) => ["merged", "released"].includes(r.outcome) && !classify(r));
   const repeats = ledger.reports(p, since - s.report.dedupeWindowH * 3600_000).filter((x) => x.repeats > 0);
-  // Failures: one counter per job and outcome, including repeated runs in an urgent incident.
+  // Failures: one counter per job and outcome, including repeated runs in an urgent incident. A failure already
+  // settled is listed as recovered and never makes the day "failed": the owner read "failed" as still broken.
   const fails = new Map<string, number>();
+  const recovered = new Map<string, number>();
   for (const r of runs)
-    if (!["ok", "skipped", "running"].includes(r.status))
-      fails.set(`${r.job} ${r.outcome}`, (fails.get(`${r.job} ${r.outcome}`) ?? 0) + 1);
+    if (!["ok", "skipped", "running"].includes(r.status)) {
+      const into = closed.has(r.run_id) ? recovered : fails;
+      into.set(`${r.job} ${r.outcome}`, (into.get(`${r.job} ${r.outcome}`) ?? 0) + 1);
+    }
   const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
   const severity: Severity = prs.length ? "needs you" : repeats.length || fails.size ? "failed" : "ok";
   const head = [
@@ -392,6 +400,12 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
           "; ",
         )}`
       : "",
+    recovered.size
+      ? `${t(s, "recovered")}: ${join3(
+          [...recovered].map(([k, n]) => `${k} ×${n}`),
+          "; ",
+        )}`
+      : "",
     over.length
       ? `${t(s, "over_spend")}: ${join3(
           over.map((r) => `${r.job} $${r.cost_usd.toFixed(2)}`),
@@ -424,7 +438,8 @@ export async function fleetDigest(
   const now = io.now ?? Date.now();
   const all = ledger.listRuns(now - 86400_000, 5000);
   const closed = new Set(all.filter((r) => r.kind === "decision").map((r) => r.run_id.replace(/\.closed$/, "")));
-  const runs = all.filter((r) => r.status !== "skipped" && r.kind !== "decision");
+  // follow-up markers (`<run>.unsettled`) are not runs; a settled failure is not a failure of the day
+  const runs = all.filter((r) => r.status !== "skipped" && r.kind !== "decision" && !r.run_id.includes("."));
   const products = [...new Set(runs.map((r) => r.product))].sort();
   if (!products.length) return { sent: false, text: "" };
   const quiet: string[] = [];
@@ -432,7 +447,9 @@ export async function fleetDigest(
   let worst: Severity = "ok";
   for (const p of products) {
     const mine = runs.filter((r) => r.product === p);
-    const failed = mine.filter((r) => !["ok", "running"].includes(r.status) && !waitsForOwner(r)).length;
+    const failed = mine.filter(
+      (r) => !["ok", "running"].includes(r.status) && !waitsForOwner(r) && !closed.has(r.run_id),
+    ).length;
     const needs = mine.filter(
       (r) => !closed.has(r.run_id) && (waitsForOwner(r) || (r.outcome === "pr_open" && !r.handoff)),
     ).length;

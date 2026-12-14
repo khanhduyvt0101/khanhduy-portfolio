@@ -11,12 +11,15 @@ import {
   readResult,
   runAgent,
 } from "./agent.ts";
-import { askOf } from "./asks.ts";
+import { askOf, environmentalText } from "./asks.ts";
 import {
   clearBusy,
+  clearInfra,
   clearParked,
   dueRetries,
+  INFRA_GRACE_MS,
   noteBusy,
+  noteInfra,
   noteParked,
   RETRY_EVERY_MS,
   RETRY_FOR_MS,
@@ -42,6 +45,7 @@ import {
   addWorktree,
   collectWork,
   confirmControllerMerge,
+  handOverTree,
   MergeQueued,
   mergePr,
   onNewestBase,
@@ -55,7 +59,15 @@ import {
 import { actorOf, queueResolve, queueTransition, watchClient } from "./issues.ts";
 import { briefing, gate, gateStatus, postGateStatus, releasePreflight, runPageUrl } from "./kit.ts";
 import { Ledger } from "./ledger.ts";
-import { closeDecision, type FlushResult, flushOutbox, openAsks, sendCheckIn, sendJobsInventory } from "./outbox.ts";
+import {
+  closeDecision,
+  type FlushResult,
+  flushOutbox,
+  openAsks,
+  sendCheckIn,
+  sendJobsInventory,
+  settlePrecheckFailures,
+} from "./outbox.ts";
 import { buildPrompt, fixPrompt, rebasePrompt, researchPrompt } from "./prompt.ts";
 import { runReleaseHooks } from "./release-hooks.ts";
 import { sweepReleased } from "./release-sweep.ts";
@@ -148,6 +160,13 @@ class Stop extends Error {
     super(detail || outcome);
   }
 }
+
+/**
+ * A precheck that failed because of the machine around it, not its own answer: its time limit (exec 124), network
+ * words, or a service that answered 429/5xx (`watch answered 503`). Exit 2 with any other text is a real failure.
+ */
+export const infraPrecheck = (code: number, said: string): boolean =>
+  code === 124 || environmentalText(said) || /\banswered (429|5\d\d)\b|\bHTTP (429|5\d\d)\b/i.test(said);
 
 /** The gate gave no verdict within the run's gate budget (remote lanes still queued): the change is parked. */
 class GateQueued extends Error {
@@ -417,16 +436,26 @@ async function prepare(
   if (job.precheck && !resume) {
     const facts = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
     const check = await exec(shell(job.precheck), { cwd: s.repoDir, env: facts, timeoutS: 120 });
+    if (check.code === 0 || check.code === 1) clearInfra(s, job.id); // the precheck could tell: no infra episode
     if (check.code === 1) {
       clearBusy(s, job.id); // nothing to do now: a busy start waiting for its retry has nothing to do either
       throw new Stop("skipped", "nothing_to_do", "precheck exit 1");
     }
-    if (check.code !== 0)
-      throw new Stop(
-        "failed",
-        "precheck_failed",
-        `precheck exit ${check.code}: ${(check.stderr || check.stdout).trim().slice(-200)}`,
-      );
+    if (check.code !== 0) {
+      const said = (check.stderr || check.stdout).trim().slice(-200);
+      // The machine around the precheck failed (timeout, network, a 5xx of what it reads): not the job's failure
+      // until it lasts INFRA_GRACE_MS; the next slot checks again (busy-retry.ts noteInfra).
+      if (infraPrecheck(check.code, said)) {
+        const ep = noteInfra(s, job.id);
+        if (!ep.failed)
+          throw new Stop(
+            "skipped",
+            "precheck_infra",
+            `precheck exit ${check.code} (machine, not the job: ${ep.n} in a row since ${new Date(ep.first_at).toISOString().slice(11, 16)} UTC; fails after ${INFRA_GRACE_MS / 3600_000} h): ${said}`,
+          );
+      }
+      throw new Stop("failed", "precheck_failed", `precheck exit ${check.code}: ${said}`);
+    }
   }
   const hold = (job.timeoutMin + 15) * 60_000;
   const wait = leaseWaitS();
@@ -577,7 +606,17 @@ async function locked(
     if (c.resume) resumed = ledger.getRun(c.resume);
     lease = await prepare(s, job, ledger, rec, { ...c, resume: !!resumed });
     await sweepLeftovers(s, exec, (id) => ledger.isRunning(id)).catch(() => {});
-    const tree = await timed("worktree", () => addWorktree(s, exec, job.id, runId, resumed?.run_id));
+    // the change lives on the branch of the run that pushed it: a resume of a failed resume looked only for the
+    // resume's own branch, which never existed ("branch ... is gone"); earlier runs of the same PR come next
+    const branchRuns = resumed
+      ? [
+          ...new Set([
+            resumed.run_id,
+            ...(resumed.pr_url ? ledger.prRuns(s.product, job.id, resumed.pr_url, resumed.started_at) : []),
+          ]),
+        ]
+      : undefined;
+    const tree = await timed("worktree", () => addWorktree(s, exec, job.id, runId, branchRuns));
     wt = tree;
     startBase = (await exec(["git", "merge-base", "HEAD", `origin/${s.baseBranch}`], { cwd: tree.dir })).stdout.trim();
     if (job.kind === "support-research") {
@@ -736,6 +775,27 @@ async function locked(
         "another release of this product is still going (merge freeze; lock busy)",
       );
     try {
+      // A controller ships only a head that sits on the current base. The lock wait (another release, up to hours)
+      // and the re-gate let the base move after the rebase above: the controller refused ("main advanced") and the
+      // finished, gated run failed deploy_failed. With the lock held nothing else lands, so rebase + gate once more.
+      if (delegated) {
+        const moved = await onNewestBase(s, exec, tree.dir);
+        if (moved === "conflict")
+          throw new Stop("failed", "merge_conflict", `${s.baseBranch} moved and this change no longer applies`);
+        if (moved === "applied") throw new Stop("ok", "no_change", `${s.baseBranch} already holds this change`);
+        if (moved === "rebased") {
+          work = await collectWork(s, exec, tree.dir, job, runId);
+          if (job.gate !== "none")
+            work = await gated(() =>
+              timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline)),
+            );
+          await pushResumed(exec, tree, pushBudgetS(deadline));
+          if (job.gate !== "none")
+            await gated(() =>
+              timed("gate-status", () => ensureGateStatus(s, exec, tree.dir, job, runId, work, deadline)),
+            );
+        }
+      }
       if (!delegated) {
         holdIfPaused("the merge");
         markFixed(
@@ -747,6 +807,9 @@ async function locked(
         );
       }
       if (!job.deploy) throw new Stop("ok", "merged");
+      // Only lessons merged: nothing a user gets, so no release and no "released" for a run that changed nothing
+      // (a bug-fix run that found nothing deployed its lessons line to production and read "released").
+      if (work.lessonsOnly && !delegated) throw new Stop("ok", "no_change", "only lessons merged; nothing to release");
 
       holdIfPaused("the deploy");
       // The agent and the gate ran as the runner: give what they wrote to the repo's owner before its release tool runs.
@@ -895,7 +958,12 @@ async function locked(
     }
     if (stop.outcome === "nothing_to_do" || (stop.outcome === "busy" && !retried)) {
       ledger.discardStart(runId);
-      if (c.recovered && !interrupt.aborted) {
+      // the precheck answered: its earlier failures to answer are over (they would stay the job's newest run)
+      const settled =
+        stop.outcome === "nothing_to_do" && job.precheck && !interrupt.aborted
+          ? settlePrecheckFailures(ledger, s, job.id, runId)
+          : [];
+      if ((c.recovered || settled.length) && !interrupt.aborted) {
         await flushOutbox(ledger, s, env);
         await flushReports(ledger, s, s.product, { exec, env });
       }
@@ -904,7 +972,9 @@ async function locked(
         status: "skipped",
         outcome: stop.outcome,
         exit: EXIT.ok,
-        detail: stop.message,
+        detail: settled.length
+          ? `${stop.message}; settled ${settled.length} earlier precheck failure(s)`
+          : stop.message,
         record: null,
         delivery: null,
         report: null,
@@ -981,6 +1051,15 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
   if (added.code !== 0) return null;
   try {
     if (s.warmCommand && (await exec(shell(s.warmCommand), { cwd: dir, timeoutS: 1800 })).code !== 0) return null;
+    // the base check runs the same gate as the run's own tree, so it gets the same owner: a runner-owned base
+    // worktree failed the owner's local gate steps (unwritable tree) and called a green base red for hours
+    if (
+      !(await handOverTree(s, exec, dir).then(
+        () => true,
+        () => false,
+      ))
+    )
+      return null;
     const own = typeof job.deploy === "object" && "run" in job.deploy ? job.deploy.baseCheck : undefined;
     let reason = "";
     if (own) {
@@ -989,7 +1068,8 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
       reason = `${own} exit ${r.code}`;
     } else {
       const g = await gate(s, exec, dir, "full", []);
-      if (g.ok) return null;
+      // no verdict (queue full, machine dropped) says nothing about the base: never call it red on that
+      if (g.ok || g.timedOut) return null;
       reason = g.reason;
     }
     const log = since

@@ -217,4 +217,4 @@ Hand-written source files stay under 500 lines. Kit scripts are quiet. Knowledge
 - Template tokens, replaced at install in file contents and in file and directory names: `__PRODUCT_ID__` (fleet
   id), `__PRODUCT_NAME__` (display name, may contain spaces), `__PLATFORM_NAME__` (name + ` platform` unless it ends so),
   `__PRODUCT_IDENT__` (id without hyphens), `__PRODUCT_MODULE__` (PascalCase identifier), `__SCOPE__` (workspace
-  scope without `@`, equals the id), `__DOMAIN__`, `__BUNDLE_PREFIX__`, `__COMPANY__`. Values are XML-escaped in `.xml` and `.plist` files.
+  scope without `@`, equals the id), `__DOMAIN__`, `__BUNDLE_PREFIX__`, `__BUNDLE_ID__` (`--bundle-id`, else prefix.id), `__COMPANY__`. Values are XML-escaped in `.xml` and `.plist` files.

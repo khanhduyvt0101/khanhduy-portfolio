@@ -14,8 +14,8 @@ Why: owner rules. Each is a correction owners repeat to agents most often.
    browser, the password vault, the company inbox for sign-in links and codes). A failing tool or login (stale
    token, wrong port, expired session) is yours to fix first. Never ask for a secret in chat (`secrets.md`).
    A gap, bug or needed workaround in a shared kit service (buildq, watch, feedback, cashbook) is filed to that
-   service, one item each (buildq: `build-run feedback`; the others: a report to the feedback service), then
-   worked around; never a silent workaround. The platform `service-care` job fixes them (`autopilot.md` rule 16).
+   service, one item each (buildq: `build-run feedback`, ideas too with `--kind feature`; the others: a report to
+   the feedback service), then worked around; never a silent workaround. The platform `service-care` job fixes them (`autopilot.md` rule 16).
 3. Plan first for a new system, a vendor or stack swap, a large redesign, an infrastructure migration, a public
    launch, a store submission or paid ads: prepare everything, present a short plan (scope, stack, cost, risk)
    or the draft, and build or launch after the go-ahead. Routine work stays act-first (rule 1).

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { GateStep } from "../../../config/src/index.ts";
@@ -12,6 +12,7 @@ import {
   type GateOutcome,
   hasPass,
   hostCaps,
+  isOsCap,
   listFiles,
   matchesAny,
   type ResolvedStep,
@@ -65,6 +66,29 @@ export function inAbsentPackage(
   return keys.some((key) => key in packages && !paths[key]);
 }
 
+const DOCKER_CALL = /(^|[\s;&|(`$"'])(docker|docker-compose|podman)(?=\s|$)/m;
+
+/**
+ * True when a step that does not declare `host: "docker"` still calls docker: its command does, or a repo script the
+ * command names (one level, e.g. `scripts/with-test-db.sh bun run test`) does. Such a step is placed where docker is
+ * (`wants`), never skipped for it: a script may fall back without docker.
+ */
+export function usesDocker(root: string, step: Pick<ResolvedStep, "run" | "cwd">): boolean {
+  if (DOCKER_CALL.test(step.run)) return true;
+  for (const word of step.run.split(/[\s;&|()<>]+/)) {
+    const path = word.replace(/^["']|["']$/g, "");
+    if (!/^[\w@.~/-]+$/.test(path) || !/\/|\.(sh|bash|py|ts|js|mjs)$/.test(path) || path.startsWith("-")) continue;
+    for (const file of [join(root, step.cwd || ".", path), join(root, path)]) {
+      try {
+        const info = statSync(file);
+        if (!info.isFile() || info.size > 256_000) continue;
+        if (DOCKER_CALL.test(readFileSync(file, "utf8"))) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
 /** Replaces `{key}` with the package path from the manifest. `{changed}` is left for the runner. */
 function resolveStep(
   root: string,
@@ -98,6 +122,7 @@ function resolveStep(
   if (step.inputs?.length) resolved.inputs = globs(step.inputs);
   if (step.outputs?.length) resolved.outputs = globs(step.outputs);
   if (step.host) resolved.host = step.host;
+  else if (!unknown.size && usesDocker(root, resolved)) resolved.wants = ["docker"];
   if (step.timeoutSec) resolved.timeoutSec = step.timeoutSec;
   if (step.after?.length) resolved.after = step.after.map((id) => `${prefix}${id}`);
   // `fallback`: the package has no script of the name `run` calls (e.g. no per-package `typecheck`).
@@ -136,6 +161,17 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
       for (const service of services)
         for (const step of service.gates[from] ?? [])
           steps.push(resolveStep(root, step, from, { dir: service.dir }, service.id));
+      // Every product with the support chat allows it in its security headers (docs/standards/support.md)
+      if (from === "full" && manifest.modules["support-chat"])
+        steps.push(
+          resolveStep(
+            root,
+            { id: "csp", run: `bun ${moduleDir("support-chat", manifest)}/src/csp-check.ts`, cwd: "." },
+            from,
+            {},
+            "support-chat",
+          ),
+        );
       for (const step of config.gates?.[from] ?? []) {
         const resolved = resolveStep(root, step, from, allPaths);
         // `local`: an offloaded gate runs it on the calling machine (callerSteps), like a product-placed remote job.
@@ -242,7 +278,7 @@ export function coverage(outcome: GateOutcome, changed: string[] | null, delegat
     return {
       state: "failure",
       why: "incomplete",
-      detail: `not run (needs ${outcome.needs.join(", ")}): ${ids.join(", ")}`,
+      detail: `not run (needs ${outcome.needs.join(", ")}, missing on this machine): ${ids.join(", ")}`,
     };
   }
   const proven = outcome.results.filter((r) => r.status === "ok" || r.status === "cached").length;
@@ -423,22 +459,42 @@ function recordGateProof(root: string, key: string, gate: string): void {
   recordPass(root, key, { step: `gate-proof:${gate}`, gate, seconds: 0 });
 }
 
+const capsOf = (step: ResolvedStep): string[] =>
+  step.host === undefined ? [] : Array.isArray(step.host) ? step.host : [step.host];
+
+/**
+ * Steps that need (`host`) or use (`wants`) a tool capability this machine has, such as docker: the build-queue job
+ * is placed by the offload command's own caps and its lane may lack the tool (a Linux VM lane without docker skipped
+ * them and the gate came back "passed, incomplete", or a docker-backed test failed there). The calling machine runs
+ * them instead. OS capabilities stay with the job (the offload command picks the OS).
+ */
+export function capableHere(steps: ResolvedStep[], caps: string[]): string[] {
+  const has = new Set(caps);
+  return steps
+    .filter((step) => {
+      const tools = [...capsOf(step), ...(step.wants ?? [])].filter((cap) => !isOsCap(cap));
+      return tools.length > 0 && [...capsOf(step), ...(step.wants ?? [])].every((cap) => has.has(cap));
+    })
+    .map((step) => step.id);
+}
+
 /**
  * Steps an offloaded gate runs on the calling machine: build-queue clients (a step sent through `gates.remote` here
  * because this machine lacks a capability, or a pack step whose product override dropped `host` to place its own
- * remote job) cannot dispatch from inside a build-queue job (no nested client). Steps ordered after one of them
- * follow it. Ids in gate order.
+ * remote job) cannot dispatch from inside a build-queue job (no nested client); steps needing a tool this machine has
+ * (`capableHere`). Steps ordered after one of them follow it. Ids in gate order.
  */
-export function callerSteps(steps: ResolvedStep[], caps: string[], remote: boolean): string[] {
+export function callerSteps(steps: ResolvedStep[], caps: string[], remote: boolean, tools = true): string[] {
   const has = new Set(caps);
+  const capable = new Set(tools ? capableHere(steps, caps) : []);
   const ids = new Set(
     steps
       .filter((step) => {
-        const needs = step.host === undefined ? [] : Array.isArray(step.host) ? step.host : [step.host];
+        const needs = capsOf(step);
         // A capability only a declaring machine has (`buildq`: a build-queue client) is not in the job: the caller
         // that declares it runs the step, else the job skipped it and the gate passed "incomplete".
         const mine = needs.length > 0 && needs.some(declaredOnly) && needs.every((cap) => has.has(cap));
-        return step.dispatch === true || mine || (remote && needs.some((cap) => !has.has(cap)));
+        return step.dispatch === true || mine || capable.has(step.id) || (remote && needs.some((cap) => !has.has(cap)));
       })
       .map((step) => step.id),
   );
@@ -464,7 +520,29 @@ export function notInThisJob(
   remote: boolean,
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  return env.BUILDQ_JOB && !env.KIT_GATE_OFFLOADED ? callerSteps(steps, caps, remote) : [];
+  // a tool step stays: this job's machine has the tool (`capableHere` is about the caller's, not a job's)
+  return env.BUILDQ_JOB && !env.KIT_GATE_OFFLOADED ? callerSteps(steps, caps, remote, false) : [];
+}
+
+/**
+ * Build steps the calling machine re-runs for the tool steps it took over (`capableHere`): their `after` steps that
+ * declare `outputs`, transitively, since those outputs stay on the build machine. The job still runs them too (its own
+ * steps may read them); cached where this machine already has the pass. Ids in gate order, not in `leave`.
+ */
+export function callerDeps(steps: ResolvedStep[], caps: string[], leave: string[]): string[] {
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const left = new Set(leave);
+  const want = new Set<string>();
+  const visit = (id: string) => {
+    for (const dep of byId.get(id)?.after ?? []) {
+      const step = byId.get(dep);
+      if (!step || left.has(dep) || want.has(dep) || !step.outputs?.length) continue;
+      want.add(dep);
+      visit(dep);
+    }
+  };
+  for (const id of capableHere(steps, caps)) if (left.has(id)) visit(id);
+  return steps.filter((step) => want.has(step.id)).map((step) => step.id);
 }
 
 /** `steps` narrowed to `ids`; ordering on steps outside them is dropped (those ran and passed elsewhere). */
@@ -489,7 +567,7 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const unknown = platforms.filter((id) => !manifest.platforms[id]);
   if (unknown.length) throw new KitError(`--platform ${unknown.join(", ")}: not a platform of this product`);
   // Declared (KIT_HOST_CAPS) or detected: only what the steps ask for is probed.
-  const host = hostCaps(steps.flatMap((step) => step.host ?? []));
+  const host = hostCaps(steps.flatMap((step) => [step.host ?? [], step.wants ?? []].flat()));
   if (ctx.args.flags.plan === true || ctx.dryRun)
     return ok(
       { gate: name, host, steps, ...(unknownOverrides.length ? { unknownOverrides } : {}) },
@@ -582,8 +660,9 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const affectedOnly = (name === "fast" || ctx.args.flags.affected === true) && ctx.args.flags.all !== true;
   const base = str(ctx.args, "base");
   const changed = affectedOnly ? changedFiles(root, base) : null;
+  const noSelectedSteps = selectedSteps(steps, changed).length === 0;
   // Decided before anything runs or offloads: an --affected run whose change no step's inputs cover.
-  if (requireComplete && !leftToCaller.length && selectedSteps(steps, changed).length === 0) {
+  if (requireComplete && !leftToCaller.length && noSelectedSteps) {
     const files = changed ?? changedFiles(root, base);
     const data = {
       gate: name,
@@ -605,10 +684,14 @@ export async function gate(ctx: Ctx): Promise<Result> {
       `kit gate ${name} --all`,
     ]);
   }
-  const offloaded = offloadGate(root, name, process.env, callerSteps(steps, host.caps, Boolean(remote)), ctx.json, {
-    complete: requireComplete,
-    noCache: ctx.args.flags["no-cache"] === true,
-  });
+  // Keep the normal local verdict for unaffected steps without syncing or queuing the tree.
+  const offloaded =
+    changed !== null && noSelectedSteps
+      ? null
+      : offloadGate(root, name, process.env, callerSteps(steps, host.caps, Boolean(remote)), ctx.json, {
+          complete: requireComplete,
+          noCache: ctx.args.flags["no-cache"] === true,
+        });
   if (offloaded !== null && (typeof offloaded === "number" || "code" in offloaded)) {
     const code = typeof offloaded === "number" ? offloaded : offloaded.code;
     const child = typeof offloaded === "number" ? undefined : offloaded;
@@ -626,8 +709,13 @@ export async function gate(ctx: Ctx): Promise<Result> {
   let proof: string | undefined;
   let queued: GateCounts | undefined;
   if (offloaded) {
-    console.error(`kit gate ${name}: offloaded part passed; running here: ${offloaded.callerSteps.join(", ")}`);
-    steps = onlySteps(steps, offloaded.callerSteps);
+    // builds whose outputs a tool step taken over here reads (they stayed on the build machine)
+    const deps = callerDeps(steps, host.caps, offloaded.callerSteps);
+    console.error(
+      `kit gate ${name}: offloaded part passed; running here: ${offloaded.callerSteps.join(", ")}` +
+        (deps.length ? ` (and again for their outputs: ${deps.join(", ")})` : ""),
+    );
+    steps = onlySteps(steps, [...deps, ...offloaded.callerSteps]);
     proof = offloaded.key;
     queued = offloaded.counts;
   }
@@ -666,7 +754,12 @@ export async function gate(ctx: Ctx): Promise<Result> {
     needsHost,
     steps: outcome.results,
   };
-  const failed = outcome.results.filter((r) => r.status === "failed").map((r) => r.id);
+  // a step that calls a tool it does not declare (`wants`) and failed where that tool is missing: say which
+  const lacks = (id: string) => {
+    const miss = (steps.find((s) => s.id === id)?.wants ?? []).filter((cap) => !host.caps.includes(cap));
+    return miss.length ? `${id} (uses ${miss.join(", ")}, missing on this machine)` : id;
+  };
+  const failed = outcome.results.filter((r) => r.status === "failed").map((r) => lacks(r.id));
   if (!outcome.ok) {
     const status = await publish("failure", `gate ${name} failed: ${failed.join(", ")}; ${took()}`);
     return fail(`gate ${name} failed: ${failed.join(", ")}`, EXIT.checks, { ...data, ...(status ? { status } : {}) }, [

@@ -81,6 +81,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
    run is `skipped / quota`, sends no failure message (an urgent run ends its incident with `stopped`), gives an unworked urgent claim back to watch, and the machine starts
    no agent session for `quotaPauseMin` (default 60, file `<state>/QUOTA`; the trigger guard honours it like
    `PAUSED`). Every start of a scheduled job sends watch one `ok` check-in, so a job that stops running alerts once.
+   A job may send its check-in (and keep its monitor) in another watch project, `watch: { project, keyEnv }`: e.g. the
+   care jobs of a shared service, so their missed slots land in that service's project, not the product's bug queue.
    Why: wait and retry scripts park runs for hours; a limited pool otherwise fails every following job the same
    way, each with a failure report and a retry run.
    Check: `bun test kit/core/autopilot` (quota signals, claim release, check-ins, machine cap).
@@ -167,7 +169,13 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     behind a re-run that finds nothing to do: merged (and, for a deploying job, its merge commit inside a release
     recorded since) settles it from history; a change still on its open PR (`deploy_failed`, `merge_failed`,
     `merge_conflict`, `base_red`, `gate_queue`) is resumed (`run <job> --resume <run_id>`: no session, no precheck; rebase, gate,
-    merge, deploy) and settled only when that ends ok. The hub event says `ok` for a handed-off ask and
+    merge, deploy) and settled only when that ends ok. A `precheck_failed` run is settled by the job's next precheck
+    that answers (`nothing_to_do` writes no run, so it writes the `.closed` rows). A precheck the machine failed
+    (time limit, network words, a 429/5xx answer) is `skipped` / `precheck_infra` until that lasts 2 h, then
+    `precheck_failed`; a build queue that returns no gate JSON (exit 75/76/255) parks the change like `gate_queue`.
+    A change parked on a red base is ONE `fix` task per red base commit for the follow-up job (fix the base, then
+    resume), never 6 h of idle retries. The hub shows a failing job `fixing` (amber, no attention) while the failures
+    are under 2 h old and the product runs a follow-up job, or a self-heal fixer works on it (`HUB_HEAL_COMMAND`). The hub event says `ok` for a handed-off ask and
     `skipped` for a handed-off failure, so `failing` appears only when the retry or fix did not help: the second
     failure in a row is never handed off. Asks recorded before self-handling (no `handoff`) are re-classified the
     same way on the follow-up job's first run. One rule everywhere (`asks.ts` `waitsForOwner`; runner result, hub

@@ -118,33 +118,52 @@ export async function sweepLeftovers(s: Settings, exec: Exec, isLive: (runId: st
 }
 
 /**
+ * A repo owned by another user than the runner: give that user a worktree the runner made (its tools, gates and
+ * release run as that user and must enter and write the tree). No-op without `worktrees.owner`.
+ */
+export async function handOverTree(s: Settings, exec: Exec, dir: string): Promise<void> {
+  if (!s.worktrees.owner) return;
+  const admin = await out(exec, ["git", "rev-parse", "--absolute-git-dir"], dir);
+  // the runner's fetch/commit/rebase also wrote objects and refs into the shared git dir: a root-owned
+  // .git/objects/xx made the owner's own `git fetch` fail in its release tool
+  const common = await out(exec, ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], dir);
+  await out(exec, ["chown", "-R", s.worktrees.owner, dir, admin, common], dir);
+}
+
+/**
  * A fresh worktree on branch `ap/<job>/<run_id>` at the tip of the base branch, dependencies installed. `resume`:
- * the branch of an earlier run instead (its commits, its PR), fetched from origin when it is not here.
+ * the branch of an earlier run instead (its commits, its PR), fetched from origin when it is not here; a list = the
+ * first of those runs whose branch still exists (a resume pushes to the branch of the run it resumed).
  */
 export async function addWorktree(
   s: Settings,
   exec: Exec,
   job: string,
   runId: string,
-  resume?: string,
+  resume?: string | string[],
 ): Promise<Worktree> {
   const dir = join(s.worktrees.dir, s.product, runId);
-  const branch = resume ? `ap/${job}/${resume}` : `ap/${job}/${runId}`;
+  const resumes = resume === undefined ? [] : Array.isArray(resume) ? resume : [resume];
+  let branch = resumes.length ? `ap/${job}/${resumes[0]}` : `ap/${job}/${runId}`;
   mkdirSync(join(s.worktrees.dir, s.product), { recursive: true });
   await exec(["git", "worktree", "prune"], { cwd: s.repoDir });
-  if (resume) {
+  if (resumes.length) {
     await baseRef(s, exec, s.repoDir); // collectWork counts the commits against the fetched base
-    const remote = await exec(
-      ["git", "fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
-      {
+    let from = "";
+    for (const id of resumes) {
+      const b = `ap/${job}/${id}`;
+      const remote = await exec(["git", "fetch", "--quiet", "origin", `+refs/heads/${b}:refs/remotes/origin/${b}`], {
         cwd: s.repoDir,
         timeoutS: 300,
-      },
-    );
-    const local = await exec(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: s.repoDir });
-    if (local.code !== 0 && remote.code !== 0) throw new Error(`branch ${branch} of run ${resume} is gone`);
-    // the pushed branch is the PR: start from it when it is there
-    const from = remote.code === 0 ? `origin/${branch}` : branch;
+      });
+      const local = await exec(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${b}`], { cwd: s.repoDir });
+      if (local.code !== 0 && remote.code !== 0) continue;
+      // the pushed branch is the PR: start from it when it is there
+      branch = b;
+      from = remote.code === 0 ? `origin/${b}` : b;
+      break;
+    }
+    if (!from) throw new Error(`branch ${branch} of run ${resumes[0]} is gone`);
     await out(exec, ["git", "worktree", "add", "--quiet", "-B", branch, dir, from], s.repoDir);
   } else
     await out(
@@ -164,12 +183,7 @@ export async function addWorktree(
     },
     // A repo owned by another user than the runner: its tools (release, install) must enter and write the tree.
     async handOver() {
-      if (!s.worktrees.owner) return;
-      const admin = await out(exec, ["git", "rev-parse", "--absolute-git-dir"], dir);
-      // the runner's fetch/commit/rebase also wrote objects and refs into the shared git dir: a root-owned
-      // .git/objects/xx made the owner's own `git fetch` fail in its release tool
-      const common = await out(exec, ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], dir);
-      await out(exec, ["chown", "-R", s.worktrees.owner, dir, admin, common], dir);
+      await handOverTree(s, exec, dir);
     },
   };
   try {
@@ -190,6 +204,8 @@ export interface Work {
   head: string;
   subject: string;
   issues: string[];
+  /** Every commit is a `docs: lessons` line: worth keeping on the base, never worth a release. */
+  lessonsOnly?: boolean;
 }
 
 /** Housekeeping commits that never name a run's work: lessons, the runner's own commits of left-over / regenerated files. */
@@ -202,6 +218,14 @@ const HOUSEKEEPING_SUBJECT =
  * `release: 1.10.2` landed as `docs: lessons (#53)` and the release tool refused to ship it (an iOS
  * handoff refused `docs: lessons (#35)` the same way).
  */
+const LESSONS_SUBJECT = /^docs(\([^)]*\))?: (update )?lessons?$/i;
+
+/** A branch whose commits only add lessons (agent notes): a no-op run, whatever it merged. */
+export function lessonsOnly(subjects: string[]): boolean {
+  const real = subjects.map((x) => x.trim()).filter(Boolean);
+  return real.length > 0 && real.every((x) => LESSONS_SUBJECT.test(x));
+}
+
 export function prSubject(subjects: string[]): string {
   const real = subjects.map((x) => x.trim()).filter(Boolean);
   return real.find((x) => !HOUSEKEEPING_SUBJECT.test(x)) ?? real[0] ?? "";
@@ -227,6 +251,7 @@ export async function collectWork(s: Settings, exec: Exec, dir: string, job: Job
     head: await out(exec, ["git", "rev-parse", "HEAD"], dir),
     subject: prSubject(subjects.split("\n")),
     issues: parseFixes(log.replaceAll("\0", "\n")),
+    lessonsOnly: lessonsOnly(subjects.split("\n")),
   };
 }
 
@@ -256,7 +281,10 @@ export async function openPr(
 ): Promise<string> {
   if (job.merge === "controller" && (await out(exec, ["git", "rev-parse", "HEAD"], wt.dir)) !== w.head)
     throw new Error("worktree HEAD changed after the gate");
-  await out(exec, ["git", "push", "--quiet", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
+  // The run branch belongs to the run. An agent that pushed it already (to ship a beta from it) and the runner's
+  // rebase onto a moved base leave the remote behind the gated tree: a plain push was refused (non-fast-forward) and
+  // failed a finished, gated run as runner_error. The lease still refuses a branch someone else pushed meanwhile.
+  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
   const body = [
     `Autopilot job \`${job.id}\` (${job.kind}), run \`${runId}\`. Gate \`${job.gate}\` passed on ${w.head.slice(0, 10)}.`,
     ...w.issues.map((id) => `Fixes: ${id}`),

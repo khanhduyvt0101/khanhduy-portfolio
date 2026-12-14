@@ -28,7 +28,8 @@ the owner saw "deploy failed" for problems no code change could fix.
    **Red base is not this change's failure.** When a `controller` release command refuses the unmerged change, the
    runner judges the base tip alone in a throw-away worktree (`deploy.baseCheck`, default `kit gate full`). Red: the
    run ends `skipped` / `base_red` naming the changes that landed since its base, and `autopilot retry` resumes it every
-   30 min once the base is green (6 h, then `failed` / `base_red`). Green: the failure is the change's own.
+   30 min once the base is green (6 h, then `failed` / `base_red`); the follow-up job gets one task to fix the base
+   itself. Green: the failure is the change's own. A base gate with no verdict (queue) never counts as red.
    Check: `bun run kit forge status get <sha> --context kit/gate-full --json` on a merged PR's head is `success`.
 2. **One release at a time, and a merge freeze while it runs.** The runner takes the product release lock
    (`<state>/locks/<product>._release.pid`) BEFORE its merge and holds it through deploy and verify; a job that only

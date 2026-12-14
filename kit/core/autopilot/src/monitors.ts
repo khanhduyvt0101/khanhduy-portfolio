@@ -101,70 +101,81 @@ export async function syncMonitors(
   if (!s.watch.url || !token) return { ...out, skipped: `watch url or ${s.watch.tokenEnv} not set` };
   const f = o.fetch ?? fetch;
   const base = s.watch.url.replace(/\/+$/, "");
-  const q = `project=${encodeURIComponent(s.watch.project)}`;
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const res = await f(`${base}/v1/monitors?${q}`, { headers, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`watch GET /v1/monitors: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-  const remote = new Map(((await res.json()) as Remote[]).map((m) => [m.slug, m]));
-  // `off`: this host stops scheduling the product (kit-fleet remove): every monitor it started is disabled
-  const want = new Map(o.off ? [] : scheduledJobs(s).map((j) => [checkInSlug(s, j.id), monitorConfig(j)]));
+  // each job's monitor lives in its check-in project: the product's, or the job's own (`job.watch.project`)
+  const projectOf = (j: Job) => j.watch?.project ?? s.watch.project;
+  const jobs = o.off ? [] : scheduledJobs(s);
+  // every configured job's project, so --off and --prune reach a moved job's monitor too
+  const projects = [...new Set([s.watch.project, ...s.jobs.filter((j) => j.schedule).map(projectOf)])];
   const paused = new Set((o.paused ?? []).map((j) => checkInSlug(s, j)));
-  const put = async (slug: string, body: Record<string, unknown>): Promise<{ status?: string; error?: string }> => {
-    if (o.dryRun) return {};
-    if (out.unsupported) return { error: "watch has no PUT /v1/monitors" };
-    const send = () =>
-      f(`${base}/v1/monitors/${encodeURIComponent(slug)}?${q}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
-      });
-    let r = await send();
-    // 503 = watch's storage busy (a backup checkpoint): one retry after a short pause, the PUT is idempotent
-    if (r.status === 503) {
-      await r.text();
-      await Bun.sleep(o.retryMs ?? 3000);
-      r = await send();
-    }
-    // 404/405 (the project was just read, and PUT creates a missing monitor): a watch from before the endpoint.
-    // Never fall back to a check-in.
-    const text = await r.text();
-    if (r.status === 404 || r.status === 405) {
-      out.unsupported = true;
-      return { error: "watch has no PUT /v1/monitors (update the watch server); the monitor follows at the next run" };
-    }
-    if (!r.ok) return { error: `HTTP ${r.status} ${text.slice(0, 200)}` };
-    return { status: (JSON.parse(text) as { status?: string }).status };
-  };
-  for (const [slug, cfg] of want) {
-    const cur = remote.get(slug);
-    const off = paused.has(slug);
-    if (cur && same(cur, cfg, off)) {
-      out.actions.push({ slug, action: "keep", to: cfg.schedule, status: cur.status });
-      continue;
-    }
-    const r = await put(slug, {
-      ...cfg,
-      environment: "production",
-      ...(off ? { disabled: true } : cur?.disabled ? { disabled: false } : {}),
-    });
-    const action = off ? "pause" : cur ? "update" : "create";
-    out.actions.push({ slug, action, from: cur?.schedule ?? null, to: cfg.schedule, ...r });
-    if (r.error) out.errors++;
-  }
-  if (o.prune || o.off) {
-    const configured = new Set(o.off ? [] : s.jobs.filter((j) => j.schedule).map((j) => j.id));
-    for (const job of startedJobs(s)) {
-      const slug = checkInSlug(s, job);
+  for (const project of projects) {
+    const q = `project=${encodeURIComponent(project)}`;
+    const res = await f(`${base}/v1/monitors?${q}`, { headers, signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new Error(`watch GET /v1/monitors: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    const remote = new Map(((await res.json()) as Remote[]).map((m) => [m.slug, m]));
+    // `off`: this host stops scheduling the product (kit-fleet remove): every monitor it started is disabled
+    const want = new Map(
+      jobs.filter((j) => projectOf(j) === project).map((j) => [checkInSlug(s, j.id), monitorConfig(j)]),
+    );
+    const put = async (slug: string, body: Record<string, unknown>): Promise<{ status?: string; error?: string }> => {
+      if (o.dryRun) return {};
+      if (out.unsupported) return { error: "watch has no PUT /v1/monitors" };
+      const send = () =>
+        f(`${base}/v1/monitors/${encodeURIComponent(slug)}?${q}`, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20_000),
+        });
+      let r = await send();
+      // 503 = watch's storage busy (a backup checkpoint): one retry after a short pause, the PUT is idempotent
+      if (r.status === 503) {
+        await r.text();
+        await Bun.sleep(o.retryMs ?? 3000);
+        r = await send();
+      }
+      // 404/405 (the project was just read, and PUT creates a missing monitor): a watch from before the endpoint.
+      // Never fall back to a check-in.
+      const text = await r.text();
+      if (r.status === 404 || r.status === 405) {
+        out.unsupported = true;
+        return {
+          error: "watch has no PUT /v1/monitors (update the watch server); the monitor follows at the next run",
+        };
+      }
+      if (!r.ok) return { error: `HTTP ${r.status} ${text.slice(0, 200)}` };
+      return { status: (JSON.parse(text) as { status?: string }).status };
+    };
+    for (const [slug, cfg] of want) {
       const cur = remote.get(slug);
-      if (configured.has(job) || !cur || cur.disabled || !cur.schedule) continue;
-      const schedule =
-        cur.schedule_type === "interval"
-          ? { interval: Number(cur.schedule.split(" ")[0]), unit: cur.schedule.split(" ")[1] ?? "minute" }
-          : cur.schedule;
-      const r = await put(slug, { schedule, disabled: true });
-      out.actions.push({ slug, action: "disable", from: cur.schedule, ...r });
+      const off = paused.has(slug);
+      if (cur && same(cur, cfg, off)) {
+        out.actions.push({ slug, action: "keep", to: cfg.schedule, status: cur.status });
+        continue;
+      }
+      const r = await put(slug, {
+        ...cfg,
+        environment: "production",
+        ...(off ? { disabled: true } : cur?.disabled ? { disabled: false } : {}),
+      });
+      const action = off ? "pause" : cur ? "update" : "create";
+      out.actions.push({ slug, action, from: cur?.schedule ?? null, to: cfg.schedule, ...r });
       if (r.error) out.errors++;
+    }
+    if (o.prune || o.off) {
+      const configured = new Set(o.off ? [] : s.jobs.filter((j) => j.schedule).map((j) => j.id));
+      for (const job of startedJobs(s)) {
+        const slug = checkInSlug(s, job);
+        const cur = remote.get(slug);
+        if (configured.has(job) || !cur || cur.disabled || !cur.schedule) continue;
+        const schedule =
+          cur.schedule_type === "interval"
+            ? { interval: Number(cur.schedule.split(" ")[0]), unit: cur.schedule.split(" ")[1] ?? "minute" }
+            : cur.schedule;
+        const r = await put(slug, { schedule, disabled: true });
+        out.actions.push({ slug, action: "disable", from: cur.schedule, ...r });
+        if (r.error) out.errors++;
+      }
     }
   }
   return out;

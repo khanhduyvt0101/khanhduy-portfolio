@@ -55,9 +55,9 @@ not count; a used-up budget uploads nothing. Do not start a wall-clock `deadline
 `workersDriver` runs every wrangler call as a child process it awaits (`wranglerAsync`, `uploadVersionAsync`,
 `trySplitAsync`, ...): units of `rolloutParallel` upload and split at the same time and the caller's other work
 (source map uploads, health polls) goes on meanwhile; the synchronous `uploadVersion` / `trySplit` stay for scripts.
-`workersDriver` (and `splitTraffic` / `trySplit`) asks `versions deploy` again after 3, 6 and 12 s when Cloudflare
-answers code 100146 (a just-uploaded version not visible to the deploy endpoint yet); a refused split carries
-wrangler's error lines in the rollout detail.
+`workersDriver` (and `splitTraffic` / `trySplit`) asks `versions deploy` again after 3, 6, 12, 20, 30, 30 and 30 s
+(about 2 min, `SPLIT_RETRY_DELAYS_MS`) when Cloudflare answers code 100146 (a just-uploaded version not visible to the
+deploy endpoint yet); a refused split carries wrangler's error lines (colour codes removed) in the rollout detail.
 
 ## Only changed units, in parallel
 

@@ -8,6 +8,7 @@ export type Tokens = Record<string, string>;
 /** The tokens of docs/ARCHITECTURE.md section 10, derived from the product record in the manifest. */
 export function tokensFor(product: ProductInfo): Tokens {
   const company = product.company ?? product.id;
+  const bundlePrefix = product.bundlePrefix ?? `com.${company.replaceAll("-", "")}`;
   const module = product.name
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
@@ -23,7 +24,10 @@ export function tokensFor(product: ProductInfo): Tokens {
     __PLATFORM_NAME__: /\bplatform$/i.test(product.name.trim()) ? product.name.trim() : `${product.name} platform`,
     __SCOPE__: product.id,
     __DOMAIN__: product.domain ?? `${product.id}.example.com`,
-    __BUNDLE_PREFIX__: product.bundlePrefix ?? `com.${company.replaceAll("-", "")}`,
+    __BUNDLE_PREFIX__: bundlePrefix,
+    // Production bundle id of the Apple packs: an app already on the App Store keeps its exact id (ids are
+    // case-sensitive there), set with --bundle-id; otherwise the prefix plus the product id.
+    __BUNDLE_ID__: product.bundleId ?? `${bundlePrefix}.${product.id}`,
     __COMPANY__: company,
   };
 }

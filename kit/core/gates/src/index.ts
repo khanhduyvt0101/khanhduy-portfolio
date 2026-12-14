@@ -1,6 +1,6 @@
 export { GLOBAL_INPUTS, hasPass, recordPass, stepKey } from "./cache.ts";
 export { changedFiles, fileHash, listFiles, matchesAny, sha256 } from "./files.ts";
-export { declaredOnly, type HostCaps, hostCaps } from "./host.ts";
+export { declaredOnly, type HostCaps, hostCaps, isOsCap } from "./host.ts";
 export {
   formatResults,
   type GateName,

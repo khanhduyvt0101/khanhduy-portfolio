@@ -379,7 +379,13 @@ test("an access-proxy service token from the environment rides on every request 
 });
 
 test("recordRevenue: one signed entry with product, environment and gross amount; an unsupported server is a no-op", async () => {
-  const sale = { id: "ord_1", amountMinor: 1900, currency: "usd", vendor: "polar", occurredAt: "2026-12-01T10:00:00Z" };
+  const sale = {
+    id: "ord_1",
+    amountMinor: 1900,
+    currency: "usd",
+    vendor: "stripe",
+    occurredAt: "2026-12-01T10:00:00Z",
+  };
   const { cashbook, errors } = setup({ environment: "preview" });
   revenueSupported = true;
   expect(await cashbook.recordRevenue(sale)).toEqual({ recorded: true });
@@ -392,7 +398,7 @@ test("recordRevenue: one signed entry with product, environment and gross amount
       id: "ord_1",
       project: "acme",
       env: "staging",
-      vendor: "polar",
+      vendor: "stripe",
       amount_minor: 1900,
       currency: "USD",
       occurred_at: "2026-12-01T10:00:00.000Z",

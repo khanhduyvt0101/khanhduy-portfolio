@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { launchdSafeTmp } from "../test/launchd-tmp.ts";
 import {
   check,
   defaultKind,
@@ -67,8 +68,15 @@ test("launchd and cron get local times: UTC shifted by the machine's offset, wee
   expect(() => localSlots("0 0 1 * *", -60)).toThrow(/crosses midnight/);
 });
 
+// stand-ins live where a launchd job could read them (a Mac build job's TMPDIR is on /Volumes/..., refused on purpose)
+const made: string[] = [];
+afterAll(() => {
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
+
 function stubs() {
-  const dir = mkdtempSync(join(tmpdir(), "kit-os-timers-"));
+  const dir = mkdtempSync(join(launchdSafeTmp(), "kit-os-timers-"));
+  made.push(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const log = join(dir, "calls");

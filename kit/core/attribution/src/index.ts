@@ -143,10 +143,9 @@ const inHosts = (h: string, hosts: readonly string[]) =>
  * Hosts a visitor comes back from inside the product's own flows: hosted checkouts and billing portals of payment
  * providers (with their sandboxes and 3-D Secure / wallet steps) and sign-in providers. A page reached from one of
  * them is the end of a journey whose source is already stored, never a new channel. A host here also matches its
- * subdomains (`polar.sh` covers `sandbox.polar.sh`). Replace or extend it with `returnHosts` (`[...RETURN_HOSTS, "x"]`).
+ * subdomains (`paddle.com` covers `buy.paddle.com`). Replace or extend it with `returnHosts` (`[...RETURN_HOSTS, "x"]`).
  */
 export const RETURN_HOSTS: readonly string[] = [
-  "polar.sh",
   "checkout.stripe.com",
   "billing.stripe.com",
   "buy.stripe.com",

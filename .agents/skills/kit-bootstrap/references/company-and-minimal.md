@@ -33,7 +33,11 @@ kit's services. Then, in the steps below:
 - Step 0: skip the company repo and the forge. Still ask for the domain and a support address; put them in the plan.
 - Step 1: the id is a stable slug of the user's choice; there is no `fleet.json` to check it against.
 - Step 4: `--platforms web`. Push to the git host the user names, or keep the repo local; protect the default
-  branch only where `bun run kit forge repo info --json` answers.
+  branch only where `bun run kit forge repo info --json` answers. On such a host (GitHub too) `kit doctor` warns
+  `forge-protection` until the default branch requires the status `kit/gate-full`: add that rule in the repo's
+  branch protection (a human step: repo settings), and from then on every pull request needs `bun run kit gate full`
+  run on its pushed head (it posts the status) or `kit forge pr merge`; skill `kit-forge`, "Protection and merges".
+  Left unprotected, the warning stays and says so; nothing else depends on it.
 - Steps 7 and 8: skip (no fleet entry, no service to wire). `kit doctor` runs without `--fleet`.
 - Steps 11 and 16: declare and dry-run the autopilot jobs as written; with no git host a job uses `merge: "none"`.
 - Done when: the watch event does not apply; every other line does.

@@ -26,6 +26,9 @@
   in `.autopilot/result.json`, and stop. Do not wait for it: the runner's verify step or a person follows up.
 - Keep output small: `git diff --stat` before a full diff, read files with line ranges, no `cat` of big files.
 - A command or setup step that fails on your way is yours to fix; report only what you could not fix.
+- buildq (`build-run`) got in your way (refusal, long wait, lane failure, a missing tool) or you have an idea for it:
+  file `build-run feedback [--kind bug|slow|missing|feature] --job <id> -- "<what you expected>"` before you work
+  around it; the ops autopilot answers within a day.
 - Never ask a person for something an operator of this machine can do: wiring a secret that already exists in the
   host's documented store (never print, copy into the repo or rotate it), a token, a permission or read access, a
   lock, a runner or Kit setting, re-running a failed deploy or release through the product's normal path, a fix in

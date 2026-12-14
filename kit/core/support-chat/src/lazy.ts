@@ -1,13 +1,15 @@
 /**
- * Mount support chat without putting it on the page's critical path: nothing is fetched, parsed or run until the
- * page's `load` event and an idle moment; then this small stub loads the hosted chat SDK from the desk
- * (`/sdk/v1/chat.js`, see `sdk.ts`) and mounts the chat with it. The chat's UI ships with desk deploys, not product
+ * Mount support chat without putting it on the page's critical path: the launcher is painted at once (`early.ts`:
+ * inline SVG + CSSOM styles, last-known colour and spot, no network); nothing is fetched until the page's `load`
+ * event and an idle moment (or the visitor reaches for the button); then this small stub loads the hosted chat SDK
+ * from the desk (`/sdk/v1/chat.js`, see `sdk.ts`), which takes the button over and mounts the chat. The chat's UI ships with desk deploys, not product
  * releases; if the SDK does not load the page simply has no chat. Use this from static sites and frameworks without the React component:
  *
  *   import { mountSupportChatLazy } from "@kit/support-chat/lazy";
  *   mountSupportChatLazy({ endpoint: "/api/support/chat" });
  */
 import type { ChatConfig, ChatConfigResponse } from "./contract.ts";
+import { EARLY_KEY, earlyOptions, LAUNCHER_ID, paintEarly } from "./early.ts";
 import type { MountOptions, OrcheSupportV1, SupportChatController } from "./loader.ts";
 
 /** The hosted SDK's path on the desk (stable; `/sdk/v2/` would be a new stub). */
@@ -31,6 +33,7 @@ export async function loadSdk(
     const body = (await res.json()) as ChatConfigResponse;
     preread = { config: body.config, reset: body.reset === true };
     base = body.config?.baseURL ?? null;
+    if (!base) chatOff();
   }
   if (!base) return null;
   if (!w.OrcheSupport) {
@@ -85,35 +88,74 @@ export function afterLoadIdle(fn: () => void, idleMs = 2000): () => void {
   return () => cancel();
 }
 
-/** Mounts the chat after load + idle. Resolves the controller (null when unmounted first or the chunk failed). */
+/** The config route said chat is off here: no early button next time, and none now. */
+function chatOff() {
+  try {
+    window.localStorage.setItem(EARLY_KEY, JSON.stringify({ v: 1, off: true }));
+  } catch {}
+  removeEarly();
+}
+
+/** Removes the early button while the SDK has not taken it over (chat off, SDK failed, unmounted). */
+function removeEarly() {
+  const el = document.getElementById(LAUNCHER_ID);
+  if (el?.hasAttribute("data-early")) el.remove();
+}
+
+/**
+ * Paints the launcher now (first paint, from the last-known colour and spot), then mounts the chat after load +
+ * idle, or at once when the visitor reaches for the button (pointer over, focus, touch, click: a click opens the chat
+ * as soon as it mounts). Resolves the controller (null when unmounted first or the SDK failed).
+ */
 export function mountSupportChatLazy(options: MountOptions): {
   controller: Promise<SupportChatController | null>;
   cancel(): void;
 } {
   let gone = false;
   let mounted: SupportChatController | null = null;
+  let started = false;
   let resolve!: (c: SupportChatController | null) => void;
   const controller = new Promise<SupportChatController | null>((r) => {
     resolve = r;
   });
-  const stop = afterLoadIdle(() => {
+  const early =
+    options.endpoint || (options.baseURL && options.inboxID) ? paintEarly(earlyOptions(options.launcher)) : null;
+  const start = () => {
+    if (started || gone) return;
+    started = true;
+    stop();
     loadSdk(options).then(
       (sdk) => {
-        if (gone || !sdk) return resolve(null);
+        if (gone || !sdk) {
+          if (!gone) removeEarly();
+          return resolve(null);
+        }
         mounted = sdk.init(sdk.preread ? { ...options, preread: sdk.preread } : options);
         resolve(mounted);
       },
       (error: unknown) => {
         console.warn("[support chat] not loaded:", error);
+        removeEarly();
         resolve(null);
       },
     );
-  }, options.idleMs);
+  };
+  // The visitor reaches for the early button: load the chat now instead of waiting for idle.
+  const reach = () => start();
+  const reachEvents = ["pointerenter", "focus", "touchstart"] as const;
+  for (const e of reachEvents) early?.addEventListener(e, reach, { passive: true, once: true });
+  document.addEventListener("kit-support-chat:early-open", reach);
+  const stop = afterLoadIdle(start, options.idleMs);
+  // a click on the server-painted button before this ran
+  if ((window as Window & { __kitSupportChatOpen?: boolean }).__kitSupportChatOpen) start();
   return {
     controller,
     cancel() {
       gone = true;
       stop();
+      document.removeEventListener("kit-support-chat:early-open", reach);
+      for (const e of reachEvents) early?.removeEventListener(e, reach);
+      if (!mounted) removeEarly();
       mounted?.destroy();
       mounted = null;
       resolve(null);

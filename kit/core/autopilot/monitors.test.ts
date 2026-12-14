@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSettings } from "./src/config.ts";
 import { monitorConfig, syncMonitors } from "./src/monitors.ts";
+import { sendCheckIn } from "./src/outbox.ts";
 import type { AutopilotConfig } from "./src/types.ts";
 
 const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "kit-monitors-"));
@@ -21,7 +22,9 @@ const watch = Bun.serve({
     const u = new URL(req.url);
     const body = req.method === "PUT" ? ((await req.json()) as Record<string, unknown>) : null;
     calls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
-    if (req.method === "GET" && u.pathname === "/v1/monitors") return Response.json(monitors);
+    if (req.method === "GET" && u.pathname === "/v1/monitors")
+      return Response.json(monitors.filter((m) => !m.project || m.project === u.searchParams.get("project")));
+    if (req.method === "POST" && u.pathname === "/v1/batch") return Response.json({ ok: true });
     if (req.method === "PUT" && busy > 0) {
       busy--;
       return Response.json({ error: "storage busy, retry later" }, { status: 503 });
@@ -205,4 +208,55 @@ test("a job the scheduler holds paused gets its monitor disabled (no false misse
     ["update", "autopilot-acme-marketing"],
   ]);
   expect(calls.find((c) => c.method === "PUT")?.body?.disabled).toBe(false);
+});
+
+test("a job with its own watch project: monitor and check-in there (its key), never in the product's", async () => {
+  const s = settings({
+    jobs: [
+      { id: "bugfix", kind: "bugfix", schedule: "daily 01:13" },
+      {
+        id: "svc-care",
+        kind: "custom",
+        schedule: "daily 23:03",
+        merge: "none",
+        watch: { project: "svc", keyEnv: "WATCH_KEY_SVC" },
+      },
+    ],
+  });
+  mkdirSync(join(s.stateDir, "last"), { recursive: true });
+  writeFileSync(join(s.stateDir, "last", "acme.svc-care.json"), "{}");
+  // the old monitor in the product's project (before the move) is left alone: the job is still configured
+  monitors = [remote("autopilot-acme-svc-care", "3 23 * * *", 90, { project: "acme" })];
+  calls.length = 0;
+  const r = await syncMonitors(s, env, { prune: true });
+  expect(r.errors).toBe(0);
+  expect(calls.filter((c) => c.method === "GET").map((c) => c.path)).toEqual([
+    "/v1/monitors?project=acme",
+    "/v1/monitors?project=svc",
+  ]);
+  expect(calls.filter((c) => c.method === "PUT").map((c) => c.path)).toEqual([
+    "/v1/monitors/autopilot-acme-bugfix?project=acme",
+    "/v1/monitors/autopilot-acme-svc-care?project=svc",
+  ]);
+  // --off reaches the moved monitor in its own project
+  monitors = [remote("autopilot-acme-svc-care", "3 23 * * *", 90, { project: "svc" })];
+  calls.length = 0;
+  const off = await syncMonitors(s, env, { off: true });
+  expect(off.actions.filter((a) => a.action === "disable").map((a) => a.slug)).toContain("autopilot-acme-svc-care");
+  expect(calls.some((c) => c.method === "PUT" && c.path === "/v1/monitors/autopilot-acme-svc-care?project=svc")).toBe(
+    true,
+  );
+
+  const keys = { WATCH_KEY: "wk_acme", WATCH_KEY_SVC: "wk_svc" };
+  calls.length = 0;
+  expect(await sendCheckIn(s, s.jobs.find((j) => j.id === "svc-care")!, { status: "ok", outcome: "done" }, keys)).toBe(
+    true,
+  );
+  expect(await sendCheckIn(s, s.jobs.find((j) => j.id === "bugfix")!, { status: "ok", outcome: "done" }, keys)).toBe(
+    true,
+  );
+  expect(calls.filter((c) => c.path === "/v1/batch").map((c) => c.auth)).toEqual(["Bearer wk_svc", "Bearer wk_acme"]);
+  expect(() => settings({ jobs: [{ id: "x", kind: "custom", watch: { project: "svc", keyEnv: "" } }] })).toThrow(
+    "watch needs both project and keyEnv",
+  );
 });

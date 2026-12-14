@@ -57,6 +57,10 @@ chat is off (outside `production`, `LIBREDESK_URL` unset or `none`, no inbox id)
 
 ```tsx
 <SupportChat endpoint={`${apiUrl}${SUPPORT_CHAT_PATH}`} userId={user?.id ?? null} consent={isTrackingAllowed} />
+// Server-render it (root layout, not behind `typeof window`) so the HTML carries the early button; a nonce-only
+// script-src passes this response's nonce: <SupportChat nonce={nonce} … />
+// Put it at the TOP of <body> (before the page's content): the early script inside it runs where it sits, so at the
+// end of a big body it paints only once the whole HTML arrived (+1.2 s on 4G).
 <button type="button" onClick={() => openSupportChat()}>Chat with us</button>     // or data-support-chat
 ```
 
@@ -101,6 +105,31 @@ paths or regexps; `false` = no launcher, the product's own Help button opens the
   kept per site in localStorage (`kit-support-chat:collapsed`). Hidden while the on-screen keyboard is open and on
   `hideOn` routes (while the chat is open it shows as the close button there too).
 
+## First paint and loading
+
+- The stub (`lazy.ts` / `<SupportChat>`) paints the launcher at once (`early.ts`): inline SVG, CSSOM styles (CSP-safe),
+  colour and spot from `kit-support-chat:early` in localStorage (written by the SDK on every placement/recolour), else
+  the brand variable of the page. Server-rendered pages get the same function as a tiny inline script inside the
+  component's element, so the button shows before hydration. A click before the SDK is there opens the chat as soon
+  as it mounts; hovering/touching the button loads the SDK at once. Chat off (config route) = nothing painted next
+  time. The SDK replaces the early button in the same frame, same spot (no flicker, no jump).
+- Static sites whose CSP allows no inline script (`script-src 'self'`, no server render, no nonce): the inline
+  script cannot run and the button would wait for the app bundle (seconds on 4G). Serve the early script as a
+  same-origin file instead and load it render-blocking in <head>, after the stylesheets (it paints the moment
+  <body> exists, i.e. with the first frame, and reads the brand variables):
+  - Vite: `plugins: [supportChatEarly({ label, hide, enabled })]` from `@kit/support-chat/vite` (emits
+    `/support-chat-early.js`, adds the tag to index.html on `vite build`; `enabled: false` for builds without chat).
+  - Own static build: write `earlyFile()` to `<out>/support-chat-early.js` and put `earlyTag(options)` in each
+    chat page's <head> (`@kit/support-chat/vite` re-uses both from `early.ts`).
+  - Mount as usual with `<SupportChat early="external" … />` (no inline script; it adopts the painted button) or
+    `mountSupportChatLazy`. Only add the tag on pages and builds that mount the chat.
+- Colour: the brand colour must stand out from the page behind the launcher (>= 3:1); else the site's accent /
+  `--primary-foreground`, else a light (dark) ring.
+- Loading panel: "Connecting…" -> "Loading your conversation…" (a stored desk session) or "Starting a new chat…"
+  (localized), the visitor's last messages (cached per inbox from the desk frame's `KIT_RECENT`, cleared on sign-out)
+  greyed until live, and a composer that works at once: what is sent there is queued and handed to the chat
+  (`KIT_COMPOSE`) once live (a new visitor gives the email first: the text waits in the chat's box).
+
 ## Continue the chat from a reply email
 
 Reply emails link to `<site>/?lc_resume=<token>#support-chat` (`CHAT_RESUME_PARAM`). The loader removes the token from
@@ -121,7 +150,10 @@ signs anyone in); an expired link just opens the chat.
   video with progress, too-large refusal, retry, cancel (needs the desk build with the widget media patch);
   `branding.ts <url>...` = no vendor name or logo in the chat DOM, titles or network URLs; `perf-budget.ts` = no desk
   needed: a busy page with a JS animation at 4x CPU, chat on vs off: no config read before `load`, no task of ours
-  > 50 ms, none of our work while the page animates, the animation starts and runs as without chat).
+  > 50 ms, none of our work while the page animates, the animation starts and runs as without chat; `early.ts` =
+  launcher at first paint with the SDK late, SDK takeover without a gap or jump, loading steps, composer queue,
+  cached conversation <= 200 ms after the tap, contrast on a dark page). Test chats use the desk's hidden QA inbox
+  (`INBOX_ID` = registry `qa`), never a product inbox; a test that must use one deletes its contact in `finally`.
 
 ## Desk build
 
@@ -141,3 +173,7 @@ licenses page links to it. A page that sends `Permissions-Policy: microphone=()`
   plus a new stub (fleet sync + product releases).
 - Touch screens: no x badge; drag the button (chat-head style): onto the trash at the bottom centre = collapse to the
   edge tab, elsewhere = snap to the nearer side at that height (kept per site in `kit-support-chat:spot`).
+
+## Security headers
+
+Every product allows the chat in its CSP and Permissions-Policy: build them with `withSupportChat()` / `supportChatPermissions()` (`./csp`). The full-gate step `support-chat:csp` (`src/csp-check.ts`) fails a policy that misses the desk; see docs/standards/support.md.

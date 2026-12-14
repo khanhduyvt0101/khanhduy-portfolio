@@ -71,6 +71,9 @@ const ENV_OUTCOMES = new Set(["timeout", "killed", "abandoned", "merge_conflict"
 const ENV_DETAIL =
   /\bexit (75|76)\b|\block(ed)?\b|\bbusy\b|still going|lost the session|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|network|timed? ?out|HTTP 50[234]|temporar|rate.?limit|database is locked/i;
 
+/** Words of a failure of the machine around a command (network, time limit, a busy or failing service). */
+export const environmentalText = (text: string): boolean => ENV_DETAIL.test(text);
+
 export function environmental(r: Pick<RunRecord, "status" | "outcome" | "detail">): boolean {
   if (r.status === "ok" || r.status === "skipped" || r.status === "running") return false;
   if (r.status === "timeout" || r.status === "abandoned" || ENV_OUTCOMES.has(r.outcome)) return true;

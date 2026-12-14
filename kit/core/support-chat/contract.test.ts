@@ -6,11 +6,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { serializeTouch } from "../attribution/src/index.ts";
 import { chatCookieName, SUPPORT_CHAT_PATH } from "./src/contract.ts";
+import { EARLY_FILE, earlyFile, earlyOptions, earlyScript, earlyTag, nonceAttr, paintEarly } from "./src/early.ts";
 import { insetOffset, MIN_INSET } from "./src/launcher.ts";
 import { showWhenReady } from "./src/loader.ts";
 import { anchorFrame, isFullscreen } from "./src/panel.ts";
 import { chatCookieDomain, type SupportChatOptions, supportChatResponse } from "./src/server.ts";
 import { chatClaims, cleanAttributes, signChatToken, verifyChatToken } from "./src/token.ts";
+import { supportChatEarly } from "./src/vite.ts";
 
 const SECRET = "test-secret-0123456789";
 const INBOX = "691d1ee0-3b56-4cbc-b1e4-1e9781a944a1";
@@ -252,4 +254,131 @@ test("launcher: room for the badges' overhang at every offset, plus the device's
   expect(MIN_INSET).toBeGreaterThanOrEqual(8);
   // notch / home indicator: the safe area comes on top
   expect(insetOffset({ x: 20, y: 24 }, { x: 44, b: 34 })).toEqual({ x: 64, y: 58 });
+});
+
+test("panel: no style attributes in markup (a strict style-src CSP drops them); styles go through CSSOM", async () => {
+  const src = await Bun.file(new URL("./src/panel.ts", import.meta.url)).text();
+  expect(src.match(/ style=\\?"/g) ?? []).toEqual([]);
+  expect(src).toContain("export function cssom(");
+});
+
+test("first paint: the early launcher script is self-contained, CSP-safe and the same in a minified bundle", async () => {
+  // inlined into server-rendered HTML as `(<paintEarly source>)(options, holder)`: must parse on its own, reference no
+  // module binding or bundler helper, and set styles via CSSOM only (style attributes in markup fall to a strict CSP)
+  const opts = earlyOptions({ corner: "bottom-left", hideOn: ["/checkout", /^\/editor/i], label: "Chat </script>" });
+  expect(opts).toEqual({
+    corner: "bottom-left",
+    label: "Chat </script>",
+    hide: ["/checkout", { r: "^\\/editor", f: "i" }],
+  });
+  const js = earlyScript(opts);
+  expect(js).not.toContain("</script");
+  expect(() => new Function(js)).not.toThrow();
+  const src = paintEarly.toString();
+  expect(src).not.toMatch(/style="|__name|import\(|require\(/);
+  expect(earlyOptions(false)).toEqual({ off: true });
+  // the bundlers products use keep it self-contained when minified: no free identifiers beyond browser globals
+  const out = await Bun.build({
+    entrypoints: [join(import.meta.dir, "src", "early.ts")],
+    target: "browser",
+    minify: true,
+    format: "esm",
+  });
+  expect(out.success).toBe(true);
+  const text = await (out.outputs[0] as Blob).text();
+  const name = /([\w$]+) as paintEarly\b/.exec(text)?.[1];
+  expect(name).toBeTruthy();
+  const minified = new Function(`${text.replace(/export\s*\{[^}]*\};?\s*$/, "")}; return ${name};`)() as () => unknown;
+  // runs without a DOM: no throw, nothing painted (no document)
+  const g = globalThis as Record<string, unknown>;
+  const had = g.document;
+  g.document = { getElementById: () => null, body: null };
+  try {
+    expect(new Function(`return (${String(minified)})({}, null)`)()).toBe(null);
+  } finally {
+    g.document = had;
+  }
+});
+
+test("first paint: the early script carries the page's CSP nonce when given (nonce-only script-src)", async () => {
+  expect(nonceAttr(undefined)).toBe("");
+  expect(nonceAttr("")).toBe("");
+  expect(nonceAttr("aB+/9=")).toBe(' nonce="aB+/9="');
+  expect(nonceAttr('x"><script>')).toBe(' nonce="x&quot;>&lt;script>"');
+  const src = await Bun.file(new URL("./src/react.tsx", import.meta.url)).text();
+  expect(src).toContain("`<script${nonceAttr(nonce)}>");
+});
+
+test("first paint on a static strict-CSP site: a same-origin early file + tag, no inline code", () => {
+  // the file parses on its own and refers to nothing but browser globals
+  const file = earlyFile();
+  expect(() => new Function(file)).not.toThrow();
+  expect(file).not.toMatch(/style="|__name|import\(|require\(/);
+  // the tag: src + escaped options only (no inline code, so script-src 'self' is enough)
+  const tag = earlyTag({ label: 'Chat "quoted" </script>', hide: ["/checkout"] });
+  expect(tag).toBe(
+    `<script src="/${EARLY_FILE}" data-options="{&quot;label&quot;:&quot;Chat \\&quot;quoted\\&quot; &lt;/script>&quot;,&quot;hide&quot;:[&quot;/checkout&quot;]}"></script>`,
+  );
+  // runs in <head> before <body> exists: waits for <body> (MutationObserver), then paints there with its options
+  const g = globalThis as Record<string, unknown>;
+  const saved = { document: g.document, MutationObserver: g.MutationObserver };
+  const painted: unknown[] = [];
+  let observer: (() => void) | null = null;
+  const doc: Record<string, unknown> = {
+    body: null,
+    documentElement: {},
+    currentScript: { getAttribute: (n: string) => (n === "data-options" ? '{"label":"Hi"}' : null) },
+    getElementById: (id: string) => {
+      painted.push(id);
+      return { id };
+    },
+    addEventListener: () => {},
+  };
+  g.document = doc;
+  g.MutationObserver = class {
+    constructor(cb: () => void) {
+      observer = cb;
+    }
+    observe() {}
+    disconnect() {
+      observer = null;
+    }
+  };
+  try {
+    new Function(file)();
+    expect(painted).toEqual([]);
+    expect(observer).not.toBe(null);
+    doc.body = {};
+    (observer as unknown as () => void)();
+    expect(painted).toEqual(["kit-support-chat-launcher"]);
+    expect(observer).toBe(null);
+  } finally {
+    g.document = saved.document;
+    g.MutationObserver = saved.MutationObserver;
+  }
+});
+
+test("first paint on a static strict-CSP site: the Vite plugin emits the file and puts the tag in <head>", () => {
+  const files: { fileName: string; source: string }[] = [];
+  const plugin = supportChatEarly({ label: "Hi" });
+  expect(plugin.apply).toBe("build");
+  plugin.generateBundle.call({ emitFile: (f) => (files.push(f), f.fileName) });
+  expect(files.map((f) => f.fileName)).toEqual([EARLY_FILE]);
+  expect(files[0]?.source).toBe(earlyFile());
+  const html = plugin.transformIndexHtml.handler(
+    '<html><head><link rel="stylesheet" href="/a.css"></head><body></body></html>',
+  );
+  expect(html).toBe(
+    `<html><head><link rel="stylesheet" href="/a.css">${earlyTag({ label: "Hi" })}</head><body></body></html>`,
+  );
+  const off = supportChatEarly({ enabled: false });
+  const none: unknown[] = [];
+  off.generateBundle.call({ emitFile: (f) => (none.push(f), "") });
+  expect(none).toEqual([]);
+  expect(off.transformIndexHtml.handler("<head></head>")).toBe("<head></head>");
+});
+
+test('first paint on a static strict-CSP site: <SupportChat early="external"> renders no inline script', async () => {
+  const src = await Bun.file(new URL("./src/react.tsx", import.meta.url)).text();
+  expect(src).toContain('on && early === "inline"');
 });

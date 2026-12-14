@@ -13,7 +13,9 @@ type Raw = {
     watch?: { url?: string; project?: string; tokenEnv?: string };
     cashbook?: { url?: string };
     spend?: { url?: string };
+    feedback?: { url?: string };
   };
+  context?: { providers?: { id?: string }[] };
 };
 
 /** Per-kind defaults: effort and limits follow the job; the model stays the agent host's default unless set. */
@@ -88,6 +90,28 @@ const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
   followup: { effort: "medium", maxTurns: 150, maxBudgetUsd: 10, timeoutMin: 240, merge: "auto", deploy: false },
 };
 
+/** Id of the built-in support intake job (added to a product that reads user feedback, `support.md` rule 3). */
+export const SUPPORT_JOB = "support";
+
+/** Twice a day (so a report waits at most ~12 h), at an hour and minute of the product's own. */
+export function supportSchedule(product: string): string {
+  let h = 0;
+  for (const ch of product) h = (h * 31 + ch.charCodeAt(0)) % 720;
+  return `${h % 60} ${Math.floor(h / 60)},${Math.floor(h / 60) + 12} * * *`;
+}
+
+/**
+ * The product reads user reports: a Feedback service in `services`, a briefing provider of its reports, or the
+ * vendored feedback module on a host that can read the service (`FEEDBACKCTL_URL`, or `feedbackctl` on PATH). A product
+ * without reports then only pays a precheck that finds nothing.
+ */
+function readsFeedback(raw: Raw, repoDir: string, env: Record<string, string | undefined>): boolean {
+  if (raw.services?.feedback?.url || raw.context?.providers?.some((p) => /feedback/i.test(p.id ?? ""))) return true;
+  if (!existsSync(join(repoDir, "kit", "core", "feedback"))) return false;
+  if (env.FEEDBACKCTL_URL?.trim()) return true;
+  return (env.PATH ?? "").split(":").some((dir) => dir && existsSync(join(dir, "feedbackctl")));
+}
+
 /** Id of the built-in follow-up job (added when self-handling is on and no job of kind `followup` is configured). */
 export const FOLLOWUP_JOB = "ops-followup";
 
@@ -128,6 +152,8 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     throw new Error(`autopilot job ${j.id}: merge: controller requires deploy.run`);
   if (d.merge === "controller" && d.gate === "none")
     throw new Error(`autopilot job ${j.id}: merge: controller requires a gate`);
+  if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
+    throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
     id: j.id,
     kind: j.kind,
@@ -148,6 +174,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
       : null,
     source: d.source ?? (j.kind === "bugfix" ? "watch-urgent" : "none"),
     toolsets: [...(d.toolsets ?? toolsets)],
+    watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
   };
 }
 
@@ -200,6 +227,13 @@ export function resolveSettings(
       : existsSync(join(stateDir, "FOLLOWUP")));
   if (followup && !jobs.some((j) => j.kind === "followup"))
     jobs.push(resolveJob({ id: FOLLOWUP_JOB, kind: "followup" }, toolsets));
+  // Reports that are not bugs (questions, ideas, sales mail, our own tests) are nobody's job in bugfix/feature: a
+  // product that reads them gets the support intake unless it has a `support` job or turns it off. No deploy: its
+  // fixes go through the bug job's release; its own changes (feature list, noise file) merge on a green gate.
+  if (a.support !== false && readsFeedback(raw, repoDir, env) && !jobs.some((j) => j.id === SUPPORT_JOB))
+    jobs.push(
+      resolveJob({ id: SUPPORT_JOB, kind: "support", schedule: supportSchedule(product), deploy: false }, toolsets),
+    );
   const dup = jobs.find((j, i) => jobs.findIndex((k) => k.id === j.id) !== i);
   if (dup) throw new Error(`autopilot: duplicate job id ${dup.id}`);
   // Same rule as `kit gate`: `KIT_HOST_CAPS` set = that list; unset = the OS plus the detected capabilities jobs need.

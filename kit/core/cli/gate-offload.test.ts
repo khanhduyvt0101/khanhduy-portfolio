@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
 import type { ResolvedStep } from "../gates/src/index.ts";
-import { callerSteps, offloadEnv, offloadGate, onlySteps } from "./src/commands/gate.ts";
+import {
+  callerDeps,
+  callerSteps,
+  capableHere,
+  notInThisJob,
+  offloadEnv,
+  offloadGate,
+  onlySteps,
+} from "./src/commands/gate.ts";
 
 // Host-load offload of `kit gate` (KIT_GATE_OFFLOAD_CHECK / KIT_GATE_OFFLOAD, note 0.1.0-gate-host-offload).
 const NO_HOST = { KIT_HOST_ENV: "/nonexistent/kit-host.env" };
@@ -90,7 +98,11 @@ test("the JSON CLI contract holds for fresh, reused and failed offloads", () => 
 });
 
 /** A committed fixture product whose full gate is one step, its commit on `origin` (remote-tracking ref). */
-function product(dir: string, origin: string): string {
+function product(
+  dir: string,
+  origin: string,
+  config = 'export default { gates: { full: [{ id: "verify", run: "true" }] } };\n',
+): string {
   const g = (...args: string[]) => {
     const r = Bun.spawnSync(["git", ...args], { cwd: dir, env: gitEnv() });
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
@@ -109,13 +121,53 @@ function product(dir: string, origin: string): string {
     }),
   );
   writeFileSync(join(dir, "kit.ts"), `import ${JSON.stringify(join(import.meta.dir, "src/main.ts"))};\n`);
-  writeFileSync(join(dir, "kit.config.ts"), 'export default { gates: { full: [{ id: "verify", run: "true" }] } };\n');
+  writeFileSync(join(dir, "kit.config.ts"), config);
   g("remote", "add", "origin", origin);
   g("add", "-A");
   g("-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "one");
   g("update-ref", "refs/remotes/origin/main", "HEAD");
   return g("rev-parse", "HEAD");
 }
+
+test("an unaffected fast gate stays local on a busy host", () => {
+  const dir = repo();
+  try {
+    product(
+      dir,
+      "https://example.test/acme/app.git",
+      'export default { gates: { fast: [{ id: "verify", run: "false", inputs: ["src/**"] }] } };\n',
+    );
+    mkdirSync(join(dir, "docs/seo"), { recursive: true });
+    writeFileSync(join(dir, "docs/seo/keywords.json"), "[]\n");
+    const invoke = (...flags: string[]) =>
+      Bun.spawnSync([process.execPath, "kit.ts", "gate", "fast", "--json", "--no-status", ...flags], {
+        cwd: dir,
+        env: {
+          ...gitEnv(),
+          ...NO_HOST,
+          KIT_GATE_OFFLOADED: "",
+          RUN_HEAVY: "",
+          BUILDQ_JOB: "",
+          KIT_GATE_REQUIRE_COMPLETE: "",
+          KIT_GATE_OFFLOAD_CHECK: "false",
+          KIT_GATE_OFFLOAD: "exit 79",
+        },
+      });
+    const local = invoke();
+    expect(local.exitCode).toBe(0);
+    expect(JSON.parse(local.stdout.toString())).toMatchObject({
+      status: "ok",
+      data: { counts: { ok: 0, cached: 0, skipped: 1 }, steps: [{ id: "verify", reason: "unaffected" }] },
+    });
+    expect(invoke("--all").exitCode).toBe(79);
+    expect(invoke("--base", "missing-base").exitCode).toBe(79);
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src/app.ts"), "export {};\n");
+    expect(invoke().exitCode).toBe(79);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("posting kit/gate-full (or failing to) never puts a line on --json stdout: fresh, reused, no forge", async () => {
   const statuses: Record<string, unknown>[] = [];
@@ -309,10 +361,40 @@ describe("callerSteps", () => {
     step("docker:it", { host: "docker" }),
   ];
   test("remote dispatch for missing caps, product-placed jobs and the steps ordered after them", () => {
-    expect(callerSteps(steps, ["linux", "docker"], true)).toEqual(["mac:test", "mac:app", "ios:unit", "report"]);
+    // docker:it too: no docker here, so gates.remote sends it to a build host with that cap ({needs} = docker)
+    expect(callerSteps(steps, ["linux"], true)).toEqual(["mac:test", "mac:app", "ios:unit", "report", "docker:it"]);
   });
   test("without gates.remote a missing capability is a skip anywhere: the job keeps it", () => {
     expect(callerSteps(steps, ["linux"], false)).toEqual(["ios:unit", "report"]);
+  });
+  test("a tool step (docker) the caller has runs on the caller: the build-queue lane may not have it", () => {
+    expect(callerSteps(steps, ["linux", "docker"], true)).toEqual([
+      "mac:test",
+      "mac:app",
+      "ios:unit",
+      "report",
+      "docker:it",
+    ]);
+    expect(callerSteps(steps, ["linux", "docker"], false)).toEqual(["ios:unit", "report", "docker:it"]);
+    expect(capableHere(steps, ["linux", "docker"])).toEqual(["docker:it"]);
+    // an OS capability alone is the offload command's choice, not a reason to stay here
+    expect(capableHere([step("linux-only", { host: "linux" })], ["linux"])).toEqual([]);
+    // inside a job the caller wrapped around the whole gate, the job's machine has the tool: it runs there
+    expect(notInThisJob(steps, ["linux", "docker"], false, { BUILDQ_JOB: "j1" })).toEqual(["ios:unit", "report"]);
+  });
+  test("a step that calls docker without declaring it (wants) is placed like one, never skipped for it", () => {
+    const wants = [
+      step("build", { outputs: ["dist/app.js"] }),
+      step("db:test", { wants: ["docker"], after: ["build"] }),
+    ];
+    expect(callerSteps(wants, ["linux", "docker"], false)).toEqual(["db:test"]);
+    expect(callerSteps(wants, ["linux"], false)).toEqual([]); // no docker here: the job runs it (and says so if red)
+    // the build it reads stays on the build machine: the caller builds it again (the job still runs it too)
+    expect(callerDeps(wants, ["linux", "docker"], ["db:test"])).toEqual(["build"]);
+    expect(callerDeps(wants, ["linux"], [])).toEqual([]);
+    // only dependencies that produce outputs; ordering-only ones stay proven by the job
+    const ordered = [step("lint"), step("db:test", { wants: ["docker"], after: ["lint"] })];
+    expect(callerDeps(ordered, ["docker"], ["db:test"])).toEqual([]);
   });
   test("onlySteps drops ordering on steps proven elsewhere", () => {
     const left = onlySteps(steps, ["ios:unit", "report"]);
