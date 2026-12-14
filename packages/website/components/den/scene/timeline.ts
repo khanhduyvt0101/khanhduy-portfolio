@@ -63,23 +63,35 @@ export const bayLocal = (i: number) => (i + 0.5) / BAY_COUNT;
 export const bayProgress = (i: number) => FILM_END + bayLocal(i) * (EXIT_START - FILM_END);
 
 /**
- * Film frame -> page progress for the draft film. The film spends most frames on the hero and the push-in, passes
- * the corridor quickly (it is live on the page) and ends on the dawn exit.
+ * (film fraction, page progress) knots. The low tier plays the whole journey from the film, so the corridor gets
+ * enough frames to hold on every bay; the high tier cuts to the live corridor inside the white-out.
  */
-export function filmProgress(frame: number, frames: number): number {
-  const f = clamp01(frame / Math.max(1, frames - 1));
-  const knots: [number, number][] = [
-    [0, 0],
-    [0.55, FILM_END],
-    [0.8, EXIT_START],
-    [1, 1],
-  ];
-  for (let k = 1; k < knots.length; k++) {
-    const [f0, p0] = knots[k - 1] as [number, number];
-    const [f1, p1] = knots[k] as [number, number];
-    if (f <= f1) return p0 + ((f - f0) / (f1 - f0)) * (p1 - p0);
+export const FILM_KNOTS: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0.4, FILM_END],
+  [0.86, EXIT_START],
+  [1, 1],
+];
+/** Frames in the final film (both cuts). */
+export const FILM_FRAMES = 300;
+
+function piecewise(x: number, from: 0 | 1): number {
+  const to = from === 0 ? 1 : 0;
+  for (let k = 1; k < FILM_KNOTS.length; k++) {
+    const a = FILM_KNOTS[k - 1] as readonly [number, number];
+    const b = FILM_KNOTS[k] as readonly [number, number];
+    if (x <= b[from]) return a[to] + ((x - a[from]) / (b[from] - a[from])) * (b[to] - a[to]);
   }
   return 1;
+}
+
+export function filmProgress(frame: number, frames: number): number {
+  return piecewise(clamp01(frame / Math.max(1, frames - 1)), 0);
+}
+
+/** Page progress -> film frame (float; the scrubber rounds). Inverse of `filmProgress`. */
+export function filmFrame(p: number, frames: number): number {
+  return piecewise(clamp01(p), 1) * (frames - 1);
 }
 
 /** Seconds on the deterministic film clock (rain, flicker) for a frame. */
