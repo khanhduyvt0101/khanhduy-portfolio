@@ -105,6 +105,10 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   const room = createRoom({ walnut, leather, smudge, plate, rainNormal, rainMask }, o.part, high);
   scene.add(room.group);
+  // The lamp's shadow map is redrawn only on frames where something moved (see `tick`), not on idle or
+  // parallax-only frames.
+  room.lamp.shadow.autoUpdate = false;
+  room.lamp.shadow.needsUpdate = true;
   if (new URLSearchParams(location.search).has("envbg")) {
     scene.background = scene.environment;
     room.group.visible = false;
@@ -177,6 +181,8 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   iphone.screen.show(phoneIdle(clock, date), true);
   watch.screen.show(watchFace(clock, null), true);
 
+  // Compile every material's GPU pipeline before the first frame instead of stalling on it mid-animation.
+  await renderer.compileAsync(scene, camera).catch(() => undefined);
   const physics = await physicsP;
   let awakeUntil = performance.now() + 4000;
   const sound = createSound();
@@ -243,6 +249,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     cable.geometry = cableGeometry(l);
     physics?.setStatics([...deviceColliders(l), ...wallsFor(visibleDesk(camera, l.safe))]);
     dir?.relayout(turned);
+    room.lamp.shadow.needsUpdate = true;
     stage.wake(1);
   }
 
@@ -270,11 +277,22 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   let last = performance.now();
   let frame = 0;
   let first = true;
+  // Visible = at least 40% of the desk on screen; while the page scrolls the desk freezes unless something is moving,
+  // so the GPU stays free for the compositor and scrolling stays smooth.
   let visible = true;
-  const io = new IntersectionObserver(([e]) => {
-    visible = !!e?.isIntersecting;
-  });
+  const io = new IntersectionObserver(
+    ([e]) => {
+      visible = !!e && e.intersectionRatio >= 0.4;
+      if (visible) stage.wake(0.5);
+    },
+    { threshold: [0, 0.4] },
+  );
   io.observe(o.canvas);
+  let scrollingUntil = 0;
+  const onScroll = () => {
+    scrollingUntil = performance.now() + 180;
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
   const envScene = new URLSearchParams(location.search).has("envscene")
     ? (globalThis as { __envScene?: THREE.Scene }).__envScene
     : null;
@@ -298,8 +316,10 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     camera.position.copy(base.pos).add(new THREE.Vector3(par.x * 0.018, -par.y * 0.01, 0));
     camera.lookAt(base.target);
     // On demand: full rate while anything moves, a slow breath for the LED when idle.
+    if (!busy && t < scrollingUntil) return;
     const awake = moving || t < awakeUntil;
-    if (!awake && frame % (high ? 3 : 6) !== 0) return;
+    if (!awake && frame % (high ? 6 : 10) !== 0) return;
+    if (busy) room.lamp.shadow.needsUpdate = true;
     render();
     if (first) {
       first = false;
@@ -345,6 +365,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       ro.disconnect();
       io.disconnect();
       window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("scroll", onScroll);
       director.dispose();
       sound.setOn(false);
       renderer.dispose().catch(() => undefined);

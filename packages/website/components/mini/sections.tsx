@@ -29,7 +29,7 @@ export function SocialIcons({ className }: { className?: string }): ReactNode {
           aria-label="Email khanhduyvt0101@gmail.com"
           data-analytics-cta="contact:email"
           href="mailto:khanhduyvt0101@gmail.com"
-          title="Email"
+          data-tip="Email"
         >
           <Icon name="email" />
         </a>
@@ -42,7 +42,7 @@ export function SocialIcons({ className }: { className?: string }): ReactNode {
             href={href}
             rel="me noopener"
             target="_blank"
-            title={label}
+            data-tip={label}
           >
             <Icon name={icon} />
           </a>

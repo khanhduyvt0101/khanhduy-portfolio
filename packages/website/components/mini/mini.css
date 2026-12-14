@@ -140,9 +140,8 @@
   height: 44px;
   border-radius: 50%;
   border: 1px solid var(--line);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(16px) saturate(1.5);
-  backdrop-filter: blur(16px) saturate(1.5);
+  /* Solid tint, no backdrop blur: nine blurred circles over a live WebGL canvas re-blur on every frame. */
+  background: rgba(18, 20, 26, 0.72);
   color: var(--led);
   text-shadow: none;
   transition:

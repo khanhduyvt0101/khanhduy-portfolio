@@ -43,35 +43,21 @@ export function tileKit(
     normalScale: new THREE.Vector2(0.12, 0.12),
     envMapIntensity: 2.3,
   });
-  const glass = high
-    ? new THREE.MeshPhysicalMaterial({
-        color: 0xffffff,
-        metalness: 0,
-        roughness: 0.05,
-        transmission: 1,
-        thickness: TILE.glass * 0.7,
-        ior: 1.52,
-        clearcoat: 1,
-        clearcoatRoughness: 0.04,
-        clearcoatRoughnessMap: maps.smudge,
-        specularIntensity: 1,
-        // Thick low-iron glass: clear over the icon, a faint cool tint only along the long edge paths.
-        attenuationColor: new THREE.Color("#dcefea"),
-        attenuationDistance: 0.04,
-      })
-    : new THREE.MeshPhysicalMaterial({
-        color: 0xffffff,
-        metalness: 0,
-        roughness: 0.04,
-        transparent: true,
-        opacity: 0.14,
-        ior: 1.52,
-        specularIntensity: 1,
-        clearcoat: 1,
-        clearcoatRoughness: 0.04,
-        clearcoatRoughnessMap: maps.smudge,
-        depthWrite: false,
-      });
+  // Clear-coat glass on every tier: real transmission costs a second full scene pass every frame, and at this size the
+  // difference is invisible, while the extra pass made scrolling and the opening drop stutter.
+  const glass = new THREE.MeshPhysicalMaterial({
+    color: high ? new THREE.Color("#eef7f4") : 0xffffff,
+    metalness: 0,
+    roughness: 0.04,
+    transparent: true,
+    opacity: high ? 0.18 : 0.14,
+    ior: 1.52,
+    specularIntensity: 1,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
+    clearcoatRoughnessMap: maps.smudge,
+    depthWrite: false,
+  });
   const baseGeo = slab(squircle(s - 0.003, s - 0.003, 4.2), TILE.base, 0.0014, 3);
   baseGeo.translate(0, -TILE_H / 2, 0);
   const glassGeo = slab(squircle(s - 0.004, s - 0.004, 4.2), TILE.glass, 0.0034, 6);

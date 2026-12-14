@@ -2,8 +2,7 @@ import type { MiniApp } from "../apps.ts";
 import type { DayPart } from "../layout.ts";
 
 /**
- * What the screens show, drawn on 2D canvases: the display's wallpaper, a Mac window or a browser frame around the
- * app's real screenshot; the iPhone's lock screen or the app full-bleed; the Watch face. English only.
+ * What the screens show, drawn on 2D canvases: the display's wallpaper or the app's real screenshot in full screen; the iPhone's lock screen or the app full-bleed; the Watch face. English only.
  */
 
 const FONT = `-apple-system, "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif`;
@@ -118,64 +117,38 @@ function rounded(ctx: CanvasRenderingContext2D, x: number, y: number, w: number,
   ctx.roundRect(x, y, w, h, r);
 }
 
-/** A Mac window (or a browser window for web apps) holding the screenshot, centred on the wallpaper. */
-export function displayApp(app: MiniApp, shot: HTMLImageElement, part: DayPart, clock: string): HTMLCanvasElement {
+/** Source crops (in screenshot pixels) for screenshots whose art sits inside a frame. */
+const CROP: Record<string, [number, number, number, number]> = {
+  cafesignal: [44, 44, 872, 416],
+};
+
+/** The app in full screen (macOS full-screen mode: no menu bar, no window chrome): the real screenshot fills the
+ * whole display, cropped from the top like a full-screen window; the web app keeps a small BETA pill. */
+export function displayApp(app: MiniApp, shot: HTMLImageElement, part: DayPart, _clock: string): HTMLCanvasElement {
   const W = 1600;
   const H = 900;
   const { c, ctx } = canvas(W, H);
   wallpaper(ctx, W, H, part);
-  menuBar(ctx, W, app.label, clock);
-  const browser = app.boot === "browser";
-  const bar = browser ? 74 : 40;
-  const maxW = 1280;
-  const maxH = 760 - bar;
-  const s = Math.min(maxW / shot.naturalWidth, maxH / shot.naturalHeight);
-  const iw = Math.round(shot.naturalWidth * s);
-  const ih = Math.round(shot.naturalHeight * s);
-  const x = (W - iw) / 2;
-  const y = 30 + (H - 30 - ih - bar) / 2;
-  ctx.save();
-  ctx.shadowColor = "rgba(0,0,0,0.55)";
-  ctx.shadowBlur = 60;
-  ctx.shadowOffsetY = 24;
-  rounded(ctx, x, y, iw, ih + bar, 14);
-  ctx.fillStyle = "#1c1d22";
-  ctx.fill();
-  ctx.restore();
-  ctx.save();
-  rounded(ctx, x, y, iw, ih + bar, 14);
-  ctx.clip();
-  ctx.fillStyle = browser ? "#2a2b31" : "#26272c";
-  ctx.fillRect(x, y, iw, bar);
-  ctx.drawImage(shot, x, y + bar, iw, ih);
-  ctx.restore();
-  for (const [i, col] of ["#ff5f57", "#febc2e", "#28c840"].entries()) {
-    ctx.beginPath();
-    ctx.arc(x + 22 + i * 22, y + 20, 7, 0, Math.PI * 2);
-    ctx.fillStyle = col;
-    ctx.fill();
-  }
-  ctx.textBaseline = "middle";
-  if (browser) {
-    rounded(ctx, x + iw * 0.22, y + 40, iw * 0.56, 26, 13);
-    ctx.fillStyle = "#3a3b42";
-    ctx.fill();
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.font = `500 15px ${FONT}`;
-    ctx.textAlign = "center";
-    ctx.fillText(app.host, x + iw / 2, y + 53);
-    ctx.textAlign = "left";
-    rounded(ctx, x + iw * 0.78 + 12, y + 41, 52, 24, 12);
+  // Some screenshots carry a light frame around the art: crop to the art so it can fill the screen edge to edge.
+  const [sx, sy, sw, sh] = CROP[app.slug] ?? [0, 0, shot.naturalWidth, shot.naturalHeight];
+  const s = Math.max(W / sw, H / sh);
+  const iw = Math.round(sw * s);
+  const ih = Math.round(sh * s);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(shot, sx, sy, sw, sh, Math.round((W - iw) / 2), 0, iw, ih);
+  if (app.boot === "browser") {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowBlur = 16;
+    rounded(ctx, W - 116, 24, 84, 34, 17);
     ctx.fillStyle = app.tint;
     ctx.fill();
+    ctx.restore();
     ctx.fillStyle = "#14070d";
-    ctx.font = `700 13px ${FONT}`;
-    ctx.fillText("BETA", x + iw * 0.78 + 21, y + 53);
-  } else {
-    ctx.fillStyle = "rgba(255,255,255,0.7)";
-    ctx.font = `600 15px ${FONT}`;
+    ctx.font = `700 16px ${FONT}`;
     ctx.textAlign = "center";
-    ctx.fillText(app.label, x + iw / 2, y + 20);
+    ctx.textBaseline = "middle";
+    ctx.fillText("BETA", W - 74, 41);
     ctx.textAlign = "left";
   }
   return c;
