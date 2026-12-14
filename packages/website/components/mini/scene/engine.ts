@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import type { MiniApp } from "../apps.ts";
 import { type DayPart, type Layout, layoutFor, saigonClock } from "../layout.ts";
-import { pixelRatioFor, type Tier } from "../tier.ts";
+import { nextScale, pixelRatioFor, type Tier } from "../tier.ts";
 import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
@@ -14,7 +14,7 @@ import { displayIdle, phoneIdle, setDockIcons, watchFace } from "./screens.ts";
 import { blobShadow } from "./shapes.ts";
 import type { SoundFx } from "./sound.ts";
 import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
-import { cableGeometry, deviceColliders, glowTexture, visibleDesk, wallsFor } from "./util.ts";
+import { cableGeometry, deviceColliders, fenceSafe, glowTexture, visibleDesk, wallsFor } from "./util.ts";
 
 /**
  * The desk: renderer (WebGPU, WebGL2 fallback), scene, lights, devices and tiles, the loop and the public API the
@@ -28,6 +28,8 @@ export interface MiniOptions {
   apps: MiniApp[];
   /** App to boot first (deep link), else one is picked. */
   initial: string | null;
+  /** Draw with WebGL2 instead of WebGPU (`preferWebGL` in tier.ts: Safari, iOS, touch devices). */
+  webgl: boolean;
   /** Poster mode: empty desk, no physics (renders the server poster). */
   poster?: boolean;
   /** Effects (clacks, seat, boot chime); the page owns the audio. */
@@ -91,8 +93,7 @@ const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
 export async function createMini(o: MiniOptions): Promise<MiniController> {
   const high = o.tier === "high";
   const reduced = o.tier === "reduced";
-  const forceWebGL = new URLSearchParams(location.search).get("gl") === "webgl" || !("gpu" in navigator);
-  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL });
+  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
   // Physics loads in parallel with the renderer and the textures (it is the largest download). The first frame never
   // waits for it: the opening drop starts once it is ready (see `tick`).
   let physicsDone = false;
@@ -267,12 +268,14 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   let width = 0;
   let height = 0;
+  /** Dynamic resolution factor (see `tick`): fewer pixels when frames take longer than 20 ms. */
+  let scale = 1;
   const base = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
   function applyLayout() {
     const rect = o.canvas.getBoundingClientRect();
     width = Math.max(1, Math.round(rect.width));
     height = Math.max(1, Math.round(rect.height));
-    renderer.setPixelRatio(pixelRatioFor(o.tier, window.devicePixelRatio || 1, width, height));
+    renderer.setPixelRatio(pixelRatioFor(o.tier, window.devicePixelRatio || 1, width, height, scale));
     renderer.setSize(width, height, false);
     const l = layoutFor(width, height);
     const turned = l.portrait !== stage.layout.portrait;
@@ -313,7 +316,12 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     stage.wake(1);
   }
 
-  const statics = () => [...deviceColliders(stage.layout), ...wallsFor(visibleDesk(camera, stage.layout.safe))];
+  // The walls fence the tile-safe desk plus the Mac mini: on portrait phones the mini stands in front of the safe
+  // area (above the card), and a fence through it blocked every drag onto it and trapped popped tiles under the card.
+  const statics = () => [
+    ...deviceColliders(stage.layout),
+    ...wallsFor(visibleDesk(camera, fenceSafe(camera, stage.layout))),
+  ];
 
   let dir: Director | null = null;
   applyLayout();
@@ -356,6 +364,9 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   let raf = 0;
   let last = performance.now();
   let frame = 0;
+  /** Gaps between consecutive drawn frames (ms), for dynamic resolution; `drewLast` = the previous frame drew. */
+  const gaps: number[] = [];
+  let drewLast = false;
   let first = true;
   // The opening: the first frame (an empty desk, the same frame as the poster) fades in over the poster, and only
   // then, with physics ready, do the tiles drop. Timed on the clock, so it plays the same on every load.
@@ -383,10 +394,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   const tick = () => {
     raf = requestAnimationFrame(tick);
     const t = performance.now();
+    const gap = t - last;
     // Wall-clock time (a slow frame is caught up by physics, so the drop never slows down).
-    const dt = Math.min(0.1, (t - last) / 1000);
+    const dt = Math.min(0.1, gap / 1000);
     last = t;
     frame++;
+    const drew = drewLast;
+    drewLast = false;
     if (!visible || document.hidden) return;
     if (!begun && t >= beginAt && physicsDone) {
       begun = true;
@@ -400,11 +414,31 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     camera.position.copy(base.pos).add(new THREE.Vector3(par.x * 0.018, -par.y * 0.01, 0));
     camera.lookAt(base.target);
     // On demand: full rate while anything moves, a slow breath for the LED when idle.
-    if (!busy && t < scrollingUntil) return;
+    if (!busy && t < scrollingUntil) {
+      gaps.length = 0;
+      return;
+    }
     const awake = moving || first || t < awakeUntil;
     if (!awake && frame % (high ? 6 : 10) !== 0) return;
     if (busy) room.lamp.shadow.needsUpdate = true;
     render();
+    drewLast = true;
+    // Dynamic resolution: while frames draw back to back (an animation, not the idle breath), a median gap above
+    // 20 ms means the GPU cannot keep up at this size, so drop the pixel ratio a step. The median ignores one-off
+    // hitches (a shader compile, a texture upload); scrolling frames are left out (the compositor shares the GPU).
+    if (drew && begun && gap < 250 && t >= scrollingUntil) {
+      gaps.push(gap);
+      if (gaps.length >= 40) {
+        const median = gaps.sort((a, b) => a - b)[gaps.length >> 1] as number;
+        gaps.length = 0;
+        const next = nextScale(scale, median);
+        if (next !== scale) {
+          scale = next;
+          applyLayout();
+          if (debug) console.info(`mini: resolution scale ${scale} (median frame ${median.toFixed(1)} ms)`);
+        }
+      }
+    }
     if (first) {
       first = false;
       o.onFirstFrame();

@@ -23,16 +23,28 @@ function makeScreen(geometry: THREE.BufferGeometry, gain: number): Screen {
   let phase: "idle" | "down" | "up" = "idle";
   let t = 0;
   const apply = (p: number) => mat.color.setScalar(Math.max(0, p) * gain);
+  // One texture per screen, re-filled on each swap: replacing the texture (or dropping the map) rebuilt the
+  // material on every boot, a 50-150 ms hitch on phones right as the app appeared. An empty screen keeps the last
+  // image at zero power (black).
   const swap = (c: HTMLCanvasElement | null) => {
-    tex?.dispose();
-    tex = null;
-    if (c) {
+    if (!c) return;
+    if (!tex) {
       tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 8;
+      mat.map = tex;
+      mat.needsUpdate = true;
+      return;
     }
-    mat.map = tex;
-    mat.needsUpdate = true;
+    if (tex.image !== c) {
+      const old = tex.image as HTMLCanvasElement;
+      // A different size needs new GPU storage; the same size is a plain re-upload.
+      if (old.width !== c.width || old.height !== c.height) {
+        tex.dispose();
+      }
+      tex.image = c;
+    }
+    tex.needsUpdate = true;
   };
   return {
     mesh,

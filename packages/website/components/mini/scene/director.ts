@@ -53,6 +53,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
   const hit = new THREE.Vector3();
   const tmpP = new THREE.Vector3();
   const tmpQ = new THREE.Quaternion();
+  const ndcY = new THREE.Vector3();
   let seq: Seq | null = null;
   let booted: string | null = null;
   let held: { i: number; id: number; t: number; x: number; y: number; moved: boolean; touch: boolean } | null = null;
@@ -443,6 +444,18 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
             world.speed(b) < 0.2
           )
             dockIndex(i);
+          // One that comes to rest in front of the tile-safe area (on portrait phones: under the card) hops back
+          // onto the mat, so no tile is ever lost behind the card.
+          else if (
+            b.mode === "free" &&
+            tmpP.y < MINI_TOP &&
+            world.speed(b) < 0.03 &&
+            (!b.lastClack || now - b.lastClack > 900) &&
+            ndcY.copy(tmpP).project(camera).y < s.layout.safe.bottom - 0.03
+          ) {
+            b.lastClack = now;
+            popOff(i);
+          }
         });
       }
       // Shadows, glow and the LED.

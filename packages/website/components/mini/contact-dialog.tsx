@@ -9,6 +9,39 @@ import { CONTACT_LIMITS, CONTACT_TOPICS } from "~/lib/contact.ts";
  * messages sent faster than a person could type them. Typed text survives closing, reopening and errors.
  */
 
+/**
+ * Keeps the open sheet inside the visible part of the page. iOS Safari lays the modal out against the layout viewport
+ * and slides the keyboard over it, which hid the bottom of the form and the Send button; here the sheet's bottom
+ * margin and height follow `visualViewport` (CSS `--kb`, `--vvh`, read in footer.css) and the focused field stays in
+ * view. Returns the clean-up.
+ */
+function followViewport(d: HTMLDialogElement): () => void {
+  const vv = window.visualViewport;
+  if (!vv) return () => {};
+  let raf = 0;
+  const update = () => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => {
+      const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      if (kb > 0) d.style.setProperty("--kb", `${kb}px`);
+      else d.style.removeProperty("--kb");
+      d.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+      const field = document.activeElement;
+      if (kb > 0 && field instanceof HTMLElement && d.contains(field)) field.scrollIntoView({ block: "nearest" });
+    });
+  };
+  update();
+  vv.addEventListener("resize", update);
+  vv.addEventListener("scroll", update);
+  return () => {
+    cancelAnimationFrame(raf);
+    vv.removeEventListener("resize", update);
+    vv.removeEventListener("scroll", update);
+    d.style.removeProperty("--kb");
+    d.style.removeProperty("--vvh");
+  };
+}
+
 type State = { kind: "idle" } | { kind: "sending" } | { kind: "sent" } | { kind: "error"; message: string };
 
 const FAILED = "Couldn't send. Please email me instead.";
@@ -19,6 +52,8 @@ export function ContactDialog(): ReactNode {
   const opener = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const openedAt = useRef(0);
+  const scrollAt = useRef(0);
+  const stopViewport = useRef<() => void>(() => {});
   const [state, setState] = useState<State>({ kind: "idle" });
   const [message, setMessage] = useState("");
   const sent = useRef(false);
@@ -29,8 +64,12 @@ export function ContactDialog(): ReactNode {
     if (!d || d.open) return;
     openedAt.current = Date.now();
     if (state.kind !== "sending") setState({ kind: "idle" });
+    scrollAt.current = window.scrollY;
     d.showModal();
-    // Start in the first empty field (the browser would focus the close button).
+    stopViewport.current = followViewport(d);
+    // Start in the first empty field (the browser would focus the close button). Not on touch screens: the keyboard
+    // would jump up while the sheet slides in and cover half of it; there the visitor taps the field they want.
+    if (matchMedia("(pointer: coarse)").matches) return;
     const first = [...d.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[required], textarea")].find(
       (field) => !field.value,
     );
@@ -39,7 +78,12 @@ export function ContactDialog(): ReactNode {
   /** After any close (button, backdrop, Esc): focus back on the opener; a sent message leaves a fresh form. */
   const afterClose = useRef(() => {});
   afterClose.current = () => {
-    opener.current?.focus();
+    stopViewport.current();
+    stopViewport.current = () => {};
+    // iOS scrolls the page under the sheet to bring a focused field above the keyboard: put the page back.
+    opener.current?.focus({ preventScroll: true });
+    if (Math.abs(window.scrollY - scrollAt.current) > 1)
+      window.scrollTo({ top: scrollAt.current, behavior: "instant" });
     if (!sent.current) return;
     sent.current = false;
     form.current?.reset();
@@ -59,7 +103,10 @@ export function ContactDialog(): ReactNode {
     // Esc closes natively; the close event then runs the same clean-up (a second run is harmless).
     const onClose = () => afterClose.current();
     d.addEventListener("close", onClose);
-    return () => d.removeEventListener("close", onClose);
+    return () => {
+      d.removeEventListener("close", onClose);
+      stopViewport.current();
+    };
   }, []);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {

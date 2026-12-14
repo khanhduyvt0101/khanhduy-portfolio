@@ -38,6 +38,20 @@ export function visibleDesk(camera: THREE.Camera, safe: Layout["safe"]): THREE.V
   ];
 }
 
+/** Mac mini footprint half size (m) and the room a tile needs in front of it to pop off. */
+const MINI_HALF = 0.0635;
+const POP_ROOM = 0.03;
+
+/**
+ * The box the invisible walls follow: the tile-safe area, pulled down where needed so the Mac mini and a tile popping
+ * off it stand inside. On portrait phones the mini sits in front of the safe area (just above the card); walls along
+ * the safe line alone stopped every drag short of the mini and kept popped tiles trapped in front of it, under the card.
+ */
+export function fenceSafe(camera: THREE.Camera, l: Layout): Layout["safe"] {
+  const front = new THREE.Vector3(l.mini.x, 0, l.mini.z + MINI_HALF + POP_ROOM).project(camera);
+  return { ...l.safe, bottom: Math.max(-0.98, Math.min(l.safe.bottom, front.y)) };
+}
+
 /** Places on the visible desk that are clear of the devices (where tiles land and pop off to). */
 export function freeSpot(corners: THREE.Vector3[], l: Layout, rand: () => number, margin = 0.07): THREE.Vector3 {
   const [nl, nr, fr, fl] = corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];

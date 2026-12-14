@@ -6,7 +6,7 @@ import { type DayPart, shareCaption } from "./layout.ts";
 import type { MiniController } from "./scene/engine.ts";
 import { createSound, type Sound } from "./scene/sound.ts";
 import { AppCard, AppList, MiniFooter, SocialIcons } from "./sections.tsx";
-import { pickTier, type Tier } from "./tier.ts";
+import { pickTier, preferWebGL, type Tier } from "./tier.ts";
 
 /**
  * "Mini": Khanh Duy's desk at night in Saigon. Seven glass-and-aluminium app tiles lie on the mat; drop one on the
@@ -90,6 +90,13 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           m.createMini({
             canvas,
             tier: t,
+            webgl: preferWebGL({
+              search: location.search,
+              userAgent: navigator.userAgent,
+              maxTouchPoints: navigator.maxTouchPoints || 0,
+              coarse: matchMedia("(pointer: coarse)").matches,
+              webgpu: "gpu" in navigator,
+            }),
             part,
             apps: miniApps,
             initial: appBySlug(hash) ? hash : null,

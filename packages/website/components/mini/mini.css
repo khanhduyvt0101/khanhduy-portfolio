@@ -33,6 +33,8 @@
 .stage {
   -webkit-user-select: none;
   user-select: none;
+  /* No long-press callout (save image, look up) on the desk. */
+  -webkit-touch-callout: none;
   position: relative;
   height: 100svh;
   min-height: 360px;
