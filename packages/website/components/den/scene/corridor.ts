@@ -132,7 +132,8 @@ export function createCorridor(renderer: THREE.WebGLRenderer, tex: SceneTextures
 
   // The exit at the far end (dawn white-out) and the dark wall behind the way in.
   // It only lights up as the camera nears the end: seen from the bays it would bloom into a white blob.
-  const exitMat = new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false, fog: false });
+  // Fogged, so from far away it dissolves into the haze instead of a black rectangle.
+  const exitMat = new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false, fog: true });
   const exit = new THREE.Mesh(new THREE.PlaneGeometry(hw * 2, H), exitMat);
   exit.position.set(0, H / 2, exitZ - 0.6);
   const back = new THREE.Mesh(new THREE.PlaneGeometry(hw * 2, H), darkAlu);

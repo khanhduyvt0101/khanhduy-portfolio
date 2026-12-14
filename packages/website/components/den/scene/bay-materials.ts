@@ -10,10 +10,12 @@ export const SCREEN_ALPHA = 4;
 const vert = /* glsl */ `
 varying vec2 vUv;
 varying float vDepth;
+varying float vFacing;
 void main() {
   vUv = uv;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vDepth = -mv.z;
+  vFacing = abs(dot(normalize(normalMatrix * normal), normalize(-mv.xyz)));
   gl_Position = projectionMatrix * mv;
 }`;
 
@@ -105,7 +107,7 @@ export function shaftMaterial(color: THREE.Color, intensity: number, seed: numbe
     vertexShader: vert,
     fragmentShader: /* glsl */ `
 uniform vec3 uColor; uniform float uIntensity; uniform float uSeed; uniform float uTime;
-varying vec2 vUv; varying float vDepth;
+varying vec2 vUv; varying float vDepth; varying float vFacing;
 float n1(float x) { return fract(sin(x * 91.7 + uSeed) * 43758.5); }
 void main() {
   float u = vUv.x;
@@ -113,6 +115,8 @@ void main() {
   float side = pow(max(sin(3.14159 * u), 0.0), 1.6);
   float fall = pow(clamp(vUv.y, 0.0, 1.0), 1.4);
   float near = smoothstep(1.6, 4.5, vDepth);
+  // Seen edge-on a sheet would read as a bright streak: it fades out instead.
+  near *= smoothstep(0.12, 0.55, vFacing);
   float dust = 0.85 + 0.15 * sin(vUv.y * 40.0 + uTime * 0.6 + u * 9.0);
   gl_FragColor = vec4(uColor * uIntensity * slat * side * fall * near * dust, 0.0);
 }`,

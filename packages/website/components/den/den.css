@@ -352,3 +352,16 @@
     opacity: 0;
   }
 }
+
+/* Touch targets: every link on the page is at least 44 x 44 px. */
+.den footer a,
+.den h2 a,
+.den-exit a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+}
+.den footer ul {
+  gap: 0;
+}
