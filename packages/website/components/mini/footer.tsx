@@ -2,11 +2,12 @@ import "./footer.css";
 import { type ReactNode, useEffect, useState } from "react";
 import { developerProjects } from "~/lib/profile.ts";
 import { miniApps } from "./apps.ts";
+import { ContactDialog } from "./contact-dialog.tsx";
 
 /**
- * The footer: a contact call to action (mail link + copy), the apps, the other work and the time in Ho Chi Minh City,
- * then the signature bar. Server-rendered; only the clock and the copy button need
- * JavaScript. No socials here: they live in the hero.
+ * The footer: a contact call to action (contact form dialog, mail link + copy), the apps, the other work and the time in Ho Chi Minh City,
+ * then the signature bar. Server-rendered; only the clock, the copy button and the
+ * contact form need JavaScript. No socials here: they live in the hero.
  */
 
 const email = "khanhduyvt0101@gmail.com";
@@ -117,6 +118,7 @@ export function MiniFooter({ now: served }: { now: number }): ReactNode {
             Have an idea? <span>Let's talk.</span>
           </h2>
           <div className="foot-mail-row">
+            <ContactDialog />
             <a className="foot-mail" data-analytics-cta="contact:Email" href={`mailto:${email}`}>
               {email}
             </a>

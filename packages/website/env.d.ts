@@ -6,5 +6,7 @@ declare namespace Cloudflare {
   interface Env {
     /** shared secret of the first-party ingest path `/k/*` (watch holds the same value); unset = the path answers 503 */
     WATCH_PROXY_SECRET?: string;
+    /** server key of app `khanhduy-portfolio` on the kit feedback service (contact form, `POST /api/contact`); unset = the form answers "Couldn't send" */
+    FEEDBACK_SERVER_KEY?: string;
   }
 }
