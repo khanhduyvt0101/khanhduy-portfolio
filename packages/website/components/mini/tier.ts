@@ -39,6 +39,12 @@ export function pickTier(f: TierInput): Tier {
 /** Device pixel ratio the canvas renders at; `scale` is the dynamic resolution factor (1 = full). */
 export function pixelRatioFor(tier: Tier, dpr: number, width: number, height: number, scale = 1): number {
   const big = width * height > 2_600_000;
+  // Phones: a 3x screen held 30 cm from the eye shows anything under 2x as soft (owner: "blurry on the phone").
+  // A phone canvas at 2x is ~1.2M pixels, about what a laptop draws at 1x, so it stays cheap; dynamic resolution
+  // never takes it below 1.5x.
+  if (Math.min(width, height) < 600) {
+    return Math.max(Math.min(dpr, PHONE_MIN_RATIO), Math.min(dpr, PHONE_RATIO) * scale);
+  }
   // Fill rate is the cost that scales: 1.5x is visually indistinguishable on this dark, depth-of-field scene.
   const cap = tier === "high" ? Math.min(dpr, big ? 1.25 : 1.5) : Math.min(dpr, big ? 1 : 1.25);
   return Math.max(Math.min(dpr, MIN_RATIO), cap * scale);
@@ -46,6 +52,9 @@ export function pixelRatioFor(tier: Tier, dpr: number, width: number, height: nu
 
 /** Lowest pixel ratio dynamic resolution goes down to. */
 export const MIN_RATIO = 0.75;
+/** Phone canvas pixel ratio, and the lowest dynamic resolution takes it to. */
+export const PHONE_RATIO = 2;
+export const PHONE_MIN_RATIO = 1.5;
 
 /**
  * Dynamic resolution: given the median time between frames that were all drawn (ms), the next resolution scale.

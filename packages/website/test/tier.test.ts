@@ -46,15 +46,19 @@ test("phones always get the low tier, even when they report a WebGPU path and 8 
   expect(pickTier({ ...base, webgl2: false, webgpu: false })).toBe("none");
 });
 
-test("the canvas pixel ratio is capped (1.25 low, 1.5 high) and dynamic resolution scales it down", () => {
-  expect(pixelRatioFor("low", 3, 402, 714)).toBe(1.25);
+test("the canvas pixel ratio: phones 2x (floor 1.5x), larger screens capped 1.25 low / 1.5 high, dynamic resolution scales it down", () => {
+  // Phones render sharp: 2x, never below 1.5x (or the screen's own ratio when that is lower).
+  expect(pixelRatioFor("low", 3, 402, 714)).toBe(2);
+  expect(pixelRatioFor("low", 3, 844, 390)).toBe(2);
+  expect(pixelRatioFor("low", 3, 402, 714, 0.85)).toBe(1.7);
+  expect(pixelRatioFor("low", 3, 402, 714, 0.5)).toBe(1.5);
+  expect(pixelRatioFor("low", 1, 402, 714, 0.5)).toBe(1);
   expect(pixelRatioFor("high", 3, 1024, 1366)).toBe(1.5);
   expect(pixelRatioFor("high", 2, 2560, 1440)).toBe(1.25);
   expect(pixelRatioFor("low", 1, 1280, 800)).toBe(1);
-  expect(pixelRatioFor("low", 3, 402, 714, 0.85)).toBeCloseTo(1.0625);
-  // Never below 0.75 (or the screen's own ratio when that is lower).
-  expect(pixelRatioFor("low", 3, 402, 714, 0.5)).toBe(0.75);
-  expect(pixelRatioFor("low", 0.5, 402, 714, 0.5)).toBe(0.5);
+  // Larger screens never below 0.75 (or the screen's own ratio when that is lower).
+  expect(pixelRatioFor("low", 2, 1280, 800, 0.5)).toBe(0.75);
+  expect(pixelRatioFor("low", 0.5, 1280, 800, 0.5)).toBe(0.5);
 });
 
 test("dynamic resolution steps down only when the median frame is slower than 20 ms", () => {
