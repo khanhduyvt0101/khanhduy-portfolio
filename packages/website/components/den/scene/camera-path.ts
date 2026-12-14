@@ -74,13 +74,14 @@ const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 /** Room: the hero framing, then the push-in that ends inside the LED at `led`. */
 export function roomPath(led: V3, portrait: boolean): KeyedPath {
-  const hero: V3 = portrait ? [0.22, 0.12, 0.66] : [0.27, 0.098, 0.43];
-  const heroTarget: V3 = portrait ? [0.0, 0.16, -0.1] : [0.0, 0.072, -0.08];
+  // Three-quarter from front right and a little above: the lid, the right side and the front ports all read.
+  const hero: V3 = portrait ? [0.29, 0.21, 0.56] : [0.34, 0.165, 0.35];
+  const heroTarget: V3 = portrait ? [-0.005, 0.085, -0.06] : [-0.012, 0.05, -0.035];
   const fov = portrait ? 46 : 30;
   return new KeyedPath([
     { u: 0, pos: add(hero, [0.012, 0.004, 0.02]), target: heroTarget, fov },
     { u: 0.4, pos: hero, target: heroTarget, fov },
-    { u: 0.64, pos: portrait ? [0.12, 0.08, 0.3] : [0.13, 0.055, 0.25], target: [0.03, 0.016, 0.03], fov: fov - 2 },
+    { u: 0.64, pos: portrait ? [0.15, 0.1, 0.33] : [0.14, 0.075, 0.25], target: [0.03, 0.018, 0.03], fov: fov - 2 },
     { u: 0.84, pos: add(led, [0.001, 0.0015, 0.06]), target: led, fov: fov - 4 },
     { u: 1, pos: add(led, [0, 0, 0.0012]), target: add(led, [0, 0, -0.2]), fov: fov - 6 },
   ]);
@@ -114,8 +115,8 @@ export function corridorPath(portrait: boolean): KeyedPath {
 export function dawnPath(portrait: boolean): KeyedPath {
   const fov = portrait ? 50 : 34;
   return new KeyedPath([
-    { u: 0, pos: [0.0, 0.032, -0.072], target: [0.0, 0.2, -0.78], fov },
-    { u: 0.5, pos: [0.02, 0.12, -0.2], target: [0.0, 0.5, -0.78], fov },
-    { u: 1, pos: [0.06, 0.3, -0.38], target: [0.02, 0.62, -0.8], fov: fov - 4 },
+    { u: 0, pos: [0.0, 0.032, -0.072], target: [0.0, 0.16, -0.55], fov },
+    { u: 0.5, pos: [0.03, 0.1, -0.16], target: [0.0, 0.36, -0.55], fov },
+    { u: 1, pos: [0.08, 0.2, -0.27], target: [0.02, 0.42, -0.56], fov: fov - 4 },
   ]);
 }

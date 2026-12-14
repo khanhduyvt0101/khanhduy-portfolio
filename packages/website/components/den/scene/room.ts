@@ -3,113 +3,51 @@ import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLigh
 import type { SceneTextures } from "./assets.ts";
 import { createMacMini, LED_LOCAL, type MacMini, MINI } from "./mac-mini.ts";
 import { createRainGlass } from "./rain-glass.ts";
-import { beadBlastMaps, contactShadow, type WindowLayer } from "./textures.ts";
+import { envScene } from "./room-env.ts";
+import { beadBlastMaps, deskRoughness, squircleShadow, type WindowLayer } from "./textures.ts";
 
 /**
- * The room: a walnut desk, the Mac mini and its one cable, a dark wall with a rainy window onto the city. The city
- * is its own scene (three layered planes = real parallax) rendered before the room into `outsideTarget`, which the
- * rain glass refracts. Saigon is only light here: the window, its reflections on the metal and the wet desk.
+ * The room: a walnut desk against a rainy window, the Mac mini and its one cable. The city is its own scene (the
+ * three W1 layers on planes at real depths = real parallax), rendered before the room into `outsideTarget`, which
+ * the rain glass refracts. Saigon is only light here: the window, its reflection in the metal and on the desk.
+ *
+ * The desk reflection is a real planar mirror: the room is rendered once more flipped about the desk top (same
+ * camera, so it lines up per pixel with the frame and its depth of field) into `reflTarget`, and the desk reads it
+ * through its own roughness (a blurrier mip where the finish is duller) and Fresnel.
  */
 
-export const WINDOW = { x0: -0.95, x1: 0.95, y0: 0.14, y1: 1.24, z: -0.78 } as const;
+export const WINDOW = { x0: -1.1, x1: 1.1, y0: 0.035, y1: 1.15, z: -0.55 } as const;
 export const LED_COLOR = new THREE.Color("#4dff7a");
 
 export interface Room {
   scene: THREE.Scene;
-  outside: THREE.Scene;
-  outsideTarget: THREE.WebGLRenderTarget;
   mini: MacMini;
   ledWorld: THREE.Vector3;
   /** Light levels for this frame: LED power, city/room light, night (0) or dawn (1), clock seconds. */
   update(s: { led: number; ambient: number; dawn: boolean; time: number }): void;
+  /** Renders the room (outside, desk reflection, room) for one camera sample into `target`. */
+  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, target: THREE.WebGLRenderTarget): void;
   setSize(w: number, h: number): void;
   dispose(): void;
 }
 
-function layerPlane(tex: THREE.Texture, w: number, h: number, y: number, z: number, x = 0, gain = 1) {
+/** An image layer outside, sized so all three line up as one plate from the hero eye (`k` = width per metre). */
+function layerPlane(tex: THREE.Texture, z: number, gain: number, eye: THREE.Vector3, k = 2.3) {
+  const d = eye.z - z;
+  const w = k * d;
   const m = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
   m.color.setScalar(gain);
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
-  mesh.position.set(x, y, z);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, w * (9 / 16)), m);
+  mesh.position.set(eye.x, eye.y + d * 0.06, z);
   return mesh;
 }
 
-/** Environment for reflections: dark room, the window as a big emissive panel, a faint ceiling bounce. */
-function envScene(tex: Record<WindowLayer, THREE.Texture>, dawn: boolean): THREE.Scene {
-  const s = new THREE.Scene();
-  s.background = new THREE.Color(dawn ? 0x0d0f14 : 0x020203);
-  const w = WINDOW.x1 - WINDOW.x0;
-  const h = WINDOW.y1 - WINDOW.y0;
-  const cy = (WINDOW.y0 + WINDOW.y1) / 2;
-  const gain = dawn ? 3 : 2.4;
-  for (const [layer, z] of [
-    ["far", WINDOW.z - 0.05],
-    ["mid", WINDOW.z - 0.03],
-    ["near", WINDOW.z - 0.01],
-  ] as const) {
-    const p = layerPlane(tex[layer], w, h, cy, z);
-    (p.material as THREE.MeshBasicMaterial).color.setScalar(gain);
-    s.add(p);
-  }
-  // Ceiling bounce and a dim strip from the door behind the camera: gives the lid a gradient to reflect.
-  const bounce = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.4, 1.6),
-    new THREE.MeshBasicMaterial({
-      color: dawn ? new THREE.Color(0.5, 0.55, 0.7) : new THREE.Color(0.16, 0.15, 0.2),
-      side: THREE.DoubleSide,
-    }),
-  );
-  bounce.rotation.x = Math.PI / 2;
-  bounce.position.set(0, 1.6, 0);
-  const door = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.5, 1.2),
-    new THREE.MeshBasicMaterial({ color: dawn ? 0x2a2a30 : 0x1a120c, side: THREE.DoubleSide }),
-  );
-  door.position.set(-0.8, 0.7, 2.2);
-  // The room behind the camera, faintly lit by the window: keeps the front faces dark grey, not void.
-  const backWall = new THREE.Mesh(
-    new THREE.PlaneGeometry(4, 2.4),
-    new THREE.MeshBasicMaterial({
-      color: dawn ? new THREE.Color(0.3, 0.3, 0.36) : new THREE.Color(0.09, 0.07, 0.06),
-      side: THREE.DoubleSide,
-    }),
-  );
-  backWall.position.set(0, 0.8, 1.8);
-  // A tall soft strip off to the right (a lit doorway): the long specular streak down the corners.
-  const strip = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.25, 1.6),
-    new THREE.MeshBasicMaterial({
-      color: dawn ? new THREE.Color(2.4, 2.4, 2.6) : new THREE.Color(1.8, 1.25, 0.85),
-      side: THREE.DoubleSide,
-    }),
-  );
-  strip.position.set(1.4, 0.7, 0.9);
-  strip.lookAt(0, 0.1, 0);
-  // Neon spill from below the window (signs in the alley).
-  const neon = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.4, 0.08),
-    new THREE.MeshBasicMaterial({ color: dawn ? new THREE.Color(0.3, 0.3, 0.35) : new THREE.Color(4, 0.6, 1.4) }),
-  );
-  neon.position.set(0.2, WINDOW.y0 + 0.05, WINDOW.z - 0.02);
-  // Neon bounce on the walls around: coloured streaks for the sides of the machine.
-  const bands: [number, number, number, THREE.Color][] = dawn
-    ? []
-    : [
-        [-1.3, 0.35, 0.2, new THREE.Color(2.2, 0.25, 0.9)],
-        [1.5, 0.25, -0.3, new THREE.Color(0.2, 1.8, 1.7)],
-        [-0.6, 0.2, 1.7, new THREE.Color(1.6, 0.7, 0.2)],
-      ];
-  for (const [x, y, z, c] of bands) {
-    const b = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.9, 0.12),
-      new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide }),
-    );
-    b.position.set(x, y, z);
-    b.lookAt(0, 0.03, 0);
-    s.add(b);
-  }
-  s.add(bounce, door, neon, backWall, strip);
-  return s;
+function mipTarget(): THREE.WebGLRenderTarget {
+  return new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType,
+    generateMipmaps: true,
+    minFilter: THREE.LinearMipmapLinearFilter,
+  });
 }
 
 export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): Room {
@@ -117,10 +55,17 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
 
-  // Reflections: one PMREM per time of day, switched at the white-out cut.
+  // Reflections: one PMREM per time of day from the real stills, switched at the white-out cut.
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envNight = pmrem.fromScene(envScene(tex.window.night, false), 0.02, 0.05, 50);
-  const envDawn = pmrem.fromScene(envScene(tex.window.dawn, true), 0.02, 0.05, 50);
+  const envOf = (layers: Record<WindowLayer, THREE.Texture>, dawn: boolean) =>
+    pmrem.fromScene(
+      envScene({ window: layers, walnut: tex.walnut, worlds: tex.worlds, dawn, rect: WINDOW }),
+      0,
+      0.05,
+      50,
+    );
+  const envNight = envOf(tex.window.night, false);
+  const envDawn = envOf(tex.window.dawn, true);
   pmrem.dispose();
   scene.environment = envNight.texture;
 
@@ -129,30 +74,59 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   scene.add(mini.group);
   const ledWorld = LED_LOCAL.clone();
 
-  // Contact shadow: the foot is inset, so the gap under the body reads dark.
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(MINI.size * 1.55, MINI.size * 1.55),
-    new THREE.MeshBasicMaterial({ map: contactShadow(), transparent: true, depthWrite: false, color: 0x000000 }),
-  );
-  (shadow.material as THREE.MeshBasicMaterial).alphaMap = (shadow.material as THREE.MeshBasicMaterial).map;
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.0004;
-  scene.add(shadow);
+  // Grounding: a tight contact line under the foot gap and a soft AO ring a few centimetres out.
+  const shadows: THREE.Mesh[] = [];
+  for (const [plane, blur, opacity, size] of [
+    [0.2, 0.0025, 0.95, MINI.size * 0.98],
+    [0.42, 0.028, 0.75, MINI.size * 1.04],
+  ] as const) {
+    const t = squircleShadow(size, plane, blur, opacity);
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(plane, plane),
+      // The shadow is black with its shape in the alpha channel: `map` (alphaMap would read G = 0).
+      new THREE.MeshBasicMaterial({ color: 0x000000, map: t, transparent: true, depthWrite: false }),
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = 0.0003 + shadows.length * 0.0001;
+    m.renderOrder = 1;
+    shadows.push(m);
+    scene.add(m);
+  }
 
-  // Desk: walnut with a satin clear coat that catches the window and the LED.
-  tex.walnut.repeat.set(3, 1.5);
-  const desk = new THREE.Mesh(
-    new THREE.BoxGeometry(2.6, 0.04, 1.3),
-    new THREE.MeshPhysicalMaterial({
-      map: tex.walnut,
-      color: 0x6a5a52,
-      roughness: 0.55,
-      clearcoat: 0.6,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: 0.9,
-    }),
-  );
-  desk.position.set(0, -0.02, -0.13);
+  // Desk: real walnut (D1), oiled finish with patchy roughness, reading the planar reflection.
+  const reflTarget = mipTarget();
+  const viewRes = new THREE.Vector2(1, 1);
+  const deskRough = deskRoughness();
+  deskRough.repeat.set(2, 1);
+  tex.walnut.repeat.set(2.2, 1.1);
+  const deskMat = new THREE.MeshPhysicalMaterial({
+    map: tex.walnut,
+    color: 0xa08a7c,
+    roughness: 1,
+    roughnessMap: deskRough,
+    envMapIntensity: 0.6,
+  });
+  const reflUniforms = { tRefl: { value: reflTarget.texture }, uViewRes: { value: viewRes }, uRefl: { value: 1.8 } };
+  deskMat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, reflUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("void main() {", "uniform sampler2D tRefl;\nuniform vec2 uViewRes;\nuniform float uRefl;\nvoid main() {")
+      .replace(
+        "#include <opaque_fragment>",
+        `{
+  vec2 ruv = gl_FragCoord.xy / uViewRes;
+  float rough = clamp(roughnessFactor, 0.0, 1.0);
+  vec3 refl = textureLod(tRefl, ruv, mix(0.3, 4.5, rough)).rgb;
+  float cosv = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  float fres = 0.04 + 0.96 * pow(1.0 - cosv, 5.0);
+  outgoingLight = outgoingLight * (1.0 - fres) + refl * fres * uRefl * mix(1.0, 0.45, rough);
+}
+#include <opaque_fragment>`,
+      );
+  };
+  deskMat.customProgramCacheKey = () => "den-desk-refl";
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.04, 1.2), deskMat);
+  desk.position.set(0, -0.02, WINDOW.z + 0.6);
   desk.receiveShadow = true;
   scene.add(desk);
 
@@ -162,15 +136,15 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
       [0.018, 0.014, -0.0625],
       [0.02, 0.011, -0.085],
       [0.035, 0.0025, -0.13],
-      [0.14, 0.0025, -0.26],
-      [0.4, 0.0025, -0.38],
-      [0.75, 0.0025, -0.5],
-      [1.05, -0.02, -0.56],
+      [0.14, 0.0025, -0.24],
+      [0.4, 0.0025, -0.33],
+      [0.75, 0.0025, -0.42],
+      [1.32, -0.02, -0.47],
     ].map(([x, y, z]) => new THREE.Vector3(x, y, z)),
   );
   const cable = new THREE.Mesh(
     new THREE.TubeGeometry(cablePath, 160, 0.0024, 12, false),
-    new THREE.MeshPhysicalMaterial({ color: 0x18181a, roughness: 0.42, clearcoat: 0.3, clearcoatRoughness: 0.4 }),
+    new THREE.MeshPhysicalMaterial({ color: 0x1a1a1c, roughness: 0.42, clearcoat: 0.3, clearcoatRoughness: 0.4 }),
   );
   cable.castShadow = true;
   const plug = new THREE.Mesh(
@@ -188,10 +162,10 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
     m.position.set(x, y, WINDOW.z - 0.05);
     scene.add(m);
   };
-  wall(6, 2, 0, WINDOW.y0 - 1);
-  wall(6, 2, 0, WINDOW.y1 + 1);
-  wall(2, 1.2, WINDOW.x0 - 1, 0.7);
-  wall(2, 1.2, WINDOW.x1 + 1, 0.7);
+  wall(8, 2, 0, WINDOW.y0 - 1);
+  wall(8, 2, 0, WINDOW.y1 + 1);
+  wall(3, 1.2, WINDOW.x0 - 1.5, 0.6);
+  wall(3, 1.2, WINDOW.x1 + 1.5, 0.6);
   const frameMat = new THREE.MeshPhysicalMaterial({ color: 0x111215, metalness: 0.8, roughness: 0.35 });
   const ww = WINDOW.x1 - WINDOW.x0;
   const wh = WINDOW.y1 - WINDOW.y0;
@@ -201,37 +175,38 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
     [ww + 0.06, 0.035, 0, WINDOW.y1],
     [0.035, wh, WINDOW.x0, cy],
     [0.035, wh, WINDOW.x1, cy],
-    [0.03, wh, 0.18, cy],
+    [0.03, wh, -0.42, cy],
   ] as const) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.05), frameMat);
     m.position.set(x, y, WINDOW.z + 0.01);
     scene.add(m);
   }
 
-  // Outside: three layers at real depths; rendered alone into outsideTarget.
+  // Outside: the three layers at real depths (wires 2.6 m, shophouses 11 m, skyline 90 m out), lined up from the
+  // hero eye; rendered alone into outsideTarget. Night and dawn sets crossfade at the exit.
   const outside = new THREE.Scene();
   outside.background = new THREE.Color(0x000000);
+  const eye = new THREE.Vector3(0.1, 0.35, 0.4);
   const layersOf = (t: Record<WindowLayer, THREE.Texture>) => [
-    layerPlane(t.far, 240, 120, 22, -90, 0, 2.2),
-    layerPlane(t.mid, 30, 15, 2.6, -11, 0, 2.6),
-    layerPlane(t.near, 7, 3.5, 1.2, -2.6, 0, 2.2),
+    layerPlane(t.far, -90, 1, eye),
+    layerPlane(t.mid, -11, 1, eye),
+    layerPlane(t.near, -2.6, 1, eye),
   ];
   const night = layersOf(tex.window.night);
   const dawnLayers = layersOf(tex.window.dawn);
+  night.forEach((m, i) => (m.renderOrder = i));
+  dawnLayers.forEach((m, i) => (m.renderOrder = i));
   outside.add(...night, ...dawnLayers);
-  const outsideTarget = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType,
-    generateMipmaps: true,
-    minFilter: THREE.LinearMipmapLinearFilter,
-  });
+  const outsideTarget = mipTarget();
   const glass = createRainGlass(outsideTarget.texture);
   glass.uniforms.uAspect.value = ww / wh;
+  glass.uniforms.uSize.value = wh;
   const pane = new THREE.Mesh(new THREE.PlaneGeometry(ww, wh), glass.material);
   pane.position.set(0, cy, WINDOW.z);
   scene.add(pane);
 
-  // Window light: warm sodium on the left half, teal neon on the right. Rect lights give the long soft highlights
-  // the bevels need; a weak shadowing moon-light grounds the mini.
+  // Window light: warm sodium on the left half, teal neon on the right (rect lights: long soft highlights for the
+  // bevels and the desk), a shadowing moon-light that grounds the mini, the LED and a dim room fill.
   const warm = new THREE.RectAreaLight(0xff9a4a, 1, ww / 2, wh);
   warm.position.set(WINDOW.x0 + ww / 4, cy, WINDOW.z + 0.02);
   warm.lookAt(warm.position.x, cy, 1);
@@ -239,7 +214,7 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   teal.position.set(WINDOW.x1 - ww / 4, cy, WINDOW.z + 0.02);
   teal.lookAt(teal.position.x, cy, 1);
   const moon = new THREE.DirectionalLight(0x9fb4ff, 1);
-  moon.position.set(0.35, 1.1, -0.9);
+  moon.position.set(0.3, 1.1, -0.7);
   moon.castShadow = true;
   moon.shadow.mapSize.set(2048, 2048);
   moon.shadow.camera.left = moon.shadow.camera.bottom = -0.35;
@@ -250,42 +225,71 @@ export function createRoom(renderer: THREE.WebGLRenderer, tex: SceneTextures): R
   moon.shadow.bias = -0.0004;
   const ledLight = new THREE.PointLight(LED_COLOR, 0, 0.6, 2);
   ledLight.position.copy(LED_LOCAL).add(new THREE.Vector3(0, 0, 0.004));
-  // A soft fill from front left (the room's own light): a gradient down the front face.
-  const fill = new THREE.RectAreaLight(0xffe0c4, 1, 0.7, 0.45);
+  const fill = new THREE.RectAreaLight(0xdfe6ff, 1, 0.7, 0.45);
   fill.position.set(-0.4, 0.42, 0.6);
   fill.lookAt(0, 0.03, 0);
   scene.add(warm, teal, moon, ledLight, fill);
 
+  const glassRes = glass.uniforms.uResolution.value;
+  const mirrorHidden: THREE.Object3D[] = [desk, ...shadows];
+  function pass(r: THREE.WebGLRenderer, camera: THREE.Camera, target: THREE.WebGLRenderTarget) {
+    glassRes.set(target.width, target.height);
+    r.setRenderTarget(outsideTarget);
+    r.clear();
+    r.render(outside, camera);
+    r.setRenderTarget(target);
+    r.clear();
+    r.render(scene, camera);
+  }
+
   return {
     scene,
-    outside,
-    outsideTarget,
     mini,
     ledWorld,
     update({ led, ambient, dawn, time }) {
       mini.setLed(led, LED_COLOR);
-      ledLight.intensity = led * 0.012;
+      ledLight.intensity = led * 0.004;
       for (const m of night) m.visible = !dawn;
       for (const m of dawnLayers) m.visible = dawn;
+      const outGain = (dawn ? 2.4 : 3) * Math.max(0.05, ambient);
+      for (const m of [...night, ...dawnLayers]) (m.material as THREE.MeshBasicMaterial).color.setScalar(outGain);
       scene.environment = dawn ? envDawn.texture : envNight.texture;
-      scene.environmentIntensity = ambient * (dawn ? 1.3 : 1);
+      scene.environmentIntensity = ambient * (dawn ? 1.2 : 1);
       warm.color.set(dawn ? 0xf2b7c4 : 0xff9a4a);
       teal.color.set(dawn ? 0x9cb8ff : 0x3fd6e0);
-      warm.intensity = ambient * (dawn ? 5 : 1.4);
-      teal.intensity = ambient * (dawn ? 5 : 2.0);
-      moon.intensity = ambient * (dawn ? 1.4 : 0.35);
-      fill.intensity = ambient * (dawn ? 2 : 1.2);
+      warm.intensity = ambient * (dawn ? 1.2 : 0.25);
+      teal.intensity = ambient * (dawn ? 1.2 : 0.35);
+      moon.intensity = ambient * (dawn ? 1.4 : 0.3);
+      fill.intensity = ambient * (dawn ? 1.6 : 0.6);
       glass.uniforms.uTime.value = time;
-      glass.uniforms.uLight.value = ambient * (dawn ? 1.1 : 1);
+      glass.uniforms.uLight.value = 1;
+    },
+    render(r, camera, target) {
+      // 1. The mirror: the whole room flipped about the desk top, desk and shadows hidden, shadow maps untouched.
+      const shadowUpdate = r.shadowMap.needsUpdate;
+      r.shadowMap.needsUpdate = false;
+      scene.scale.y = -1;
+      outside.scale.y = -1;
+      for (const o of mirrorHidden) o.visible = false;
+      pass(r, camera, reflTarget);
+      scene.scale.y = 1;
+      outside.scale.y = 1;
+      for (const o of mirrorHidden) o.visible = true;
+      r.shadowMap.needsUpdate = shadowUpdate;
+      // 2. The frame.
+      viewRes.set(target.width, target.height);
+      pass(r, camera, target);
     },
     setSize(w, h) {
       outsideTarget.setSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
-      glass.uniforms.uResolution.value.set(w, h);
+      reflTarget.setSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
     },
     dispose() {
       envNight.dispose();
       envDawn.dispose();
       outsideTarget.dispose();
+      reflTarget.dispose();
+      deskRough.dispose();
     },
   };
 }

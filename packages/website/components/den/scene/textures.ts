@@ -114,6 +114,32 @@ export function beadBlastMaps(): { normal: THREE.DataTexture; roughness: THREE.D
   return { normal, roughness };
 }
 
+/**
+ * Desk finish: roughness 0.3-0.75 read from G (material.roughness = 1). Broad wiped patches and finer smudges, so
+ * the window reflections break up the way they do on oiled walnut instead of sitting on a uniform coat.
+ */
+export function deskRoughness(): THREE.DataTexture {
+  const size = 256;
+  const f = noiseField(size, 31, [
+    [3, 0.45],
+    [7, 0.3],
+    [19, 0.15],
+    [41, 0.1],
+  ]);
+  const data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const v = Math.min(255, (0.3 + Math.max(0, (f[i] as number) - 0.15) * 0.62) * 255);
+    data.set([v, v, v, 255], i * 4);
+  }
+  const t = new THREE.DataTexture(data, size, size);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
 /** Milled aluminium for the corridor: fly-cut arcs (tileable normal map). */
 export function milledNormal(): THREE.DataTexture {
   const size = 512;
@@ -253,6 +279,25 @@ export function bayWorldPlaceholder(colors: [string, string]): THREE.CanvasTextu
     ctx.fillRect(0, 0, 512, 256);
   }
   return toTexture(c);
+}
+
+/**
+ * A blurred rounded-square shadow (alpha in the texture) for a footprint of `size` metres on a plane of `plane`
+ * metres: `blur` is the softness in metres. Two of these under the Mac mini give the tight contact line and the
+ * soft ambient-occlusion ring on the desk.
+ */
+export function squircleShadow(size: number, plane: number, blur: number, opacity: number): THREE.CanvasTexture {
+  const px = 512;
+  const { c, ctx } = canvas(px, px);
+  const s = px / plane;
+  const w = size * s;
+  const o = (px - w) / 2;
+  ctx.filter = `blur(${Math.max(0.5, blur * s)}px)`;
+  ctx.fillStyle = `rgba(0,0,0,${opacity})`;
+  ctx.beginPath();
+  ctx.roundRect(o, o, w, w, w * 0.2);
+  ctx.fill();
+  return toTexture(c, false);
 }
 
 /** Soft contact shadow under an object (multiply-ish dark radial). */

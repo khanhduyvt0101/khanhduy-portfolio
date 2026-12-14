@@ -24,34 +24,40 @@ function outline(t: number, half: number, n = MINI.exponent) {
   return { x, z, nx: nx / len, nz: nz / len };
 }
 
-/** Side profile, bottom to top: [inset from the outline, height] in metres. */
-function profile(): [number, number][] {
+/**
+ * Side profile, bottom to top: [inset from the outline, height] in metres. Two parts so the two-stage bevel keeps a
+ * crisp edge: `body` (bottom roll, wall, the 2.1 mm top radius) and `chamfer` (a 0.75 mm flat facet onto the lid),
+ * swept as separate meshes so their normals never blend and the chamfer catches its own thin highlight.
+ */
+function profile(): { body: [number, number][]; chamfer: [number, number][] } {
   const pts: [number, number][] = [];
   const h = MINI.height;
   const f = MINI.foot;
   // Bottom: a 3.2 mm radius rolling under towards the foot.
   const rb = 0.0032;
-  for (let i = 0; i <= 8; i++) {
-    const a = (Math.PI / 2) * (1 - i / 8);
+  for (let i = 0; i <= 10; i++) {
+    const a = (Math.PI / 2) * (1 - i / 10);
     pts.push([rb - rb * Math.cos(a), f + rb - rb * Math.sin(a)]);
   }
-  // Wall.
+  // Wall, then top stage 1: a 2.1 mm radius through 58 degrees.
   const rt = 0.0021;
-  const top = h - 0.00045;
-  // Top stage 1: a 2.1 mm radius through 62 degrees.
-  for (let i = 0; i <= 10; i++) {
-    const a = (i / 10) * ((62 * Math.PI) / 180);
+  const top = h - 0.00042;
+  for (let i = 0; i <= 12; i++) {
+    const a = (i / 12) * ((58 * Math.PI) / 180);
     pts.push([rt - rt * Math.cos(a), top - rt + rt * Math.sin(a)]);
   }
-  // Top stage 2: a crisp 0.45 mm chamfer onto the flat lid.
+  // Top stage 2: a crisp chamfer onto the flat lid.
   const [li, ly] = pts[pts.length - 1] as [number, number];
-  pts.push([li + 0.00055, ly + (h - ly) * 0.6]);
-  pts.push([li + 0.0009, h]);
-  return pts;
+  return {
+    body: pts,
+    chamfer: [
+      [li, ly],
+      [li + 0.00075, h],
+    ],
+  };
 }
 
-function sweptBody(): { side: THREE.BufferGeometry; lidInset: number } {
-  const prof = profile();
+function sweep(prof: [number, number][]): THREE.BufferGeometry {
   const pos: number[] = [];
   const uv: number[] = [];
   const idx: number[] = [];
@@ -77,7 +83,12 @@ function sweptBody(): { side: THREE.BufferGeometry; lidInset: number } {
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
-  return { side: g, lidInset: (prof[prof.length - 1] as [number, number])[0] };
+  return g;
+}
+
+function sweptBody(): { side: THREE.BufferGeometry; chamfer: THREE.BufferGeometry; lidInset: number } {
+  const prof = profile();
+  return { side: sweep(prof.body), chamfer: sweep(prof.chamfer), lidInset: (prof.chamfer[1] as [number, number])[0] };
 }
 
 /** A flat superellipse cap facing +y (lid) or -y (base) at height y, with planar UVs in 5 cm tiles. */
@@ -139,18 +150,19 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
   const group = new THREE.Group();
   group.name = "mac-mini";
   const body = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0.86, 0.87, 0.885),
+    // Bead-blasted aluminium: light grey albedo (#c9ccd1), satin roughness; the look comes from what it reflects.
+    color: new THREE.Color("#c9ccd1"),
     metalness: 1,
-    roughness: 0.35,
+    roughness: 0.3,
     roughnessMap: maps.roughness,
     normalMap: maps.normal,
     normalScale: new THREE.Vector2(0.05, 0.05),
     specularIntensity: 1,
     envMapIntensity: 1,
   });
-  const { side, lidInset } = sweptBody();
+  const { side, chamfer, lidInset } = sweptBody();
   const lid = cap(HALF - lidInset, MINI.height, true);
-  for (const g of [side, lid]) {
+  for (const g of [side, chamfer, lid]) {
     const m = new THREE.Mesh(g, body);
     m.castShadow = true;
     m.receiveShadow = true;

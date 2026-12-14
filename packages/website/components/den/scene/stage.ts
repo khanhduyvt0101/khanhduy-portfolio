@@ -129,6 +129,9 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
     preserveDrawingBuffer: !live,
   });
   renderer.toneMapping = THREE.NoToneMapping;
+  // Every pass clears its own target. With autoClear on, each accumulation quad wiped the sum, so a frame kept
+  // only its last sample (scaled by 1/spp): no anti-aliasing, no depth of field, and brightness that fell with spp.
+  renderer.autoClear = false;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -223,12 +226,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       renderer.render(corridor.scene, camera);
       return;
     }
-    renderer.setRenderTarget(room.outsideTarget);
-    renderer.clear();
-    renderer.render(room.outside, camera);
-    renderer.setRenderTarget(target);
-    renderer.clear();
-    renderer.render(room.scene, camera);
+    room.render(renderer, camera, target);
   }
 
   return {
@@ -276,7 +274,7 @@ export async function createStage(opts: StageOptions): Promise<Stage> {
       u.uWhiteColor.value.set(j.shot === "corridor" && j.local > 0.5 ? 0xfff6ec : dawn ? 0xfff6ec : 0xe9ffef);
       u.uBlack.value = j.black;
       u.uSeed.value = Math.floor(time * 30) % 997;
-      u.uExposure.value = j.shot === "corridor" ? 3.4 : dawn ? 2.8 : 3.2;
+      u.uExposure.value = j.shot === "corridor" ? 0.4 : dawn ? 0.4 : 0.42;
       renderer.setRenderTarget(null);
       finalQuad.render(renderer);
     },
