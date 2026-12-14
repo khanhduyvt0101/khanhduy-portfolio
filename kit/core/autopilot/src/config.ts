@@ -3,6 +3,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveEnvironment } from "../../config/src/environment.ts";
 import { hostCaps } from "../../gates/src/host.ts";
+import { advisorOf } from "./advisor.ts";
 import { hostSetting } from "./keywords.ts";
 import { type AutopilotConfig, JOB_KINDS, type Job, type JobConfig, type JobKind, type Settings } from "./types.ts";
 import { shellQuote } from "./util.ts";
@@ -174,6 +175,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
       : null,
     source: d.source ?? (j.kind === "bugfix" ? "watch-urgent" : "none"),
     toolsets: [...(d.toolsets ?? toolsets)],
+    advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
   };
 }
@@ -320,6 +322,7 @@ export function resolveSettings(
           }
         : null,
     blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
+    advisor: advisorOf(env),
   };
 }
 

@@ -54,6 +54,10 @@ autopilot: {
   newPerWeek, perWeek, file }`); `scripts/keywords.ts` checks the file (both jobs), takes and marks items, and keeps the
   weekly paid-data tally: the host's data command (`KIT_KEYWORD_DATA`) or a host data tool with notes
   (`KIT_KEYWORD_DATA_GUIDE`), cap `KIT_KEYWORD_DATA_CAP_USD` (default 1 USD).
+- Second-opinion advisor (`src/advisor.ts`, standard `product-decisions.md` rule 8): the host names a command
+  (`KIT_ADVISOR_CMD`) and the JSONL log it appends one row per call to (`KIT_ADVISOR_LOG`: at, product, job, cost_usd,
+  verdict). Feature and growth prompts (and jobs with `advisor: true`) name it with the product's use in the last 7
+  days; Monday's digest adds one line `advisor, last 7 days: N calls, K of R rated kept (P%), $C`.
 - `support-research` kind (built-in, never scheduled, no kit.config entry): the live-chat responder's second tier.
   `run support-research --input <question.json> --out <answer.json> [--at <released sha>]` puts a worktree on the
   released commit, runs one read-only session (`prompts/support-research.md`: no shared commit/gate rules, no

@@ -108,7 +108,10 @@ rebuild a shipped iOS app from the template, use the separate recipe in `kit/cor
    `kit/core/cli/scripts/hook-format.ts` and `hook-stop.ts`. A human installs the git hooks. Check: doctor has
    no `fast-gate-rule-missing` or `git-hooks-missing` finding. A product with its own Biome config must exclude
    `kit/core` and `.kit` from it (`"!kit/core"`, `"!.kit"` in `files.includes`), or its pre-commit hook lints kit
-   code and blocks the adoption commit. Rollback: revert.
+   code. To keep an adopted package on its own formatter or linter, append its repo-relative directory as an
+   exclusion (e.g. `"!packages/legacy"`) to the root `files.includes`, after the inclusive patterns. Keep the
+   package's existing checks in its gate steps. On disposable edits, run `hook-format.ts` with one file path in
+   each package: the included file is formatted; the excluded file is unchanged. Rollback: revert the config change.
 8. Autopilot to the unified runner, with a one-week parallel run (`autopilot` = `bun run autopilot`).
    - Set up the agent host (`kit-agent-host`), declare jobs in `kit.config.ts` (`kit-autopilot-setup`); each passes `autopilot run <job-id> --dry-run`.
    - Move one job at a time, `bugfix` first. A job is never scheduled in both runners: the human disables the

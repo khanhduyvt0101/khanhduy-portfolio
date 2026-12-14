@@ -154,6 +154,8 @@ export interface KitConfig {
   /** How production releases move users to a new build: one method per product, read by the pack's deploy script. */
   release?: { discord?: DiscordRelease };
   doctor?: {
+    /** Warn when the running Bun does not match the exact Bun pin in package.json. Off by default. */
+    checkBunVersion?: boolean;
     /** Hand-written source files longer than this are reported (default 500). */
     maxFileLines?: number;
     /** Globs left out of the file-size check, next to `.rgignore`. */

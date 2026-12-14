@@ -33,7 +33,8 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
 
 5. Markup in the server HTML. One JSON-LD graph per post: `BlogPosting` (headline, description, author, publisher
    with logo, dates, `image` with 16:9, 4:3 and 1:1 crops of at least 50,000 pixels each), `ImageObject` for the
-   hero and key diagrams (caption, size, credit), `BreadcrumbList`; `FAQPage` only for a visible FAQ; never
+   hero and key diagrams (caption, size, credit, plus `creator`, `license` and `acquireLicensePage`, which
+   Search Console's Image metadata report asks for), `BreadcrumbList`; `FAQPage` only for a visible FAQ; never
    `HowTo`. Self canonical with an absolute URL; title at most 60 characters, description 120-155. Several
    languages: one URL per language, `hreflang` both ways plus `x-default`, canonical in the same language, slug,
    alt text and image file names translated.

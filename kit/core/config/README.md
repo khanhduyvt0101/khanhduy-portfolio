@@ -26,3 +26,6 @@ never reformatted) and turns import sorting off: the order of `@<product id>/...
 templates depends on the id.
 
 Contract: `contract.test.ts`.
+
+Set `doctor.checkBunVersion: true` in `kit.config.ts` to warn in `kit doctor` when Bun does not match the exact
+`packageManager` Bun version in `package.json`. The warning does not fail the command and is off by default.

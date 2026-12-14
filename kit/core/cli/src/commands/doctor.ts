@@ -258,6 +258,21 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
     findings.push({ id: "config-invalid", severity: "error", path: "kit.config.ts", message: configError });
   if (ctx.args.positionals[0] === "release") return doctorRelease(ctx, root, manifest, config, findings);
 
+  if (config.doctor?.checkBunVersion === true) {
+    const packageManager = tryReadJson<{ packageManager?: unknown }>(join(root, "package.json"))?.packageManager;
+    const pin =
+      typeof packageManager === "string"
+        ? /^bun@(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[^\s]+)?$/.exec(packageManager)?.[1]
+        : undefined;
+    if (pin && pin !== Bun.version)
+      findings.push({
+        id: "bun-version-mismatch",
+        severity: "warn",
+        path: "package.json",
+        message: `packageManager pins Bun ${pin}, but this command is running Bun ${Bun.version}`,
+      });
+  }
+
   const license = manifest.kit.license;
   if (license) {
     const checked = await checkLicense(root, license, { offline: ctx.offline });

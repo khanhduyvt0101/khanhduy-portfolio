@@ -45,8 +45,7 @@ test("writeJson keeps the product's Biome layout: short arrays inline, indent an
   try {
     mkdirSync(join(repo, ".git"));
     mkdirSync(join(repo, "base"));
-    const managed = join(import.meta.dir, "..", "..", "templates", "product", ".kit", "managed.json");
-    const text = readFileSync(managed, "utf8");
+    const text = '{\n  "blocks": ["AGENTS.md", ".rgignore"],\n  "json": {\n    "package.json": ["scripts"]\n  }\n}\n';
     // Spaces and width 120 come from an extended base config, as in a kit product.
     writeFileSync(
       join(repo, "base", "biome.base.json"),

@@ -5,9 +5,14 @@ current submission rules before you start: rules change.
 
 ## Site ready
 - Search console and the second search engine's webmaster tools verified for the domain; sitemap submitted to both.
-- Every page has a title, description, canonical URL and social preview image; `robots.txt` allows the site.
+- Every page has a title, description, canonical URL and social preview image; `robots.txt` blocks no
+  crawler (`growth.md` rule 19): every search engine, AI search and assistant fetcher, and the training crawlers
+  (`GPTBot`, `CCBot`, `Google-Extended`, ...) are allowed; a content signal, if set, says `ai-train=yes`; no edge or
+  firewall rule blocks a bot by name; disallow only private paths (API, checkout, thank-you, redirects). Check the
+  live file: no `Disallow: /` group for any user agent. A made-up URL answers 404, not a 200 page.
+  Prices and plan limits are text in the server HTML, not only drawn by script (most AI crawlers run no script).
 - `llms.txt` at the root: what the product does, for whom, key pages. AI answers send real visitors.
-- A pricing page and a page per real use case. A comparison page only with true, current facts.
+- A pricing page and a page per real use case. A comparison page only with true, current facts (`references/plays.md`).
 - First-touch tracking works: open a link with `utm_source=test`, sign up on a test account, see the source on the
   sign-up event (then drop the test user from counts).
 

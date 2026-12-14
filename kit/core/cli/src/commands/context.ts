@@ -427,6 +427,26 @@ export const researchProvider: Provider = {
 };
 
 /**
+ * `growth` job: what the product's posting job did with each play (status file `KIT_PLAYS_STATUS`, `{product}`
+ * replaced; `autopilot/src/plays.ts`), so the review copies each status into its line and never queues it again.
+ */
+export const playsProvider: Provider = {
+  id: "plays",
+  jobs: ["growth"],
+  async run(env) {
+    const mod = "../../../autopilot/src/plays.ts";
+    const { playsStatusBrief } = (await import(mod).catch(() => {
+      throw new Unavailable("kit/core/autopilot is not installed");
+    })) as typeof import("../../../autopilot/src/plays.ts");
+    try {
+      return playsStatusBrief(env.manifest.product.id);
+    } catch (e) {
+      throw new Unavailable(e instanceof Error ? e.message : String(e));
+    }
+  },
+};
+
+/**
  * `keywords` job: the queue file's state, how many items the next 7 days of the blog need, the product's languages,
  * seeds and competitors, the keyword data command's weekly budget, and search lines for keyword choice
  * (`autopilot/src/keywords.ts`, prompt `keywords.md`).
@@ -496,6 +516,7 @@ export const PROVIDERS: Provider[] = [
   repoProvider,
   growthProvider,
   researchProvider,
+  playsProvider,
   searchProvider,
   keywordsProvider,
   serviceProvider("watch"),

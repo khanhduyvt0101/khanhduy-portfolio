@@ -1,0 +1,86 @@
+{
+  "_doc": "Play line format cases (skills/kit-growth/references/plays.md, core/autopilot/src/plays.ts). Shared with every posting job's parser: copy this file into its tests and keep it byte-identical.",
+  "valid": [
+    {
+      "line": "- 2026-12-21 thread-reply | https://www.reddit.com/r/selfhosted/comments/abc123/which_tool/ | reddit | queued",
+      "play": {
+        "date": "2026-12-21",
+        "type": "thread-reply",
+        "target": "https://www.reddit.com/r/selfhosted/comments/abc123/which_tool/",
+        "channels": ["reddit"],
+        "state": "queued"
+      }
+    },
+    {
+      "line": "- 2026-12-21 repost | https://acme.example/blog/first-post | devto | held account not connected yet",
+      "play": {
+        "date": "2026-12-21",
+        "type": "repost",
+        "target": "https://acme.example/blog/first-post",
+        "channels": ["devto"],
+        "state": "held",
+        "why": "account not connected yet"
+      }
+    },
+    {
+      "line": "- 2026-12-21 repost | https://acme.example/blog/first-post | devto, hashnode | scheduled 2026-12-22",
+      "play": {
+        "date": "2026-12-21",
+        "type": "repost",
+        "target": "https://acme.example/blog/first-post",
+        "channels": ["devto", "hashnode"],
+        "state": "scheduled",
+        "on": "2026-12-22"
+      }
+    },
+    {
+      "line": "- 2026-12-14 repost | https://acme.example/blog/old-post | devto | posted https://dev.to/acme/old-post-1a2b 2026-12-15",
+      "play": {
+        "date": "2026-12-14",
+        "type": "repost",
+        "target": "https://acme.example/blog/old-post",
+        "channels": ["devto"],
+        "state": "posted",
+        "url": "https://dev.to/acme/old-post-1a2b",
+        "on": "2026-12-15"
+      }
+    },
+    {
+      "line": "- 2026-12-21 press-release | Version 2.0 ships offline mode | free | skipped no free channel in use",
+      "play": {
+        "date": "2026-12-21",
+        "type": "press-release",
+        "target": "Version 2.0 ships offline mode",
+        "channels": ["free"],
+        "state": "skipped",
+        "why": "no free channel in use"
+      }
+    },
+    {
+      "line": "* 2026-12-21 competitor-page | /vs/othertool | follow-up | queued",
+      "play": {
+        "date": "2026-12-21",
+        "type": "competitor-page",
+        "target": "/vs/othertool",
+        "channels": ["follow-up"],
+        "state": "queued"
+      }
+    }
+  ],
+  "invalid": [
+    { "line": "- 2026-12-21 repost | https://acme.example/blog/a | devto", "error": "needs 4 fields" },
+    { "line": "- Dec 21 repost | https://acme.example/blog/a | devto | queued", "error": "date" },
+    { "line": "- 2026-12-21 crosspost | https://acme.example/blog/a | devto | queued", "error": "type is one of" },
+    {
+      "line": "- 2026-12-21 thread-reply | the thread about tools | reddit | queued",
+      "error": "thread or article URL"
+    },
+    { "line": "- 2026-12-21 repost | https://acme.example/blog/a | Dev.to | queued", "error": "channel" },
+    { "line": "- 2026-12-21 repost | https://acme.example/blog/a | devto | done", "error": "unknown status" },
+    {
+      "line": "- 2026-12-21 repost | https://acme.example/blog/a | devto | posted 2026-12-22",
+      "error": "posted <url>"
+    },
+    { "line": "- 2026-12-21 repost | https://acme.example/blog/a | devto | held", "error": "needs a reason" }
+  ]
+}

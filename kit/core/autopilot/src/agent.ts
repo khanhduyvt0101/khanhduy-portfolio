@@ -118,10 +118,11 @@ const QUOTA =
 export const isQuota = (output: string): boolean => QUOTA.test(output.split("\n").slice(-15).join("\n"));
 
 /**
- * The agent host lost the session before it ended (Hermes: "Gateway disconnected; turn outcome is unknown"). The
- * job's work did not fail: an urgent issue it claimed is given back so the next run takes it again.
+ * The agent host lost the session before it ended (Hermes: "Gateway disconnected; turn outcome is unknown", or
+ * "Error: session_replay_gap" when a loaded host detached the driver's event stream and its resume failed while the
+ * turn ran on). The job's work did not fail: an urgent issue it claimed is given back so the next run takes it again.
  */
-const LOST = /gateway disconnected|turn outcome is unknown/i;
+const LOST = /gateway disconnected|turn outcome is unknown|session_replay_gap/i;
 // The runner then waits for the turn at the host (`awaitLostTurn`): it usually goes on and finishes there.
 export const isLost = (output: string): boolean => LOST.test(output.split("\n").slice(-15).join("\n"));
 

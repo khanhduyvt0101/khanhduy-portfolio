@@ -139,7 +139,87 @@ export function checkQueue(data: unknown): string[] {
       else pages.set(page, String(it.id));
     }
   });
+  if (q.tools !== undefined) errors.push(...checkTools(q.tools));
   return errors;
+}
+
+/**
+ * Free tool candidates (`growth.md` rule 21, skill `kit-growth` `references/plays.md`): optional `tools` list of the
+ * queue file. Value = CPC x monthly volume from the paid keyword data source. A `todo` or `used` candidate must
+ * pass the selection rule: CPC >= 3 and volume >= 300, or volume < 300 with CPC >= 15, or CPC 0.5-3 when its result
+ * feeds the product's core action (`core: true`); CPC under 0.5 never. 3+ of the top 5 results are tools.
+ */
+export interface ToolCandidate {
+  keyword: string;
+  lang: string;
+  volume: number;
+  cpc: number;
+  value: number;
+  serp_tools: number;
+  core: boolean;
+  reason: string;
+  sources: string[];
+  status: (typeof STATUSES)[number];
+  skip_reason?: string;
+}
+
+export const TOOL_RULE = { minCpc: 0.5, cpc: 3, volume: 300, rareCpc: 15, serpTools: 3 } as const;
+
+/** Why a candidate fails the selection rule, or null when it passes. */
+export function toolRuleFails(t: { volume: number; cpc: number; serp_tools: number; core?: boolean }): string | null {
+  const r = TOOL_RULE;
+  if (t.serp_tools < r.serpTools)
+    return `only ${t.serp_tools} of the top 5 are tools (needs ${r.serpTools}): write a guide`;
+  if (t.cpc < r.minCpc) return `CPC ${t.cpc} under ${r.minCpc}: traffic that does not buy`;
+  if (t.volume < r.volume)
+    return t.cpc >= r.rareCpc ? null : `volume ${t.volume} under ${r.volume} needs CPC ${r.rareCpc}+`;
+  if (t.cpc >= r.cpc || t.core) return null;
+  return `CPC ${t.cpc} under ${r.cpc} and the tool does not feed the core action`;
+}
+
+export function checkTools(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return ["tools: not an array"];
+  const errors: string[] = [];
+  const open = new Map<string, number>();
+  raw.forEach((t, i) => {
+    const at = `tools[${i}]`;
+    if (!t || typeof t !== "object") {
+      errors.push(`${at}: not an object`);
+      return;
+    }
+    const c = t as Record<string, unknown>;
+    const bad = (field: string, why: string) => errors.push(`${at} (${String(c.keyword ?? "?")}) ${field}: ${why}`);
+    if (!text(c.keyword)) bad("keyword", "missing");
+    if (typeof c.lang !== "string" || !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(c.lang))
+      bad("lang", "not a language code");
+    for (const n of ["volume", "cpc", "value", "serp_tools"])
+      if (!isNum(c[n]) || (c[n] as number) < 0) bad(n, "not a number from the data source");
+    if (typeof c.core !== "boolean") bad("core", "not true or false");
+    if (!text(c.reason)) bad("reason", "missing");
+    if (!Array.isArray(c.sources) || !c.sources.length || !c.sources.every(text))
+      bad("sources", "needs at least one source");
+    if (!STATUSES.includes(c.status as (typeof STATUSES)[number])) bad("status", "not todo|used|skipped");
+    if (c.status === "skipped" && !text(c.skip_reason)) bad("skip_reason", "a skipped candidate says why");
+    if (![c.volume, c.cpc, c.value, c.serp_tools].every(isNum)) return;
+    const v = c as unknown as ToolCandidate;
+    if (Math.abs(v.value - v.cpc * v.volume) > Math.max(1, v.cpc * v.volume * 0.01))
+      bad("value", "is not cpc x volume");
+    if (v.status === "skipped") return;
+    const fails = toolRuleFails(v);
+    if (fails) bad("rule", `${fails}; mark it skipped`);
+    if (v.status === "todo" && typeof v.keyword === "string" && typeof v.lang === "string") {
+      const key = `${v.lang}|${normKeyword(v.keyword)}`;
+      if (open.has(key)) bad("keyword", `already todo at tools[${open.get(key)}]`);
+      else open.set(key, i);
+    }
+  });
+  return errors;
+}
+
+/** The free tool the growth job proposes next: the highest-value `todo` candidate that passes the rule. */
+export function nextTool(q: Queue): ToolCandidate | null {
+  const tools = Array.isArray(q.tools) ? (q.tools as ToolCandidate[]) : [];
+  return tools.filter((t) => t.status === "todo" && !toolRuleFails(t)).sort((a, b) => b.value - a.value)[0] ?? null;
 }
 
 export function readQueue(file: string): { queue?: Queue; errors: string[] } {

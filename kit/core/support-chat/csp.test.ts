@@ -1,8 +1,40 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { supportChatGaps, supportChatPermissions, withSupportChat } from "./src/csp.ts";
-import { scanText } from "./src/csp-check.ts";
+import { headerFiles, scanText } from "./src/csp-check.ts";
 
 const DESK = "https://desk.example.com";
+
+test("the source check ignores stale untracked headers without ignoring tracked or rendered policies", () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-csp-sources-"));
+  try {
+    mkdirSync(join(root, "public"));
+    mkdirSync(join(root, "build", "client"), { recursive: true });
+    writeFileSync(join(root, "package.json"), "{}");
+    const policy = "/*\n  Permissions-Policy: camera=()\n";
+    writeFileSync(join(root, "public", "_headers"), policy);
+    writeFileSync(join(root, "build", "client", "_headers"), policy);
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args]).exitCode;
+    expect(git("init", "-q")).toBe(0);
+    expect(git("add", "package.json", "public/_headers")).toBe(0);
+    expect(headerFiles(root)).toEqual(["public/_headers"]);
+    expect(scanText(policy, DESK, "render:_headers").map(({ gap }) => gap)).toEqual(["Permissions-Policy camera"]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("commented policies and commented helper calls do not affect live sources", () => {
+  const source = [
+    `// Content-Security-Policy: img-src 'none'`,
+    `/* Example: withSupportChat()`,
+    `   script-src 'none' */`,
+    `headers.set("Content-Security-Policy", "connect-src 'self' https://desk.example.com");`,
+  ].join("\n");
+  expect(scanText(source, DESK, "headers.ts")).toEqual([{ file: "headers.ts", line: 4, gap: "connect-src wss" }]);
+});
 
 test("csp: withSupportChat adds the desk to every chat directive, from default-src where missing; gaps then empty", () => {
   const csp = withSupportChat("default-src 'none'; script-src 'self'; style-src 'self' 'sha256-x'; img-src *", DESK);

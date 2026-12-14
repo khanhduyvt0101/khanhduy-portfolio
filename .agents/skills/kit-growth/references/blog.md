@@ -18,10 +18,18 @@ Order per run, one task:
    Refresh when clicks fell 30%+ over 90 days, position 5-15 with CTR under the site median (rewrite title,
    description and intro), new queries the post does not answer (add a section or FAQ), or facts, prices, screens
    changed. Update in place; never a new slug for the same intent.
+   "CTR well below", concretely: a non-brand query with 200+ impressions in 28 days and a CTR under the floor for
+   its position (1-1.5: 14%, 1.6-2.5: 7%, 2.6-3.5: 4.5%, 3.6-5.5: 2.5%, 5.6-8: 1.2%). Look at the live result page
+   first (ads or an AI answer above the result lower every CTR), then change title and description only, so the
+   result can be read.
 
 Blocking checks before a new post:
 - **Cannibalisation:** the target query + 3 variants against search numbers per page and the blog index. Another
   URL with impressions at a similar position: update it. Two URLs for one intent: merge, redirect the weaker.
+- **Format lock:** read the top 5 results for the query first. 3+ tools or calculators: a tool page (a proposal for
+  the feature job), not a post; 3+ product or pricing pages: improve a product page, not the blog; 3+ forum threads
+  or videos: an experience post with real screenshots; mixed: the format of positions 1-3. Two queries whose top 10
+  share 3+ URLs are one intent (one page); 0-1 shared URLs are separate pages.
 - **Information gain:** one sentence, in the front matter: "what this post adds that the top 5 results don't"
   (our data, our screenshots, a tested workflow, a template or tool). Cannot write it: no post.
 - **Budget:** at most ~4 new posts per site per month. Clusters: 1-3 pillar pages (what the product solves), 6-12
@@ -43,10 +51,14 @@ Blocking checks before a new post:
 |---|---|
 | Quick how-to / fix | numbered steps, a real screenshot per key step, troubleshooting |
 | Guide / pillar | contents list, sections, table, checklist or template |
-| Comparison | verdict first, table, how we tested, honest cons, says which product is ours |
+| Comparison | verdict first (when the other product wins, then when ours does), table, how we tested, honest cons, says which product is ours |
 | Template / examples | real examples, fill-in template, tone notes |
 | Original data | method, charts, key numbers as one-line quotable stats |
 
+- Comparison and alternatives posts: every claim about another product links its source with the date checked
+  (their live pricing page or docs, never memory); at least 3 cases where the other product is the better pick; price
+  math at the product's real units (1, 5 and 25 seats, or its real unit); no competitor logos or screenshots of
+  their app. A post that names no winner, or where ours loses on every point, is not published.
 - Must include one of: own numbers, real screenshots or recordings, a tested procedure, a template, a free tool.
 - FAQ: 3-6 real questions (search numbers, support) at the end, visible.
 - Product mentions only where the product solves the step; at most one product box and one call to action with
@@ -54,12 +66,17 @@ Blocking checks before a new post:
 - Visible author + bio link, Published and Updated dates equal to the JSON-LD, a disclosure line.
 - Internal links: 3-5 per 1,000 words with descriptive anchors (hub, siblings, product page), and edit 2 older posts
   to link to the new one. Sitemap with `lastmod` and image entries; ping the index-now endpoint on publish.
+- Only body links count (nav, footer and related-post blocks repeat on every page): a product, pricing or feature
+  page needs 3+ body links from posts on its problem. A refresh of a post with impressions adds 1-2 links from its
+  upper half to the product page that solves what the post discusses. Vary anchors (one exact anchor at most 3 times
+  per site); internal links are never `nofollow`.
 
 ## 3. Markup
 
 One JSON-LD `@graph` in the server HTML: `BlogPosting` (headline, description, author Person with url, publisher
 Organization with logo, datePublished, dateModified, mainEntityOfPage, `image`: the hero's 16:9, 4:3 and 1:1 crops),
-`ImageObject` for hero and key diagrams (contentUrl, caption, width, height, creditText, copyrightNotice),
+`ImageObject` for hero and key diagrams (contentUrl, caption, width, height, creditText, copyrightNotice, creator
+Organization, license and acquireLicensePage, e.g. the terms page: Search Console mails about each missing one),
 `BreadcrumbList`; `FAQPage` only for a visible FAQ; no `HowTo`; `SoftwareApplication` belongs on product pages.
 Several languages: `/<lang>/blog/<slug>` per language, each page lists every version and itself in `hreflang`
 plus `x-default`, canonical in the same language, each version written natively.
@@ -161,5 +178,7 @@ Images
 
 For posts older than 60 days, compare 90 days with the 90 before: refresh by the rules in section 1; merge two
 posts on one intent into the stronger (redirect); a post with under 10 impressions in 12 months, no links and no
-product role is improved, merged or removed (or `noindex` if readers still need it). Judge changes after core
+product role is improved, merged or removed (or `noindex` if readers still need it). Fact drift: after a release
+that changed a price, limit, plan or feature name, search the content dir for the old value (fixed string, then
+read each hit: the same number can mean something else) and fix every page that states it in one refresh. Judge changes after core
 search updates over 1-2 update cycles, not weeks.

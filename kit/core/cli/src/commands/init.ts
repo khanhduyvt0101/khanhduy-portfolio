@@ -116,6 +116,7 @@ export async function init(ctx: Ctx): Promise<Result> {
     const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
     human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
   }
+  let initialized = false;
   if (!ctx.dryRun) {
     saveManifest(root, manifest);
     writeText(join(root, SOURCE_NOTE), `${kit.root}\n`);
@@ -123,12 +124,15 @@ export async function init(ctx: Ctx): Promise<Result> {
       if (existsSync(join(kit.root, LICENSE_FILE))) copyFile(join(kit.root, LICENSE_FILE), join(root, LICENSE_FILE));
       syncManaged(kit, root, manifest, true);
     }
-    if (ctx.args.flags["no-git"] !== true && !isRepo(root)) git(["init", "--quiet", "-b", "main"], root);
+    if (ctx.args.flags["no-git"] !== true && !isRepo(root))
+      initialized = git(["init", "--quiet", "-b", "main"], root).ok;
   }
 
   const next = [`cd ${root}`, "bun install", "bun run kit doctor --json"];
   if (kind === "product" && platforms.length === 0)
     next.push(`bun run kit add platform ${kit.packs[0] ?? "<id>"} --json`);
+  if (initialized && tryReadJson<{ initCommitHint?: boolean }>(join(kit.root, "kit.json"))?.initCommitHint === true)
+    next.push('git add -A && git commit -m "Initial commit"');
   return ok(
     {
       kind,
