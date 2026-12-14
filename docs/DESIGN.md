@@ -90,14 +90,18 @@ components:
 
 # Design System: Khanh Duy Portfolio
 
-> **Landing page (since 2026-12-14): Hẻm KD.** A photoreal miniature Saigon alley at
-> night: every lit house is one of Duy's apps and opens a perforated stamp card; the
-> ship log is a sheet of postmarks. Code lives in `components/alley/`; spec in the
-> PR. Palette `#0B1020` night, `#1B2547` indigo, `#FFB454` sodium amber, `#FF4D6D`
-> neon, `#2FD6A3` jade, `#F3EAD7` stamp paper, `#2A3A8C` postmark ink, `#EDE6D6`
-> text; type Bungee (signboards), Be Vietnam Pro (UI), JetBrains Mono (live values).
-> The site is night-only. The glass system below (dark tokens, Be Vietnam Pro instead
-> of Geist) still applies to the 404 and error pages.
+> **Landing page (v3, since 2026-12-14): Den.** One LED, one machine, seven rooms. A
+> scroll-scrubbed film of the Mac mini on a desk at night (rain, Saigon neon in the
+> window), a dive through its green status LED into a milled-aluminium corridor with
+> one bay per app (the live WebGL scene on capable desktops), and an exit at dawn.
+> Code lives in `components/den/` (`den-page.tsx` copy and sections, `den-stage.tsx`
+> the fixed stage, `film-player/` the scrubber, `scene/` the three.js scene). Type: Be
+> Vietnam Pro only, white `#F2F3F5` on near-black, H1 line-mask reveal (0.8 s
+> expo.out, 60 ms stagger). Bay cards are dark glass-free panels (`rgb(6 8 12 / .66)`)
+> with an LED dot: green Live, amber Beta, red Down, grey No signal. English only.
+> Sizes checked: 360x780, 390x844, 768x1024, 1024x768, 1280x800, 1440x900, 1920x1080,
+> 2560x1440, 844x390. The site is night-only. The glass system below (dark tokens, Be
+> Vietnam Pro instead of Geist) still applies to the 404 and error pages and the footer.
 
 ## Overview
 

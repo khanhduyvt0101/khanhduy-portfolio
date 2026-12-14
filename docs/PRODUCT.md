@@ -32,9 +32,9 @@ Visitors primarily scan the home page, move between his Mac, iPhone and web apps
 ## Brand Commitments
 
 - Preserve the name Khanh Duy, the signature mark, portrait, existing product logos, and the direct first-person voice.
-- The landing page is "Hẻm KD" (owner-approved redesign, 2026-12-14): a photoreal miniature Saigon alley at night. Each lit house is one app; its sign is lit while the app is up; tapping it opens a perforated stamp with a spec sheet; every release leaves a postmark in the ship log; the footer is the back of an envelope with his KD signature. All copy stays in server-rendered HTML so it is crawlable and readable without JavaScript.
-- Live values (status, versions, releases, Mac mini uptime) come only from the Mac mini's `status:v1` push; old or missing data is shown as such, never filled in.
-- Reduced motion gets a static street (no pan, no smooth scroll, signs already lit).
+- The landing page is "Den" (v3, 2026-12-14): one scroll through a film of his Mac mini on a desk at night; the camera dives through its status LED into a corridor with one bay per app (name, platform, one line, live LED), and comes out at dawn ("I also work on ..."), then the footer contact. No ship log. All copy is English and stays in server-rendered HTML so it is crawlable and readable without JavaScript.
+- Live values (the bay LEDs) come only from the Mac mini's `status:v1` push; old or missing data is shown as such, never filled in.
+- Reduced motion gets nine graded stills as a normal page (no scrubbing, no smooth scroll, opacity crossfades only).
 - Glass UI remains the visual system for the 404 and error pages.
 
 ## Evidence on Hand
