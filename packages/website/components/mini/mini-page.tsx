@@ -171,6 +171,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
           return { type: blob.type, base64: btoa(bin) };
         },
+        render: (seconds: number) => import("./scene/lofi-debug.ts").then((m) => m.renderLofiWav(seconds)),
       };
     return () => {
       off();

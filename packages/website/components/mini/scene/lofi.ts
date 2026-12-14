@@ -38,8 +38,8 @@ export interface Lofi {
 }
 
 const BAR = sixteenth(BPM) * STEPS;
-const DARK = 2900;
-const BRIGHT = 4800;
+const DARK = 3400;
+const BRIGHT = 5600;
 
 export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit, rng: Rng = Math.random): Lofi {
   const s16 = sixteenth(BPM);
@@ -66,7 +66,8 @@ export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit,
   const output = gain(1);
   output.connect(dest);
   const busLp = filter("lowpass", DARK, 0.5);
-  busLp.connect(output);
+  // No inaudible sub rumble: it only eats headroom on small speakers.
+  busLp.connect(filter("highpass", 38, 0.6)).connect(output);
   const shaper = ctx.createWaveShaper();
   const curve = new Float32Array(1024);
   for (let i = 0; i < curve.length; i++) {
@@ -95,11 +96,12 @@ export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit,
   duck.connect(musicIn);
 
   // Keys: tremolo, then a chorus (a modulated short delay) panned against the dry signal.
-  const keysIn = gain(0.55);
-  const keysLp = filter("lowpass", 2600, 0.4);
+  const keysIn = gain(1.15);
+  const keysLp = filter("lowpass", 3200, 0.4);
+  const keysHp = filter("highpass", 160, 0.5);
   const trem = gain(0.88);
   lfo(4.2, 0.1, trem.gain);
-  keysIn.connect(keysLp).connect(trem);
+  keysIn.connect(keysHp).connect(keysLp).connect(trem);
   const dryPan = ctx.createStereoPanner();
   dryPan.pan.value = -0.22;
   const chorus = ctx.createDelay(0.05);
@@ -166,7 +168,7 @@ export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit,
     const f = mtof(midi);
     const dur = len * s16;
     const env = gain(0);
-    const a = 0.34 * vel;
+    const a = 0.11 * vel;
     env.gain.setValueAtTime(0.0001, t);
     env.gain.linearRampToValueAtTime(a, t + 0.02);
     env.gain.setTargetAtTime(a * 0.65, t + 0.02, 0.4);
@@ -189,10 +191,10 @@ export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit,
   function kick(t: number, vel: number) {
     const o = ctx.createOscillator();
     o.frequency.setValueAtTime(118, t);
-    o.frequency.exponentialRampToValueAtTime(44, t + 0.11);
+    o.frequency.exponentialRampToValueAtTime(52, t + 0.11);
     const env = gain(0);
     env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(0.62 * vel, t + 0.004);
+    env.gain.linearRampToValueAtTime(0.42 * vel, t + 0.004);
     env.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
     o.connect(env).connect(drums);
     o.start(t);
@@ -252,12 +254,12 @@ export function createLofi(ctx: BaseAudioContext, dest: AudioNode, kit: LofiKit,
       rolled.set(n.step, { t: roll.t, n: roll.n + 1 });
       epiano(roll.t + roll.n * (0.008 + rng() * 0.012), n.midi, n.vel, n.len, 0.11);
     }
-    for (const n of plan.melody) epiano(at(n.step), n.midi, n.vel, n.len, 0.1);
+    for (const n of plan.melody) epiano(at(n.step), n.midi, n.vel, n.len, 0.13);
     for (const n of plan.bass) bass(at(n.step), n.midi, n.vel, n.len);
     if (!drumless) {
       for (const h of plan.kick) kick(at(h.step), h.vel);
       for (const h of plan.snare) snare(at(h.step), h.vel);
-      for (const h of plan.hat) noiseHit(at(h.step), hatHp, 0.09 * h.vel, h.step % 2 ? 0.025 : 0.04);
+      for (const h of plan.hat) noiseHit(at(h.step), hatHp, 0.16 * h.vel, h.step % 2 ? 0.025 : 0.04);
     }
     bar++;
   }

@@ -30,7 +30,7 @@ export interface Sound extends SoundFx {
 
 const GESTURES = ["pointerdown", "pointerup", "mousedown", "touchstart", "touchend", "keydown", "click"] as const;
 const MASTER = 0.9;
-const BED = 0.55;
+const BED = 0.45;
 const LOOKAHEAD = 0.9;
 const TICK_MS = 250;
 
