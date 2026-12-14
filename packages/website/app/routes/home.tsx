@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { useLoaderData } from "react-router";
-import { HemKd } from "~/components/alley/hem.tsx";
+import { DenPage } from "~/components/den/den-page.tsx";
 import { appLinks, profileSameAs, profileTopics, profileUpdatedAt, webProducts } from "~/lib/profile.ts";
 import {
   defaultSeoDescription,
@@ -11,32 +11,9 @@ import {
   siteName,
   siteUrl,
 } from "~/lib/seo.ts";
-import { readStatus, skyAt } from "~/lib/status.ts";
+import { readStatus } from "~/lib/status.ts";
 
-/**
- * The skyline (a CSS background, the largest paint on phones) is found only after the CSS loads; preloading it at high
- * priority keeps it ahead of the JS on slow mobile links (LCP).
- */
-export const links = () => [
-  {
-    rel: "preload",
-    as: "image",
-    href: "/alley/skyline-sm.avif",
-    type: "image/avif",
-    media: "(max-width: 899px)",
-    fetchPriority: "high",
-  },
-  {
-    rel: "preload",
-    as: "image",
-    href: "/alley/skyline.avif",
-    type: "image/avif",
-    media: "(min-width: 900px)",
-    fetchPriority: "high",
-  },
-];
-
-/** The landing page: Hẻm KD, the miniature Saigon alley (components/alley). */
+/** The landing page: one LED, one Mac mini, seven app bays (components/den). */
 export const meta = () =>
   pageMeta({
     title: homeTitle,
@@ -66,7 +43,7 @@ const homeJsonLd = {
       "@type": "Person",
       "@id": personId,
       name: siteName,
-      alternateName: ["Bui Trong Khanh Duy", "Bùi Trọng Khánh Duy", "khanhduyvt"],
+      alternateName: ["Bui Trong Khanh Duy", "khanhduyvt"],
       email: "mailto:khanhduyvt0101@gmail.com",
       url: siteUrl,
       description: defaultSeoDescription,
@@ -111,17 +88,17 @@ const homeJsonLd = {
 };
 
 /**
- * Live status from KV (`status:v1`, pushed by the Mac mini, 60 s edge cache). `now` travels with it so the server and
- * the browser agree on staleness and the sky.
+ * Live status from KV (`status:v1`, pushed by the Mac mini, 60 s edge cache) drives each bay's LED. `now` travels
+ * with it so the server and the browser agree on staleness.
  */
 export async function loader() {
   const now = Date.now();
   const status = await readStatus(env.STATUS);
-  return { status, now, sky: skyAt(now) };
+  return { status, now };
 }
 
 export default function Home() {
-  const { status, now, sky } = useLoaderData<typeof loader>();
+  const { status, now } = useLoaderData<typeof loader>();
   return (
     <>
       <script
@@ -129,7 +106,7 @@ export default function Home() {
         // biome-ignore lint/security/noDangerouslySetInnerHtml: JSON-LD is serialized from static profile data and escapes tag starts.
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(homeJsonLd) }}
       />
-      <HemKd now={now} sky={sky} status={status} />
+      <DenPage now={now} status={status} />
     </>
   );
 }

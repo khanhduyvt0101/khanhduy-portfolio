@@ -1,0 +1,87 @@
+/**
+ * The journey as a pure function of scroll progress `p` (0..1), shared by the live page and the offline film so
+ * both show the same frame for the same `p` (no seam at the cut). Nothing here reads a clock.
+ *
+ *   0.00-0.35  film: black, the LED turns on, its light reveals the Mac mini, push-in through the LED (white-out)
+ *   0.35-0.90  corridor: seven bays, one app each
+ *   0.90-1.00  exit at dawn: back in the room, the window has turned to morning
+ */
+
+export type Shot = "room" | "corridor" | "dawn";
+
+export const FILM_END = 0.35;
+export const EXIT_START = 0.9;
+export const BAY_COUNT = 7;
+
+export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+/** 0 at `a`, 1 at `b`, smooth in between. */
+export const smooth = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+
+export interface JourneyState {
+  shot: Shot;
+  /** Progress inside the current shot, 0..1. */
+  local: number;
+  /** LED power 0..1 (the first light of the film). */
+  led: number;
+  /** Room light (window, neon) 0..1: the LED reveals the machine first, the city follows. */
+  ambient: number;
+  /** White-out over the frame at the two cuts, 0..1. */
+  white: number;
+  /** Fade from black at the very start, 0..1 (1 = black). */
+  black: number;
+}
+
+export function journey(p: number): JourneyState {
+  const x = clamp01(p);
+  const white = Math.max(
+    smooth(0.3, FILM_END, x) * (1 - smooth(FILM_END, 0.385, x)),
+    smooth(0.875, EXIT_START, x) * (1 - smooth(EXIT_START, 0.935, x)),
+  );
+  // The step at the cut is hidden by the white peak: white is 1 exactly at FILM_END and EXIT_START.
+  const shot: Shot = x < FILM_END ? "room" : x < EXIT_START ? "corridor" : "dawn";
+  const local =
+    shot === "room"
+      ? x / FILM_END
+      : shot === "corridor"
+        ? (x - FILM_END) / (EXIT_START - FILM_END)
+        : (x - EXIT_START) / (1 - EXIT_START);
+  return {
+    shot,
+    local,
+    led: shot === "room" ? smooth(0.012, 0.05, x) : 1,
+    ambient: shot === "room" ? smooth(0.045, 0.16, x) : 1,
+    white,
+    black: 1 - smooth(0, 0.012, x),
+  };
+}
+
+/** Where bay `i` (0-based) is centred, in corridor-local progress and in page progress. */
+export const bayLocal = (i: number) => (i + 0.5) / BAY_COUNT;
+export const bayProgress = (i: number) => FILM_END + bayLocal(i) * (EXIT_START - FILM_END);
+
+/**
+ * Film frame -> page progress for the draft film. The film spends most frames on the hero and the push-in, passes
+ * the corridor quickly (it is live on the page) and ends on the dawn exit.
+ */
+export function filmProgress(frame: number, frames: number): number {
+  const f = clamp01(frame / Math.max(1, frames - 1));
+  const knots: [number, number][] = [
+    [0, 0],
+    [0.55, FILM_END],
+    [0.8, EXIT_START],
+    [1, 1],
+  ];
+  for (let k = 1; k < knots.length; k++) {
+    const [f0, p0] = knots[k - 1] as [number, number];
+    const [f1, p1] = knots[k] as [number, number];
+    if (f <= f1) return p0 + ((f - f0) / (f1 - f0)) * (p1 - p0);
+  }
+  return 1;
+}
+
+/** Seconds on the deterministic film clock (rain, flicker) for a frame. */
+export const FILM_FPS = 30;
+export const filmTime = (frame: number) => frame / FILM_FPS;

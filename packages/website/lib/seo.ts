@@ -12,7 +12,8 @@ export const homeTitle = "Khanh Duy – Indie Mac & iPhone App Developer";
 export const defaultSeoDescription =
   "I'm Khanh Duy, an indie developer in Ho Chi Minh City making small, calm apps for Mac, iPhone, Apple Watch and the web, like LofiHood, WakeArc and CommentVia.";
 
-export const homeImageAlt = "Hẻm KD: a miniature Saigon alley at night where each lit house is one of Khanh Duy's apps";
+export const homeImageAlt =
+  "Khanh Duy's Mac mini on a desk at night, its green status LED on, rain on the window behind";
 
 export interface PageSeo {
   title: string;
