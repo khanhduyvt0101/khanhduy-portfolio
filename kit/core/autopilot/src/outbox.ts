@@ -359,6 +359,31 @@ export function closeDecision(
   return { record };
 }
 
+/** How far back a healthy precheck looks for the job's precheck failures to settle. */
+export const PRECHECK_SETTLE_MS = 14 * 86400_000;
+
+/**
+ * A healthy precheck settles the job's earlier precheck failures. A `nothing_to_do` start writes no run, so without
+ * this a precheck that could not answer (its service unreachable during a host move, a timeout) stays the job's
+ * newest run and the hub shows the job failing until real work comes, possibly for days. The check answering again
+ * IS the recovery: each open `precheck_failed` run of the job gets its `.closed` decision row (+ event). Failures of
+ * real work (gate, merge, deploy) are left alone: they need their own proof. Returns the settled run ids.
+ */
+export function settlePrecheckFailures(
+  ledger: Ledger,
+  s: Settings,
+  job: string,
+  byRun: string,
+  now = Date.now(),
+): string[] {
+  const settled: string[] = [];
+  for (const r of ledger.unsettledFailures(s.product, job, "precheck_failed", now - PRECHECK_SETTLE_MS)) {
+    const note = `precheck healthy again: run ${byRun} found nothing to do (${new Date(now).toISOString().slice(0, 16)} UTC)`;
+    if ("record" in closeDecision(ledger, s, r.run_id, note, now)) settled.push(r.run_id);
+  }
+  return settled;
+}
+
 /** What `autopilot record` writes: work done outside the runner (a person, another agent, a manual release). */
 export interface AdhocInput {
   summary: string;
@@ -511,7 +536,8 @@ export async function sendCheckIn(
   env: Record<string, string | undefined>,
   now = Date.now(),
 ): Promise<boolean> {
-  const key = env[s.watch.keyEnv];
+  // a job with its own check-in project (`job.watch`) sends with that project's key (the key decides the project)
+  const key = env[job.watch?.keyEnv ?? s.watch.keyEnv];
   if (!job.schedule || !s.watch.url || !key || s.environment !== "production" || s.watch.eventsOff) return false;
   const item = {
     type: "check_in",
@@ -662,7 +688,10 @@ export function deliverySummary(d: FlushResult): { sent: string; refused: string
   return { sent, refused };
 }
 
-/** Send everything that is due. Rows of one issue go in order: after a failure the later ones wait. */
+/**
+ * Send everything that is due. Rows of one issue go in the order they were queued: after a failure, and while an
+ * earlier row of the issue backs off, the later ones wait.
+ */
 export async function flushOutbox(
   ledger: Ledger,
   s: Settings,
@@ -672,9 +701,10 @@ export async function flushOutbox(
   const out: FlushResult = { delivered: 0, failed: 0, rejected: 0, left: 0, errors: [] };
   const watch = watchClient(s, env);
   const blocked = new Set<string>();
+  const held = ledger.heldGroups(now, s.product);
   for (const row of ledger.pending(now, 200, s.product)) {
     const group = groupOf(row);
-    if (group && blocked.has(group)) continue;
+    if (group && (blocked.has(group) || (held.get(group) ?? Number.POSITIVE_INFINITY) < row.seq)) continue;
     let res: Outcome;
     try {
       res =

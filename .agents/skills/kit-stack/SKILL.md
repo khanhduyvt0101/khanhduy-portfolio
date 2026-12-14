@@ -45,7 +45,7 @@ Paths are the pack defaults under `packages/`; the real ones are in `.kit/manife
 | Database | `server/lib/get-db.ts`, `server/lib/schema.ts`, `server/drizzle/`, `server/drizzle.config.ts`, `server/test/support/test-db.ts` | one migration per change with a restore point before it; an own database per test worker |
 | Client <-> server calls | `server/lib/router.ts`, `server/lib/orpc.ts`, the `/rpc` mount in `server/lib/create-app.ts`, `client/src/lib/api.ts` | inputs validated with the `util` zod schemas; signed-out calls refused; `server/test/orpc.test.ts` or its replacement passes |
 | Auth | `server/lib/create-auth.ts`, `server/lib/session-user.ts`, `website/app/routes/sign-in.tsx`, `website/app/routes/account.tsx` | `sessionUser` still returns the user id (the feedback route and watch identify calls use it); `server/test/auth-session.test.ts` or its replacement passes |
-| Payments, web | `server/lib/polar.ts`, `create-checkout.ts`, `polar-webhook.ts`, `record-order.ts` in `server/lib/`, `website/app/routes/pricing.tsx` | webhook signature check; an order is recorded once per payment; the webhook test or its replacement passes |
+| Payments, web (default: Stripe) | `server/lib/stripe.ts`, `stripe-api.ts`, `create-checkout.ts`, `stripe-webhook.ts`, `record-order.ts`, `license-store.ts`, `license-keys.ts` in `server/lib/`, `server/scripts/stripe-catalogue.ts`, `website/app/routes/pricing.tsx` | webhook signature check; an order is recorded once per payment; automatic tax on every checkout; licence keys validate, revoke on full refund or lost dispute (`/api/license-keys/*`, the mac pack's `LicenseService`); `test/stripe-webhook.test.ts` and `test/license-keys.test.ts` or their replacements pass |
 | Email | `server/lib/send-email.ts`, `server/lib/emails/` | transactional only; production sends, every other environment captures; each send is reported to cashbook |
 | Payments, mobile | iOS: `Sources/Billing` (interface) and `Sources/BillingRevenueCat` in the app's Swift package. Android: `app/src/main/kotlin/billing/` | the `Billing` interface the app calls stays as it is |
 | Desktop licences and updates | `Sources/Licensing`, `Sources/Updates` in the Mac app's Swift package | the offline grace period of the licence check; signed updates |
@@ -69,6 +69,9 @@ update can read it:
 ```
 - stack/<layer>: <default> -> <replacement>. Why: <reason>. Files: <paths replaced>. Skip change notes for: <default's name>.
 ```
+
+When a later kit makes your replacement the default (the web payments default moved to Stripe), delete that line,
+apply the new default's change notes and drop your own copy where the default now covers it.
 
 If a core module is no longer used (for example `kit/core/cashbook`), say so on the same line; do not delete the
 module's files unless the user asks, since a deleted core file is reported as drift.

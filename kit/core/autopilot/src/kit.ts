@@ -131,6 +131,17 @@ export async function gate(
       reason: `gate ${name} gave no verdict within the run's gate budget (${timeoutS}s)`,
       failure: "",
     };
+  // The build queue itself failed (no gate JSON back: 75 = no room, 76 = no capable host, 255 = the job's machine
+  // dropped): no check ran, so no fix round; the change is parked and resumed like a queued gate (`gate_queue`).
+  const queueFail = /build queue returned no gate JSON \(exit (75|76|255)\)/.exec(r.reason ?? "");
+  if (queueFail)
+    return {
+      ok: false,
+      needsHuman: false,
+      timedOut: true,
+      reason: `gate ${name}: the build queue gave no verdict (exit ${queueFail[1]}), not a failed check`,
+      failure: "",
+    };
   // The gate's exit code is its verdict. A vendored CLI that reused an offloaded pass exited 0 without the JSON
   // object (note 0.2.0-gate-offload-json): a pass, not a failed check that sends the agent into fix rounds.
   if (r.noJson && r.exit === 0) return { ok: true, needsHuman: false, reason: "", failure: "" };

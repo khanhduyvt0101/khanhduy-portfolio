@@ -83,7 +83,12 @@ first. This skill names what to find out, not the command.
    `bun run kit gate full --json` lists only the steps it lacks in `data.needsHost`.
 10. Steps in `data.needsHost` must be run on a machine that has the capability: same commit,
     `bun run kit gate full`, or set the optional remote command `gates.remote` (`kit/core/gates/README.md`).
-11. For autopilot, set each job's `needs` (`kit-autopilot-setup`) and the agent host's limit on parallel
+11. Production machine with a build queue (`hosts.md` rule 9): it is the overflow, not the first choice. Its own
+    `services/buildq` host gets `last_for: ["mem>=0"]` (every job takes it last, never a wait), and any wrapper that
+    runs heavy work in place when there is room asks the queue first (`build-run --pick` with the job's caps) and
+    stays in place only when no other machine can start it now. Deploy steps that need this machine stay local.
+    Verify: a typical gate's `--pick` names another machine while one is free; its `placed_why` says `last_for`.
+12. For autopilot, set each job's `needs` (`kit-autopilot-setup`) and the agent host's limit on parallel
     scheduled jobs (`kit-agent-host`) from the estimate the user accepted. Account limits are the host's too.
 
 ## Host on any operating system

@@ -12,12 +12,15 @@ Feedback service operations: `services/feedback/README.md` (kit) or `kit/service
 
 ## 1. Daily intake: decide cheaply whether a run is needed
 
-The `support` job (kind `support`, `kit-autopilot-setup` step 3) starts with a zero-token precheck,
-`bun kit/core/feedback/src/report/support-precheck.ts`: exit 0 when a real user's report or support thread
-waits, 1 when none (no session, no cost), 2 when it cannot tell (missing config or a service error: a failed run,
-never read as "nothing"). It needs `FEEDBACKCTL_URL`, `FEEDBACKCTL_TOKEN` (from the secret store, `secrets.md`)
-and `FEEDBACK_APP_ID` in the scheduler's environment. Example job:
-`{ id: "support", kind: "support", schedule: "daily 06:23" }`. Other sources (a store-review reader, a
+The `support` job (kind `support`, `kit-autopilot-setup` step 3) is built in: a product whose `kit.config.ts` reads
+user reports (`services.feedback`, a `context.providers` entry named for feedback, or the feedback module on a host
+with `FEEDBACKCTL_URL` or `feedbackctl`) gets it twice a day unless it has
+a job with id `support` (`autopilot.support: false` turns it off). It starts with a zero-token precheck,
+`bun kit/core/feedback/src/report/support-precheck.ts`: it closes our own test reports and unsolicited sales mail
+(two sales signals, mail only, note `auto-triage`), then exits 0 when a real user's report waits (`new`, or a non-bug
+left `triaged`), 1 when none (no session, no cost), 2 when it cannot tell (a failed run, never read as "nothing").
+It uses `FEEDBACKCTL_URL` + `FEEDBACKCTL_TOKEN` (secret store, `secrets.md`), else the host's `feedbackctl`; app id
+`FEEDBACK_APP_ID`, else the product id. Other sources (a store-review reader, a
 product-specific check) are added to the precheck as one more script with the same exit codes, not as an LLM step.
 
 ## 2. Read
@@ -62,7 +65,8 @@ and feature requests are answered (greetings at once, without a model call), and
 errors (cost guard, model) go to monitoring, never to the owner. Agents never answer a live-chat conversation that has
 an open decision or a person in it; they improve the product docs the responder reads instead, guided by the
 real chats on the live inboxes (low-confidence escalations name the weak product and question). Tests never call a
-real model: unit tests use the fake model, live end-to-end chats carry a `QA-`/`e2e-` marker and get the stub reply.
+real model: unit tests use the fake model; live end-to-end chats run in the desk's hidden QA inbox (never in the team's
+lists or counts) and get the stub reply there only; a test that must use a product inbox deletes its contact in `finally`.
 Knowledge packs (`kbDir`, `src/knowledge.ts`): the operator builds `<dir>/latest.md` per product from the sources of
 truth and rebuilds it from a release hook (`core/autopilot/src/release-hooks.ts`, executables in
 `/etc/kit/release-hooks.d`) and nightly; the responder sends only the sections a question needs (+ `{always}` ones)
@@ -125,8 +129,8 @@ Rule: `support.md` rule 13. Module: `kit/core/support-chat/README.md`. Websites 
    launcher must not show (`launcher.hideOn`: checkout, editors, full-screen views); a product with its own Help
    button sets `launcher: false` and opens the chat with `data-support-chat` or `openSupportChat()`.
 4. Verify on the live site after the release, desktop and phone width: the launcher covers nothing on the key pages
-   (`test/support-chat-e2e/overlap.ts` in the kit, or look at the screenshots yourself) and a message with a QA
-   marker reaches the product's inbox; delete that test conversation.
+   (`test/support-chat-e2e/overlap.ts` in the kit, or look at the screenshots yourself) and a test message from the
+   live page reaches the desk's QA inbox (the test swaps the page's inbox id for the QA inbox's; delete its contact).
 5. Answering chats: the desk's conversations are user conversations under rules 3-5; a bug found in a chat is
    linked to a bug id like a report.
 

@@ -22,7 +22,12 @@
  * style-only mutations (JS animations) are ignored. The button is `contain`ed (layout, style: never paint, the unread
  * badge overhangs it) and follows prefers-reduced-motion.
  * Colour: the product's brand colour read from the page's CSS variables (`--primary` etc., so light/dark themes
- * follow), else `color`; the icon is white or black, whichever contrasts more.
+ * follow), else `color`; the icon is white or black, whichever contrasts more. A brand colour that does not stand out
+ * from the page behind the button (< 3:1, e.g. a dark brand on a dark site) gives way to the site's accent or
+ * `--primary-foreground`, else the button gets a light (or dark) ring.
+ *
+ * First paint: the product's stub already drew the button (`early.ts`) from what this file stored last time
+ * (`EARLY_KEY`: colours and spot); `createLauncher` takes that button's place in the same frame.
  *
  * While the chat is open the button stays where it was (an edge tab becomes the full button) and turns into a close
  * button: the chat icon rotates out, an X rotates in, `aria-expanded` is true and the label says "Close chat". The
@@ -30,6 +35,7 @@
  * header has the close button, and the X must not cover the panel's send and attach buttons.
  */
 import { setPageCss } from "./css.ts";
+import { EARLY_KEY, type EarlyState, LAUNCHER_ID } from "./early.ts";
 
 export type Corner = "bottom-right" | "bottom-left";
 
@@ -436,19 +442,79 @@ export const contrast = (a: number[], b: number[]): number => {
 export const iconOn = (bg: number[]): "#ffffff" | "#000000" =>
   contrast(bg, [255, 255, 255]) >= contrast(bg, [0, 0, 0]) ? "#ffffff" : "#000000";
 
-/** The launcher's colours now: the page's brand variable, else the product colour, else the text colour. */
-export function brandColors(o: Pick<LauncherOptions, "color" | "colorVars">): { bg: string; fg: string } {
+/** Colours the launcher falls back to when the brand colour does not stand out from the page behind it. */
+export const CONTRAST_VARS = [
+  "--primary-foreground",
+  "--color-primary-foreground",
+  "--accent",
+  "--color-accent",
+  "--accent-color",
+  "--brand-foreground",
+];
+/** Minimum contrast of the launcher against the page behind it (WCAG non-text contrast). */
+export const MIN_CONTRAST = 3;
+
+/** The opaque page colour at a viewport point (skipping `isOurs` elements), else the page's own background. */
+export function backgroundAt(x: number, y: number, isOurs: (el: Element) => boolean = () => false): number[] {
+  const els = typeof document.elementsFromPoint === "function" ? document.elementsFromPoint(x, y) : [];
+  for (const el of els) {
+    if (isOurs(el)) continue;
+    const c = toRGB(getComputedStyle(el).backgroundColor);
+    if (c && c[3] >= 0.5) return c;
+  }
+  for (const el of [document.body, document.documentElement]) {
+    const c = el ? toRGB(getComputedStyle(el).backgroundColor) : null;
+    if (c && c[3] >= 0.5) return c;
+  }
+  // nothing painted: the browser's default canvas
+  return [255, 255, 255];
+}
+
+/**
+ * The launcher's colours now: the page's brand variable, else the product colour, else the text colour. With
+ * `behind` (the page colour under the button): a brand colour under 3:1 against it falls back to the site's accent
+ * or `--primary-foreground`, else keeps the brand colour with a contrasting `ring` (owner 2026-12-11: a dark button
+ * on two products' dark pages was barely visible).
+ */
+export function brandColors(
+  o: Pick<LauncherOptions, "color" | "colorVars">,
+  behind?: number[],
+): { bg: string; fg: string; ring?: string } {
   const page = document.body ?? document.documentElement;
   const style = getComputedStyle(page);
+  let brand: { bg: string; rgb: number[] } | null = null;
   for (const name of o.colorVars ?? BRAND_VARS) {
     const c = varColor(style.getPropertyValue(name));
     const rgb = c ? toRGB(c) : null;
-    if (c && rgb && rgb[3] >= 0.5) return { bg: c, fg: iconOn(rgb) };
+    if (c && rgb && rgb[3] >= 0.5) {
+      brand = { bg: c, rgb };
+      break;
+    }
   }
-  const fallback = o.color ? toRGB(o.color) : null;
-  if (o.color && fallback) return { bg: o.color, fg: iconOn(fallback) };
-  const text = toRGB(style.color) ?? [0, 0, 0, 1];
-  return { bg: style.color || "CanvasText", fg: iconOn(text) };
+  const fallback = !brand && o.color ? toRGB(o.color) : null;
+  if (!brand && o.color && fallback) brand = { bg: o.color, rgb: fallback };
+  if (!brand) brand = { bg: style.color || "CanvasText", rgb: toRGB(style.color) ?? [0, 0, 0, 1] };
+  if (!behind || contrast(brand.rgb, behind) >= MIN_CONTRAST) return { bg: brand.bg, fg: iconOn(brand.rgb) };
+  for (const name of CONTRAST_VARS) {
+    const c = varColor(style.getPropertyValue(name));
+    const rgb = c ? toRGB(c) : null;
+    if (c && rgb && rgb[3] >= 0.5 && contrast(rgb, behind) >= MIN_CONTRAST) return { bg: c, fg: iconOn(rgb) };
+  }
+  const ring = contrast([255, 255, 255], behind) >= contrast([0, 0, 0], behind) ? "#ffffff" : "#000000";
+  return { bg: brand.bg, fg: iconOn(brand.rgb), ring };
+}
+
+/** Merges `patch` into the stored first-paint state (`EARLY_KEY`) when it changes anything. */
+export function saveEarly(patch: Partial<EarlyState>): void {
+  try {
+    const raw = window.localStorage.getItem(EARLY_KEY);
+    const now = (raw ? JSON.parse(raw) : { v: 1 }) as EarlyState;
+    const next: EarlyState = { ...now, ...patch, v: 1 };
+    if (!patch.off) delete next.off;
+    if (!("ring" in patch) && patch.bg) delete next.ring;
+    const text = JSON.stringify(next);
+    if (text !== raw) window.localStorage.setItem(EARLY_KEY, text);
+  } catch {}
 }
 
 /** Runs `fn` in an idle slice (or soon after, where idle callbacks are missing). Returns a cancel function. */
@@ -503,6 +569,9 @@ export function createLauncher(
   isDesk: (el: Element) => boolean,
   closedHidden = false,
 ): Launcher {
+  // The button the product's stub painted at first paint (early.ts): replaced by this one in the same frame.
+  const earlyEl = document.getElementById(LAUNCHER_ID);
+  const early = earlyEl?.hasAttribute("data-early") ? earlyEl : null;
   const spot = readSpot();
   if (spot) o = { ...o, corner: spot.corner, offset: { ...o.offset, y: spot.y } };
   // Badges never off-screen: room for their overhang + the safe area (the stored spot is without the safe area).
@@ -536,7 +605,7 @@ export function createLauncher(
     borderRadius: "999px",
     background: "var(--kit-sc-bg, CanvasText)",
     color: "var(--kit-sc-fg, Canvas)",
-    boxShadow: "0 2px 8px rgba(0,0,0,.18)",
+    boxShadow: "var(--kit-sc-ring-shadow, 0 0 0 0 transparent), 0 2px 8px rgba(0,0,0,.18)",
     cursor: "pointer",
     overflow: "visible",
     contain: "layout style",
@@ -746,11 +815,19 @@ export function createLauncher(
   let destroyed = false;
 
   function recolor() {
-    const { bg, fg } = brandColors(o);
+    // the page under the button's spot (or its corner before the first placement)
+    const size = launcherSize();
+    const at = lastShown.mode === "hidden" ? { corner: o.corner ?? "bottom-right", y: y0() } : lastShown;
+    const cx = at.corner === "bottom-left" ? x0() + size / 2 : window.innerWidth - x0() - size / 2;
+    const cy = window.innerHeight - at.y - size / 2;
+    const { bg, fg, ring } = brandColors(o, backgroundAt(cx, cy, isOurs));
     for (const el of [btn, hide]) {
       el.style.setProperty("--kit-sc-bg", bg);
       el.style.setProperty("--kit-sc-fg", fg);
     }
+    if (ring) btn.style.setProperty("--kit-sc-ring-shadow", `0 0 0 2px ${ring}`);
+    else btn.style.removeProperty("--kit-sc-ring-shadow");
+    saveEarly({ bg, fg, ...(ring ? { ring } : {}), label });
   }
 
   function setCollapsed(value: boolean) {
@@ -832,6 +909,8 @@ export function createLauncher(
       btn.title = name;
     }
     lastShown = p.mode === "button" ? { ...p, y } : p;
+    // where the stub paints the button next time (per form factor)
+    if (!open && p.mode === "button") saveEarly({ [isPhone() ? "p" : "d"]: { corner: p.corner, x: p.x, y } });
   }
 
   const x0 = () => o.offset?.x ?? 16;
@@ -1015,6 +1094,27 @@ export function createLauncher(
   document.addEventListener("focusin", onFocus, { passive: true });
   document.addEventListener("focusout", onFocus, { passive: true });
   window.addEventListener("popstate", update, { passive: true });
+  if (early) {
+    // Take the early button's place in this task (no frame without a button, no jump): same spot, then the usual
+    // placement re-checks it once the page is quiet.
+    const hadFocus = document.activeElement === early;
+    if (!closedHidden && !routeHidden(o, location.pathname) && !keyboardOpen()) {
+      const side = early.dataset["corner"] === "bottom-left" ? "bottom-left" : "bottom-right";
+      const x = Number.parseFloat(side === "bottom-left" ? early.style.left : early.style.right);
+      const y = Number.parseFloat(early.style.bottom);
+      const p: Placement = {
+        mode: "button",
+        corner: side,
+        x: early.dataset["mode"] === "tab" || !Number.isFinite(x) ? x0() : x,
+        y: Number.isFinite(y) ? y : y0(),
+      };
+      lastShown = p;
+      recolor();
+      apply(p);
+    }
+    early.remove();
+    if (hadFocus) btn.focus();
+  }
   update();
 
   return {

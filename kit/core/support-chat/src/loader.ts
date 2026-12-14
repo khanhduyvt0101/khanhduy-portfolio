@@ -24,18 +24,30 @@ import {
   type ChatConfigResponse,
   chatCookieName,
 } from "./contract.ts";
-import { brandColors, createLauncher, idle, type Launcher, type LauncherOptions } from "./launcher.ts";
+import { LAUNCHER_ID } from "./early.ts";
+import { brandColors, createLauncher, idle, type Launcher, type LauncherOptions, saveEarly } from "./launcher.ts";
 import {
   anchorFrame,
   DESK_FULLSCREEN_MAX,
   hideSkeleton,
   isFullscreen,
   pageBrand,
+  panelStyled,
+  type RecentMessage,
   SKELETON_ID,
   showSkeleton,
+  skeletonDraft,
+  skeletonStep,
   slowSkeleton,
   veilFrame,
 } from "./panel.ts";
+
+/** The last messages of the visitor's conversation on this site, per inbox (posted by the desk's frame). */
+export const RECENT_KEY = "kit-support-chat:recent:";
+interface RecentCache {
+  signedIn: boolean;
+  messages: RecentMessage[];
+}
 
 export type { Corner, LauncherOptions } from "./launcher.ts";
 
@@ -205,9 +217,14 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
   let script: HTMLScriptElement | null = null;
   /** The desk's frame said it finished loading (its `WIDGET_LOADED` message). */
   let deskReady = false;
+  /** The page refused the loading panel's styles: no panel, the desk's frame shows as soon as it exists. */
+  let bareOpen = false;
   /** The desk's app said it is running (`VUE_APP_READY`): shown at the slow timeout even without WIDGET_LOADED. */
   let appReady = false;
   let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Messages the visitor sent in the loading panel, delivered to the desk's frame once it is ready. */
+  let queued: string[] = [];
+  let composeTimer: ReturnType<typeof setInterval> | undefined;
   /** Bumped by close(): an open() still loading must not show the chat after the user closed it. */
   let openSeq = 0;
   let resolveReady!: (ok: boolean) => void;
@@ -287,6 +304,7 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
         const read = (await earlyConfig()) ?? (await readConfig());
         config = read.config;
         if (!config || destroyed) return false;
+        if (read.reset) forgetRecent(); // a signed-out browser: the previous person's messages go
         await resume(config);
         if (destroyed) return false;
         jwt = config.userJWT;
@@ -359,7 +377,7 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     launcher.setOpen(true, full);
     const a = launcher.anchor();
     if (!full && a) anchorFrame(frame, a);
-    veilFrame(frame, deskReady);
+    veilFrame(frame, deskReady || bareOpen);
     if (!frameWatch && typeof MutationObserver === "function") {
       // The desk re-lays its frame out on resize, expand and collapse: keep it above the launcher.
       frameWatch = new MutationObserver(() => placePanel());
@@ -368,17 +386,77 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     if (deskReady) reveal();
   }
 
+  const recentKey = () => {
+    const inbox = config?.inboxID ?? options.inboxID;
+    return inbox ? `${RECENT_KEY}${inbox}` : null;
+  };
+  /** The cached conversation, only for the same visitor (desk session cookie, same signed-in state). */
+  function cachedRecent(): RecentMessage[] {
+    const key = recentKey();
+    if (!key || !chatted()) return [];
+    try {
+      const c = JSON.parse(window.localStorage.getItem(key) || "null") as RecentCache | null;
+      if (!c || !Array.isArray(c.messages)) return [];
+      if (config && c.signedIn !== !!config.userJWT) return [];
+      return c.messages.filter((m) => m && typeof m.text === "string").slice(-6);
+    } catch {
+      return [];
+    }
+  }
+  function forgetRecent() {
+    for (const key of [recentKey()]) {
+      try {
+        if (key) window.localStorage.removeItem(key);
+      } catch {}
+    }
+  }
+
+  /** What the visitor wrote in the loading panel goes to the desk's chat (acknowledged; retried briefly). */
+  function deliverCompose() {
+    const draft = skeletonDraft();
+    if (!queued.length && !draft) return;
+    const frame = frameOf(config?.inboxID) as HTMLIFrameElement | null;
+    const target = config ? new URL(config.baseURL).origin : null;
+    if (!frame?.contentWindow || !target) return;
+    const message = { type: "KIT_COMPOSE", queued: queued.slice(), draft };
+    queued = [];
+    let tries = 0;
+    clearInterval(composeTimer);
+    const post = () => {
+      if (++tries > 10) clearInterval(composeTimer);
+      else frame.contentWindow?.postMessage(message, target);
+    };
+    composeTimer = setInterval(post, 400);
+    post();
+  }
+
   /** The desk is ready: its frame fades in (150 ms) as the loading panel fades out. */
   function reveal() {
     clearTimeout(slowTimer);
     const frame = frameOf(config?.inboxID);
     if (frame) veilFrame(frame, true);
+    deliverCompose();
     hideSkeleton(true);
+    focusDesk();
   }
 
   const onMessage = (event: MessageEvent) => {
     if (!config || event.origin !== new URL(config.baseURL).origin) return;
     const type = (event.data as { type?: unknown } | null)?.type;
+    if (type === "KIT_COMPOSE_OK") clearInterval(composeTimer);
+    if (type === "KIT_RECENT") {
+      const messages = (event.data as { messages?: unknown }).messages;
+      const key = recentKey();
+      if (key && Array.isArray(messages))
+        try {
+          const clean = messages
+            .filter((m): m is RecentMessage => !!m && typeof (m as RecentMessage).text === "string")
+            .slice(-6)
+            .map((m) => ({ me: !!m.me, text: m.text.slice(0, 300) }));
+          window.localStorage.setItem(key, JSON.stringify({ signedIn: !!jwt, messages: clean } satisfies RecentCache));
+        } catch {}
+      return;
+    }
     if (type === "WIDGET_LOADED" || type === "VUE_APP_READY") {
       if (type === "WIDGET_LOADED") deskReady = true;
       else appReady = true;
@@ -406,6 +484,8 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     const ok = await load();
     if (!ok) loading = null; // a failed load is tried again on the next open (the retry button)
     if (!still()) return false;
+    // connected to the desk: resuming the visitor's stored conversation, or starting a new one
+    if (ok && !deskReady) skeletonStep(chatted() ? "resume" : "fresh", language());
     const w = ok ? deskWidget() : null;
     if (!w) return false; // the loading panel stays: its slow state offers retry / email
     const shown = await showWhenReady(w, () => !still());
@@ -413,14 +493,33 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     if (!shown) return false;
     launcher?.setOpen(true);
     placePanel();
+    if (deskReady) focusDesk();
     return true;
+  }
+
+  /**
+   * Focus goes into the desk's frame (its email step or composer): WebKit ignores `autofocus` inside a cross-origin
+   * frame, so the host focuses the frame element (in the tap's user activation where it is still running) and asks
+   * the desk to focus its first field. Not while the visitor types in our loading panel.
+   */
+  function focusDesk() {
+    const frame = frameOf(config?.inboxID) as HTMLIFrameElement | null;
+    const target = config ? new URL(config.baseURL).origin : null;
+    if (!frame?.contentWindow || !target) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== frame && !active.closest?.("#kit-support-chat-launcher"))
+      return;
+    try {
+      frame.focus({ preventScroll: true });
+    } catch {}
+    frame.contentWindow.postMessage({ type: "KIT_FOCUS" }, target);
   }
 
   const language = () => options.language ?? config?.language ?? document.documentElement.lang;
   function loadingPanel() {
     const brand = pageBrand();
     const colors = brandColors(launcherOptions);
-    showSkeleton({
+    const panel = showSkeleton({
       anchor: launcher?.anchor() ?? null,
       color: launcher?.color() ?? colors.bg,
       textColor: colors.fg,
@@ -434,7 +533,20 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
         (document.querySelector<HTMLAnchorElement>('a[href^="mailto:"]')?.href.slice(7).split("?")[0] || null),
       onClose: () => close(),
       onRetry: () => retry(),
+      step: "connecting",
+      recent: cachedRecent(),
+      onSend: (text) => {
+        queued.push(text);
+        if (deskReady) deliverCompose();
+      },
     });
+    // never raw markup on a page (a strict CSP, an old browser): drop the panel, show the desk's own frame instead
+    if (!panelStyled(panel)) {
+      panel.remove();
+      bareOpen = true;
+      const frame = frameOf(config?.inboxID);
+      if (frame) veilFrame(frame, true);
+    }
   }
 
   /** The retry button: reload the desk's frame (or its script, when that failed) and open again. */
@@ -476,7 +588,10 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     const next = read.config.userJWT;
     if (next && next !== jwt)
       w.setUser(next); // signed in: the desk merges the anonymous conversation into the user
-    else if (!next && (jwt || read.reset)) w.logout(); // signed out: never show their chat to the next person
+    else if (!next && (jwt || read.reset)) {
+      w.logout(); // signed out: never show their chat to the next person
+      forgetRecent();
+    }
     jwt = next;
   }
 
@@ -539,6 +654,10 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
       // Chat off (no desk for this product or environment, or the route failed): no launcher.
       if (!read?.config) {
         settledOff = read !== null;
+        // no early button next time either (the stub's first paint)
+        if (settledOff) saveEarly({ off: true });
+        const early = document.getElementById(LAUNCHER_ID);
+        if (early?.hasAttribute("data-early")) early.remove();
         launcher?.destroy();
         launcher = null;
         return;
@@ -556,7 +675,13 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     cancelStart = idle(() => start(), idleMs);
   };
 
+  // A click on the stub's first-paint button (early.ts) before this took it over.
+  const onEarlyOpen = () => {
+    (window as Window & { __kitSupportChatOpen?: boolean }).__kitSupportChatOpen = false;
+    void open();
+  };
   // Nothing before the page has loaded: listeners only.
+  document.addEventListener("kit-support-chat:early-open", onEarlyOpen);
   document.addEventListener("click", onClick);
   document.addEventListener("keydown", onKey);
   window.addEventListener("message", onMessage);
@@ -581,6 +706,8 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     destroy() {
       destroyed = true;
       openSeq++;
+      document.removeEventListener("kit-support-chat:early-open", onEarlyOpen);
+      clearInterval(composeTimer);
       document.removeEventListener("click", onClick);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("message", onMessage);

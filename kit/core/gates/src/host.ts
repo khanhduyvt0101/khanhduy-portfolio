@@ -50,7 +50,12 @@ const PROBES: Record<string, (env: Env) => boolean> = {
  * A build-queue job cannot be assumed to have it, so an offloaded gate leaves such steps to the calling machine.
  */
 export function declaredOnly(cap: string): boolean {
-  return !(cap in PROBES) && !Object.values(OS).includes(cap);
+  return !(cap in PROBES) && !isOsCap(cap);
+}
+
+/** `linux`, `macos`, `windows`: the operating system a step needs, not a tool. */
+export function isOsCap(cap: string): boolean {
+  return Object.values(OS).includes(cap);
 }
 
 const memo = new Map<string, boolean>();

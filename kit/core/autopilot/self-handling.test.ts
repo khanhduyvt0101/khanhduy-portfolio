@@ -6,7 +6,7 @@ import { readFollowup, readResult } from "./src/agent.ts";
 import { askOf, environmental, handoffOf, ownerTag, tagAction, waitsForOwner } from "./src/asks.ts";
 import { finishRun } from "./src/completion.ts";
 import { FOLLOWUP_JOB, resolveSettings } from "./src/config.ts";
-import { HANDOFF_LIMIT, handOff, markUnsettled, openTasks, rerunProves } from "./src/followup.ts";
+import { HANDOFF_LIMIT, handOff, markUnsettled, openTasks, rerunProves, taskLines } from "./src/followup.ts";
 import { Ledger } from "./src/ledger.ts";
 import { closeDecision, openAsk, openAsks, runResult } from "./src/outbox.ts";
 import { buildPrompt } from "./src/prompt.ts";
@@ -229,6 +229,42 @@ describe("follow-up work list", () => {
       ledger.upsertRun(rec({ job: "triage2", kind: "custom", action: "do z" }));
       ledger.upsertRun(rec({ job: "triage2", kind: "custom", outcome: "released" }));
       expect(openTasks(ledger, s).tasks.some((t) => t.run.job === "triage2")).toBe(false);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("a change parked on a red base: ONE fix task per red base commit, so the base gets fixed instead of idling", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const red = (job: string, sha: string) =>
+        rec({
+          job,
+          kind: "custom",
+          status: "skipped",
+          outcome: "base_red",
+          detail: `main is red without this change at ${sha} (gate full failed: runtime); landed since this run's base: #990`,
+          pr_url: "https://git.example/acme/demo/pull/12",
+        });
+      const older = red("handoff", "48e562656008"); // an earlier retry of the same parked change
+      const newest = red("handoff", "48e562656008");
+      const sibling = red("release", "48e562656008"); // another job parked on the same red commit
+      for (const r of [older, newest, sibling]) ledger.upsertRun(r);
+      const { tasks } = openTasks(ledger, s);
+      expect(tasks.map((t) => [t.run.run_id, t.type])).toEqual([[sibling.run_id, "fix"]]);
+      const line = taskLines(s, tasks);
+      expect(line).toContain("red base: main fails its gate without this run's change");
+      expect(line).toContain("Fix main itself");
+      // the follow-up took it (settled or not): the same red commit is never a task again
+      markUnsettled(ledger, s, tasks[0]!, "fix not proven");
+      expect(openTasks(ledger, s).tasks).toEqual([]);
+      // a newer red commit is new work; a later real run of the job (it landed) ends the wait
+      const again = red("handoff", "aaaaaaa12345");
+      ledger.upsertRun(again);
+      expect(openTasks(ledger, s).tasks.map((t) => t.run.run_id)).toEqual([again.run_id]);
+      ledger.upsertRun(rec({ job: "handoff", kind: "custom", outcome: "released" }));
+      expect(openTasks(ledger, s).tasks).toEqual([]);
     } finally {
       ledger.close();
     }

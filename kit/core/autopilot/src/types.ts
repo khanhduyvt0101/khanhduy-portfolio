@@ -96,6 +96,13 @@ export interface JobConfig {
   source?: "watch-urgent" | "none";
   /** Tool groups this job's session may use (`{toolsets}`). Default: `autopilot.agent.toolsets`. Widen per job only. */
   toolsets?: string[];
+  /**
+   * Watch project of this job's dead-man check-in and monitor when not the product's (`watch.project`): e.g. the
+   * care jobs of a shared service, whose missed slots belong in that service's project and not in the product's
+   * issue queue (its bugfix job would take them). `keyEnv`: that project's ingest key, sent with the check-in; the
+   * monitor is registered with `watch.tokenEnv`, which must write that project too. Run events stay in the product's.
+   */
+  watch?: { project: string; keyEnv: string };
 }
 
 /** Where reports go besides the file log. See `docs/standards/reporting.md`. */
@@ -229,6 +236,14 @@ export interface AutopilotConfig {
    */
   followup?: boolean;
   /**
+   * Built-in `support` job (`prompts/support.md`, `support.md` rule 3): added twice a day to a product that reads user
+   * reports (`services.feedback`, a `context.providers` entry whose id names feedback, or the vendored feedback module on
+   * a host with `FEEDBACKCTL_URL` or `feedbackctl`) unless a job with id
+   * `support` exists. Its zero-token precheck closes our own test reports and sales mail and starts a session only
+   * when a real user's report waits. `false` turns it off.
+   */
+  support?: boolean;
+  /**
    * Search numbers and submissions (`scripts/search.ts`, tracking.md rule 12). `schedule` (job grammar, e.g.
    * `daily 04:20`) adds the no-agent schedule entry `<product>-search` running `command` (default
    * `bun kit/core/autopilot/scripts/search.ts collect`; put a host wrapper that adds the search credentials in front,
@@ -265,8 +280,10 @@ export function defineAutopilot(config: AutopilotConfig): AutopilotConfig {
 
 /** Everything resolved, no optionals: what the pipeline works with. */
 export interface Job
-  extends Required<Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck">> {
+  extends Required<Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch">> {
   schedule: string | null;
+  /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
+  watch: { project: string; keyEnv: string } | null;
   precheck: string | null;
   prompt: string | null;
   verify: { url: string | null; run: string | null; timeoutS: number } | null;

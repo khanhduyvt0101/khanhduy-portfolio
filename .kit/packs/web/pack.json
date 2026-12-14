@@ -58,7 +58,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "fallback": "bun tsc --noEmit -p ."
       },
@@ -74,7 +75,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ]
       },
       {
@@ -87,9 +89,16 @@
           "kit/core/watch/js/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "website:test",
+        "run": "bun run test",
+        "cwd": "{website}",
+        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"]
       },
       {
         "id": "client:typecheck",
@@ -144,7 +153,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "fallback": "bun tsc --noEmit -p ."
       },
@@ -160,7 +170,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ]
       },
       {
@@ -175,7 +186,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "outputs": ["{server}/build/worker"],
         "timeoutSec": 300
@@ -190,9 +202,16 @@
           "kit/core/watch/js/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "fallback": "bun tsc --noEmit -p ."
+      },
+      {
+        "id": "website:test",
+        "run": "bun run test",
+        "cwd": "{website}",
+        "inputs": ["{website}/**", "{util}/**", "!**/worker-configuration.d.ts", "!**/worker-env.d.ts"]
       },
       {
         "id": "website:build",
@@ -204,7 +223,8 @@
           "kit/core/watch/js/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "outputs": ["{website}/build/client", "{website}/build/server"],
         "timeoutSec": 300
@@ -291,7 +311,8 @@
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "outputs": ["{server}/build/worker"],
         "timeoutSec": 300
@@ -306,7 +327,8 @@
           "kit/core/watch/js/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "outputs": ["{website}/build/client", "{website}/build/server"],
         "timeoutSec": 300
@@ -321,7 +343,8 @@
           "kit/core/watch/js/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
-          "!**/worker-configuration.d.ts"
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
         ],
         "timeoutSec": 300
       },
@@ -356,6 +379,7 @@
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
           "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts",
           "{website}/**",
           "{client}/**",
           "!{client}/dist/**"
@@ -401,32 +425,32 @@
         "description": "Session signing secret: at least 32 random bytes from a cryptographic generator"
       },
       {
-        "name": "POLAR_ACCESS_TOKEN",
+        "name": "STRIPE_SECRET_KEY",
         "kind": "secret",
         "required": false,
         "package": "server",
-        "description": "Checkout; required once a paid plan is sold"
+        "description": "Stripe restricted key (test mode in env.preview): checkout and refund lookups; required once a paid plan is sold"
       },
       {
-        "name": "POLAR_WEBHOOK_SECRET",
+        "name": "STRIPE_WEBHOOK_SECRET",
         "kind": "secret",
         "required": false,
         "package": "server",
-        "description": "Signature check of /api/webhooks/polar"
+        "description": "Signing secret of this environment's endpoint /api/webhooks/stripe (scripts/stripe-catalogue.ts creates it)"
       },
       {
-        "name": "POLAR_PRODUCT_PRO",
+        "name": "LICENSE_KEY_PLANS",
         "kind": "var",
         "required": false,
         "package": "server",
-        "description": "Polar product id of the Pro plan (sandbox id in env.preview)"
+        "description": "Plans that get a licence key for native apps, plan:devices comma-separated (pro:3; pro:0 = no device limit); empty = no keys"
       },
       {
-        "name": "POLAR_ORGANIZATION_ID",
-        "kind": "var",
+        "name": "LICENSE_KEY_SECRET",
+        "kind": "secret",
         "required": false,
         "package": "server",
-        "description": "Polar organization of native apps' license keys (/api/license-keys/*; sandbox org in env.preview); empty = the route answers 503 and apps ask Polar directly"
+        "description": "Seals issued licence keys (at least 32 random characters); required when LICENSE_KEY_PLANS names a plan"
       },
       {
         "name": "CASHBOOK_URL",
@@ -559,9 +583,9 @@
       "title": "The product domain is onboarded for sending at the host's email service (DNS records verified) and inbound mail to team@<domain> is routed to the company mailbox. Follow the host's current docs for the steps"
     },
     {
-      "id": "polar",
-      "title": "The payment provider has the organization, the Pro product (live and sandbox) and a webhook to https://api.<domain>/api/webhooks/polar for paid and refunded orders, its API version set explicitly to the version the server imports (`server/lib/polar.ts`; an unset endpoint follows the provider's default, which changes every quarter). Follow the provider's current docs for the steps",
-      "url": "https://polar.sh/docs"
+      "id": "stripe",
+      "title": "The product's Stripe account (test and live mode) has Stripe Tax set up (origin address, default tax behaviour exclusive); scripts/stripe-catalogue.ts was run for test and live (products with tax codes, tax-exclusive prices by lookup key, customer portal, webhook endpoint to https://api.<domain>/api/webhooks/stripe pinned to the server's STRIPE_API_VERSION) and STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET are set per environment. Tax registrations are the owner's decision. Follow the provider's current docs for the steps",
+      "url": "https://docs.stripe.com/tax"
     },
     {
       "id": "watch-project",

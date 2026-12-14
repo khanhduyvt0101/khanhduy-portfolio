@@ -172,7 +172,6 @@ interface Touch {
  * `autopilot` without `attribution`); `core/attribution/contract.test.ts` keeps the two equal.
  */
 export const RETURN_REFERRER_HOSTS: readonly string[] = [
-  "polar.sh",
   "checkout.stripe.com",
   "billing.stripe.com",
   "buy.stripe.com",

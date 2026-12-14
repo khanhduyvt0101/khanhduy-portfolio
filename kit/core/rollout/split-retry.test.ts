@@ -6,10 +6,12 @@ import {
   monitorBudget,
   type RolloutDriver,
   rollout,
+  SPLIT_RETRY_DELAYS_MS,
   type Split,
   splitTraffic,
   trySplit,
   workersDriver,
+  wranglerErrorTail,
 } from "./src/index.ts";
 
 const worker = { cwd: ".", config: "wrangler.jsonc", name: "demo-api" };
@@ -85,6 +87,28 @@ test("still not visible after every retry: refused with wrangler's error, not a 
   expect(result.detail).toContain("The requested Worker version could not be found");
   expect(result.detail).toContain("[code: 100146]");
   expect(result.detail).not.toContain("open an issue");
+});
+
+test("the default window waits about 2 min for the version, bounded; the refusal names the error, not the banner", () => {
+  // live: a release whose version stayed invisible for the 21 s of 3/6/12 s pauses rolled back (exit 5)
+  const host = fakeWrangler(
+    99,
+    `⛅️ wrangler 4.156.0\n├ Fetching latest deployment\n\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m ${notVisible.split("\n").slice(2).join("\n")}`,
+  );
+  const pauses: number[] = [];
+  const result = trySplit({ dryRun: false }, worker, split, "m", { sleep: (ms) => pauses.push(ms), log: () => {} });
+  expect(pauses).toEqual(SPLIT_RETRY_DELAYS_MS);
+  const total = pauses.reduce((a, b) => a + b, 0);
+  expect(total).toBeGreaterThanOrEqual(120_000);
+  expect(total).toBeLessThanOrEqual(180_000);
+  expect(result).toMatchObject({ ok: false, attempts: SPLIT_RETRY_DELAYS_MS.length + 1 });
+  expect(host.calls()).toHaveLength(SPLIT_RETRY_DELAYS_MS.length + 1);
+  expect(result.detail).toContain("[code: 100146]");
+  expect(result.detail).not.toContain("Fetching latest deployment");
+  // no error block at all: the last lines, not wrangler's banner
+  expect(wranglerErrorTail("⛅️ wrangler 4\n├ Fetching latest deployment\nfetch failed: socket hang up", 1)).toBe(
+    "fetch failed: socket hang up",
+  );
 });
 
 test("any other refusal returns at once, without a retry", () => {

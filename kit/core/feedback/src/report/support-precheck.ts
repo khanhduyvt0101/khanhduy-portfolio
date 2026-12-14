@@ -1,43 +1,65 @@
 /**
- * Zero-token precheck of the `support` autopilot job (`docs/standards/support.md`, skill `kit-support`): asks the
- * feedback service's admin API whether a real user's report or support thread is waiting, so the job starts an
- * agent session only when there is something to handle.
+ * Zero-token precheck of the `support` autopilot job (`docs/standards/support.md`, skill `kit-support`). It first
+ * settles what needs no session (`triage.ts`: our own test reports and unsolicited sales mail are closed with a note,
+ * never answered), then says whether a real user's report still waits for a person: every `new` report, and a
+ * `triaged` report that is not a bug (a question the bug job left). So questions get an answer within a day instead
+ * of sitting next to the bugs.
  *
  *   bun kit/core/feedback/src/report/support-precheck.ts
  *
  * Exit 0 = work waiting (run the job), 1 = nothing to do (the runner ends silently), 2 = cannot tell (not
  * configured or the service failed: reported as a failed run, never read as "nothing").
- * Environment: `FEEDBACKCTL_URL`, `FEEDBACKCTL_TOKEN` (the admin token; the same names as `feedbackctl`),
- * `FEEDBACK_APP_ID`; optional `SUPPORT_PRECHECK_STATUS` (comma list, default `new`).
+ * Environment: `FEEDBACKCTL_URL` + `FEEDBACKCTL_TOKEN` (the admin token; the same names as `feedbackctl`), else the
+ * host's `feedbackctl` on PATH (it reads its token itself); app id `FEEDBACK_APP_ID`, else the runner's
+ * `KIT_PRODUCT`. `SUPPORT_PRECHECK_SWEEP=0` only reports what the sweep would close.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { apiAdmin, cliAdmin, type FeedbackAdmin, STALE_MS, sweep } from "./triage.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
+
+function onPath(name: string, env: Record<string, string | undefined>): string | undefined {
+  for (const dir of (env.PATH ?? "").split(":")) if (dir && existsSync(join(dir, name))) return join(dir, name);
+  return undefined;
+}
+
+/** The admin connection the environment allows, or why there is none. */
+export function adminFrom(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+): FeedbackAdmin | string {
+  const base = env.FEEDBACKCTL_URL?.trim();
+  const token = env.FEEDBACKCTL_TOKEN?.trim();
+  if (base && token) return apiAdmin(base, token, fetcher);
+  const cli = onPath("feedbackctl", env);
+  if (cli) return cliAdmin(cli);
+  return "set FEEDBACKCTL_URL and FEEDBACKCTL_TOKEN, or install feedbackctl on this host";
+}
 
 export async function supportPrecheck(
   env: Record<string, string | undefined>,
   fetcher: typeof fetch = fetch,
+  now = Date.now(),
 ): Promise<PrecheckResult> {
-  const base = env.FEEDBACKCTL_URL?.replace(/\/+$/, "");
-  const token = env.FEEDBACKCTL_TOKEN;
-  const app = env.FEEDBACK_APP_ID;
-  if (!base || !token || !app)
-    return { code: 2, line: "support precheck: set FEEDBACKCTL_URL, FEEDBACKCTL_TOKEN and FEEDBACK_APP_ID" };
-  const url = new URL(`${base}/admin/v1/feedback`);
-  url.searchParams.set("app", app);
-  url.searchParams.set("status", env.SUPPORT_PRECHECK_STATUS || "new");
-  url.searchParams.set("internal", "0"); // real users only (`support.md` rule 2)
-  url.searchParams.set("limit", "1");
+  const app = env.FEEDBACK_APP_ID?.trim() || env.KIT_PRODUCT?.trim();
+  const admin = adminFrom(env, fetcher);
+  if (typeof admin === "string") return { code: 2, line: `support precheck: ${admin}` };
+  if (!app) return { code: 2, line: "support precheck: set FEEDBACK_APP_ID" };
   try {
-    const res = await fetcher(url, {
-      headers: { authorization: `Bearer ${token}`, "x-actor": "support-precheck" },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) return { code: 2, line: `support precheck: feedback service answered ${res.status}` };
-    const body = (await res.json()) as { reports?: unknown[] };
-    if (!Array.isArray(body.reports)) return { code: 2, line: "support precheck: unexpected answer (no reports)" };
-    return body.reports.length > 0
-      ? { code: 0, line: `support precheck: work waiting for ${app}` }
-      : { code: 1, line: `support precheck: nothing new for ${app}` };
+    const r = await sweep(admin, app, { apply: env.SUPPORT_PRECHECK_SWEEP !== "0", now });
+    const closed = r.closed.length
+      ? `; closed ${r.closed.length} (${r.closed.map((c) => `${c.id.slice(0, 8)} ${c.close}`).join(", ")})`
+      : "";
+    const oldest = r.stale.length ? Math.max(...r.stale.map((s) => now - s.created_at)) : 0;
+    const stale = r.stale.length
+      ? `; ${r.stale.length} open > ${STALE_MS / 3600_000} h (oldest ${Math.floor(oldest / 86400_000)} d)`
+      : "";
+    if (r.errors.length && !r.waiting.length)
+      return { code: 2, line: `support precheck: ${app}: ${r.errors.slice(0, 2).join("; ")}${closed}` };
+    return r.waiting.length
+      ? { code: 0, line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}` }
+      : { code: 1, line: `support precheck: nothing waiting for ${app}${closed}${stale}` };
   } catch (error) {
     return { code: 2, line: `support precheck: ${error instanceof Error ? error.message : String(error)}` };
   }

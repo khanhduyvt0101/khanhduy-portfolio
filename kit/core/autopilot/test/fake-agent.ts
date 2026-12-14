@@ -25,7 +25,7 @@ const git = (...args: string[]) =>
   Bun.spawnSync(["git", ...args], { env: { ...process.env } })
     .stdout.toString()
     .trim();
-const fixes = ["fix", "ask", "race-clean", "race-conflict", "pause"];
+const fixes = ["fix", "ask", "race-clean", "race-conflict", "race-pushed", "pause"];
 if (fixes.includes(scenario)) {
   writeFileSync(`fix-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "guard the null plan\n");
   if (scenario === "race-conflict") writeFileSync("README.md", "agent version\n");
@@ -37,6 +37,8 @@ if (fixes.includes(scenario)) {
     action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
   };
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
+  // The agent pushes its own run branch (it shipped a beta from it) before main moves on.
+  if (scenario === "race-pushed") git("push", "-q", "-u", "origin", "HEAD");
   // Concurrent work lands on the base while the agent works: a clean change, or one touching the same line.
   if (scenario.startsWith("race")) {
     const branch = git("rev-parse", "--abbrev-ref", "HEAD");
@@ -96,6 +98,15 @@ if (fixes.includes(scenario)) {
   Bun.spawnSync(["git", "-c", "core.editor=true", "rebase", "--continue"], {
     env: { ...process.env, GIT_EDITOR: "true" },
   });
+} else if (scenario === "lessons") {
+  // A run that found nothing to fix and only noted a lesson (and an owner money ask).
+  mkdirSync("docs", { recursive: true });
+  writeFileSync(join("docs", "lessons.md"), "- how to read the worker logs\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "docs: lessons");
+  mkdirSync(".autopilot", { recursive: true });
+  const result = { summary: "No code change.", action: "needs: owner(money) Top up the API credits." };
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
 } else if (scenario === "race-lessons") {
   // Only a lessons line, and main rewrites the same lesson while the agent works.
   mkdirSync("docs", { recursive: true });

@@ -32,7 +32,12 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
    - **feature request**: add it to the feature list or vote on the item already there (`product-decisions.md`);
    - **praise**: close it, count it; **spam or abuse**: close it, never answer.
    One real problem is one bug: link every report of it to the same bug id, do not fix it twice.
-   Why: items left untriaged rot; separate copies of one bug are fixed twice or not at all.
+   Who: the `support` job (built in for every product that reads reports, twice a day) settles every item that is
+   not a bug within a day; its zero-token precheck closes our own test reports and unsolicited sales mail first.
+   The bug job owns bugs only; a question it looked at stays `triaged` for the support job. A real user's report
+   open longer than 48 h is a line in the owner's daily digest.
+   Why: items left untriaged rot; separate copies of one bug are fixed twice or not at all. Questions and sales
+   mail sat open for days because only bugs and features had a job.
 
 4. Reply policy. The agent replies itself, through the feedback service's reply operation, to:
    acknowledgements of a bug ("we can reproduce it, a fix is on the way"), "fixed" notices, and answers that are
@@ -101,22 +106,39 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     bugs and feature requests itself; only money, legal, identity, irreversible actions, an angry user or a
     question the docs cannot answer reach the owner, and its own technical errors never do (monitoring instead).
     Account-takeover messages (hacked, change the sign-in email, 2FA off) go to the owner without a model call.
-    Tests never call a real model: unit tests use a fake model, and QA-/e2e-marked chats get a stub "QA ok" reply;
-    only real users reach the model. The responder answers
+    Tests never call a real model: unit tests use a fake model, and automated chats run in the desk's hidden QA inbox
+    (out of the team's lists and counts), where they get a stub "QA ok" reply; only real users reach the model. The responder answers
     from a knowledge pack per product that a script builds from the sources of truth (repo user docs, the website,
     store listing, billing catalog, known issues, recent releases, incidents; nothing internal) after every release
     (a host release hook) and nightly; it cites the pack sections it used and a fact answer without one goes to a
     person. A pack older than 48 h or a failed build is a monitoring event, never stale answers in silence.
     The chat's UI (launcher, panel, loading panel, touch drag, colours, typing state) is the desk's hosted SDK
     (`<desk URL>/sdk/v1/chat.js`, built from this module by the desk install); products only
-    carry the small stub (`<SupportChat />` / `mountSupportChatLazy`) and the server route. Component changes ship
+    carry the small stub (`<SupportChat />` / `mountSupportChatLazy`) and the server route. The launcher paints with the
+    page's first frame, never when the bundle runs: server-rendered pages carry the stub's tiny inline script (with
+    the response's nonce under a nonce CSP) and mount `<SupportChat />` at the top of <body>; static sites with
+    `script-src 'self'` serve it as a same-origin file loaded by a `<script src>` in <head> (`earlyTag` /
+    `supportChatEarly` Vite plugin, `<SupportChat early="external" />`). Target: <= 300 ms after first paint. Component changes ship
     with a platform/desk deploy (rollback = switch the served SDK release), never with product releases; only a
-    stub or route change (a new SDK API version) needs a fleet sync and product releases. Sites with a CSP allow
-    `script-src` and `frame-src` for the desk. The desk itself (white-label Libredesk, hosted SDK, responder host
+    stub or route change (a new SDK API version) needs a fleet sync and product releases. Every product ALWAYS
+    allows the chat in its security headers (owner rule): the desk origin in `script-src`, `style-src`, `img-src`,
+    `media-src`, `connect-src` (plus its `wss://` origin), `frame-src` and `font-src` (or their `default-src`), and
+    `microphone`/`camera` for the desk in Permissions-Policy. TypeScript builds the headers with `withSupportChat()` /
+    `supportChatPermissions()` (`kit/core/support-chat/src/csp.ts`); other code adds the desk to each directive
+    (snippet below). The gate step `support-chat:csp` fails a product whose header sources miss one; a policy for
+    pages without the chat (an e-mail landing page, a native app's docs view) carries a `support-chat:csp off`
+    comment. Snippet (desk `https://desk.example.com`): `script-src … https://desk.example.com; style-src …
+    https://desk.example.com; img-src … https://desk.example.com; media-src … https://desk.example.com; connect-src
+    … https://desk.example.com wss://desk.example.com; frame-src https://desk.example.com; font-src …
+    https://desk.example.com` and `Permissions-Policy: microphone=(self "https://desk.example.com"),
+    camera=(self "https://desk.example.com")`. The SDK still never shows unstyled UI on a page that refuses it
+    (it opens the desk frame instead). The desk itself (white-label Libredesk, hosted SDK, responder host
     commands, knowledge packs, reply mails, backup) is the kit service `support-desk` (`services/support-desk`),
     installed once per company from a site config that holds every company value; kit code carries none.
     Why: one shared component instead of a chat snippet per site; users lost conversations when a visitor session
     lived in page-script cookies (7 days in Safari) or was not merged at sign-in, and floating bubbles covered
     buttons and cookie banners.
-    Check: `bun test kit/core/support-chat/contract.test.ts`; on a live site the launcher covers nothing on the key
+    Check: `bun test kit/core/support-chat/contract.test.ts`; `bun kit/core/support-chat/src/csp-check.ts` (gate step
+    `support-chat:csp`; desk URL from `supportDesk` in kit.config.ts (travels with the repo; KIT_SUPPORT_DESK_URL overrides on one host);
+    a policy a build script renders from values is checked on its output: `supportDeskRender: "<cmd writing {out}/_headers>"`); on a live site the launcher covers nothing on the key
     pages at desktop and phone widths and a test message reaches the inbox.

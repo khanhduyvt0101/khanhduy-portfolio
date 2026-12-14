@@ -6,4 +6,4 @@ server tests incl. `attribution`: cookie round trip, UTM/ref/referrer codes, `/g
 
 Not verified: the cookie in a real browser (opt-out, Do Not Track, Global Privacy Control, the domain attribute
 on a preview slot), the better-auth hook context carrying the verify request's cookie on a real magic-link sign-up,
-and Polar returning the metadata on `order.paid` in production.
+and Stripe returning the metadata on the paid Checkout Session in production.

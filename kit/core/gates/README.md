@@ -35,6 +35,12 @@ shell (`sh` on POSIX, `cmd` on Windows): keep it a plain command without shell-s
   for what the steps ask: the operating system, `xcode` (build tool on PATH), `go` (on PATH), `simulator` and `docker` (the tool
   answers within 2 s), `android-sdk` (SDK directory variable set and present), `android-emulator` (emulator binary in
   it). `signing` and names of your own are never detected: declare them. `data.host` says `declared` or `detected`.
+- Tool steps and the host offload: a step needing a tool capability the calling machine has (`host: "docker"`), or one
+  whose command or a repo script it names calls docker without declaring it (`wants: ["docker"]`, never a reason to
+  skip), runs on the calling machine when the gate offloads itself (the build-queue lane may lack the tool), with the
+  steps after it; build steps before it that declare `outputs` run here again. The caller lacks the tool and
+  `gates.remote` is set: the step goes there with `{needs}` = the tool, so the queue places it on a host with that cap.
+  Neither: it stays in the job, and a skip there fails a posted gate as `incomplete` naming the tool.
 - A step the machine cannot run is skipped, not passed, unless `gates.remote` is set (below). The gate still exits 0 but is
   `passed, incomplete (N steps need: ...)` with `data.incomplete`, `data.needs`, `data.needsHost`. `--strict` makes
   that exit 5: releases call `kit gate deploy --strict --platform <pack>` (repeat or `a,b`), which counts only the
