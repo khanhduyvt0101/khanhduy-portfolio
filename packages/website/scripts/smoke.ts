@@ -58,6 +58,8 @@ if (failures === 0) {
   await page("/opengraph-image", 200);
   await page("/mini/poster-night-l.avif", 200);
   await page("/mini/tex/sky-night.webp", 200);
+  await page("/mini/tex/rain-mask.webp", 200);
+  await page("/mini/shots/lofihood.webp", 200);
   await page("/this-page-does-not-exist", 404, "Return home");
   if (target.kind === "production")
     await check(`https://${product.domain}/ -> 308 ${website}/`, async () => {

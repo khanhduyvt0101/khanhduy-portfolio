@@ -18,8 +18,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 /**
  * Content-Security-Policy of every Worker response (all HTML is server-rendered here; static assets carry no CSP).
- * React Router's hydration and the theme script are inline; the 3D desk decodes meshopt GLBs with WebAssembly and
- * blob: URLs. The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
+ * React Router's hydration is inline; the 3D desk ("Mini") runs Rapier physics as WebAssembly instantiated from an
+ * inlined data: module ('wasm-unsafe-eval', connect-src data:) and three.js may decode textures in blob: workers. The page may post telemetry to the watch ingest only in production (the same rule as the root loader);
  * the `/k` first-party path is covered by `'self'`.
  */
 export function contentSecurityPolicy(env: { APP_ENV?: string; WATCH_HOST?: string }): string {

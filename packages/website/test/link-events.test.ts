@@ -6,7 +6,7 @@
  */
 import { afterAll, expect, test } from "vitest";
 import { kitWatch } from "@kit/watch/kit/browser";
-import { linkEventOf, linkEvents } from "~/lib/link-events.ts";
+import { linkEventOf } from "~/lib/link-events.ts";
 import { initTelemetry } from "~/lib/telemetry.ts";
 import { fakeIngest } from "./support/fake-ingest.ts";
 
