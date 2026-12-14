@@ -16,14 +16,13 @@ none may be added (owner order, 2026-12-13). Rules: `kit/core/docs/standards/tra
   property (not deleted).
 - `link_clicked` from the Worker on `/go/` links (`app/routes/go.ts`), and server errors (`workers/app.ts`).
 
-## Privacy (the statement shown on the site: `packages/website/lib/privacy.ts`)
+## Privacy (owner decision 2026-12-14: no privacy paragraph is shown on the site)
 
 - The analytics id is in no cookie and nothing is in localStorage: the SDK runs with `persistence: "sessionStorage"`,
   so the anonymous id lives in one tab and is gone when it closes. No consent banner is rendered. The only cookies
   are the two attribution cookies below.
 - What watch keeps per event: page URL and referrer, browser/OS/device type and screen size (parsed user agent),
   approximate geo (country, region, city from Cloudflare's request headers; `services/watch` `enrich.ts` drops `$ip`).
-  The privacy statement must name these.
 - Do Not Track and Global Privacy Control turn all browser analytics off. Session replay is off.
 - watch stores no IP address; no cross-site tracking; nothing is shared.
 - Attribution: arriving from another site or a tagged link (`/go/`, UTM) sets the kit's two first-party cookies
