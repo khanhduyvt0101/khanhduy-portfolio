@@ -7,11 +7,25 @@ import type { DayPart } from "../layout.ts";
 
 const FONT = `-apple-system, "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif`;
 
+/** Device pixels per layout unit of every screen canvas. The layouts below are drawn in fixed units (display
+ * 1600x900, iPhone 600x1230, Watch 340x400); the canvases are this many times larger, so text and screenshots stay
+ * sharp when the camera is close or the page is on a 2x screen (the GPU's mipmaps cover smaller views). */
+let density = 2;
+
+/** Set once per tier before the first screen is drawn: 2 on the high tier, less on phones to save memory. */
+export function setScreenDensity(d: number): void {
+  density = d;
+}
+
 function canvas(w: number, h: number) {
   const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  return { c, ctx: c.getContext("2d") as CanvasRenderingContext2D };
+  c.width = Math.round(w * density);
+  c.height = Math.round(h * density);
+  const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+  ctx.scale(density, density);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  return { c, ctx };
 }
 
 const WALL: Record<DayPart, [string, string, string]> = {
@@ -117,14 +131,14 @@ function rounded(ctx: CanvasRenderingContext2D, x: number, y: number, w: number,
   ctx.roundRect(x, y, w, h, r);
 }
 
-/** Source crops (in screenshot pixels) for screenshots whose art sits inside a frame. */
+/** Source crops (fractions of the screenshot) for screenshots whose art sits inside a frame. */
 const CROP: Record<string, [number, number, number, number]> = {
-  cafesignal: [44, 44, 872, 416],
+  cafesignal: [44 / 960, 44 / 504, 872 / 960, 416 / 504],
 };
 /** Art wider than 16:9 whose text runs close to its sides: fit the width and extend its flat background colour
- * (sampled at this source pixel) to the top and bottom edges, instead of cropping the text. */
+ * (sampled at this point, fractions of the screenshot) to the top and bottom edges, instead of cropping the text. */
 const BLEED: Record<string, [number, number]> = {
-  cafesignal: [60, 60],
+  cafesignal: [60 / 960, 60 / 504],
 };
 
 /** The app in full screen (macOS full-screen mode: no menu bar, no window chrome): the real screenshot fills the
@@ -135,14 +149,16 @@ export function displayApp(app: MiniApp, shot: HTMLImageElement, part: DayPart, 
   const { c, ctx } = canvas(W, H);
   wallpaper(ctx, W, H, part);
   // Some screenshots carry a light frame around the art: crop to the art so it can fill the screen edge to edge.
-  const [sx, sy, sw, sh] = CROP[app.slug] ?? [0, 0, shot.naturalWidth, shot.naturalHeight];
+  const nw = shot.naturalWidth;
+  const nh = shot.naturalHeight;
+  const [cx, cy, cw, ch] = CROP[app.slug] ?? [0, 0, 1, 1];
+  const [sx, sy, sw, sh] = [Math.round(cx * nw), Math.round(cy * nh), Math.round(cw * nw), Math.round(ch * nh)];
   const bleed = BLEED[app.slug];
   const s = bleed ? Math.min(W / sw, H / sh) : Math.max(W / sw, H / sh);
   const iw = Math.round(sw * s);
   const ih = Math.round(sh * s);
-  ctx.imageSmoothingQuality = "high";
   // One source pixel stretched over the screen: the art's own background colour, edge to edge.
-  if (bleed) ctx.drawImage(shot, bleed[0], bleed[1], 1, 1, 0, 0, W, H);
+  if (bleed) ctx.drawImage(shot, Math.round(bleed[0] * nw), Math.round(bleed[1] * nh), 1, 1, 0, 0, W, H);
   ctx.drawImage(shot, sx, sy, sw, sh, Math.round((W - iw) / 2), bleed ? Math.round((H - ih) / 2) : 0, iw, ih);
   if (app.boot === "browser") {
     ctx.save();

@@ -11,7 +11,7 @@ import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
-import { displayIdle, phoneIdle, setDockIcons, watchFace } from "./screens.ts";
+import { displayIdle, phoneIdle, setDockIcons, setScreenDensity, watchFace } from "./screens.ts";
 import { blobShadow } from "./shapes.ts";
 import type { SoundFx } from "./sound.ts";
 import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
@@ -168,7 +168,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   const bead = beadBlastMaps();
   await breathe("bead");
   for (const t of [bead.normal, bead.roughness]) t.repeat.set(4, 4);
-  const mats = deviceMaterials(bead);
+  const mats = deviceMaterials(bead, renderer.getMaxAnisotropy());
   const mini = createMacMini(bead);
   await breathe("mac-mini");
   const display = createDisplay(mats);
@@ -232,6 +232,8 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   }).format(now);
   await breathe("tiles");
   setDockIcons(dockIcons);
+  // Screen canvases at 2x their layout; the low tier (phones, where the screens are small) at 1.5x to save memory.
+  setScreenDensity(o.tier === "low" ? 1.5 : 2);
   display.screen.show(displayIdle(o.part, clock), true);
   iphone.screen.show(phoneIdle(clock, date), true);
   watch.screen.show(watchFace(clock, null), true);

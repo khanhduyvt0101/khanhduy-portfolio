@@ -43,15 +43,17 @@ const icons: Record<string, string> = {
   CommentVia: commentviaIcon,
 };
 
-/** Real screenshots (`public/mini/shots/`): App Store screenshots, the CafeSignal and CommentVia sites. */
+/** Real screenshots (`public/mini/shots/`), sharp on a 2x screen texture: the App Store screenshots at full size
+ * (LofiHood's are 1440x900; the iPhone ones 1200 wide), CafeSignal's menu-bar cover rendered at 2x from its site,
+ * CommentVia's hero board at its native size. */
 const shots: Record<string, { w: number; h: number }> = {
-  lofihood: { w: 960, h: 601 },
-  cafesignal: { w: 960, h: 504 },
-  campuscue: { w: 540, h: 1171 },
-  spotterfuel: { w: 540, h: 1117 },
-  wakearc: { w: 540, h: 1173 },
-  movehalo: { w: 540, h: 1173 },
-  commentvia: { w: 960, h: 581 },
+  lofihood: { w: 1440, h: 900 },
+  cafesignal: { w: 2400, h: 1260 },
+  campuscue: { w: 1200, h: 2600 },
+  spotterfuel: { w: 1200, h: 2480 },
+  wakearc: { w: 1200, h: 2608 },
+  movehalo: { w: 1200, h: 2608 },
+  commentvia: { w: 1015, h: 614 },
 };
 
 const boots: Record<string, BootTarget> = {

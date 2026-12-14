@@ -1,3 +1,4 @@
+import { float, texture, uniform } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { cap, roundRect, slab } from "./shapes.ts";
 
@@ -14,15 +15,25 @@ export interface Screen {
   update(dt: number): boolean;
 }
 
-function makeScreen(geometry: THREE.BufferGeometry, gain: number): Screen {
-  const mat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+/** Mip level bias of the screen textures: a screen seen smaller than its texture samples a mip half a level
+ * sharper than the default, so text reads crisp instead of soft (still mipmapped, so no shimmer). */
+const SCREEN_LOD_BIAS = -0.5;
+
+function makeScreen(geometry: THREE.BufferGeometry, gain: number, anisotropy: number): Screen {
+  // Brightness stays at or below 1 (x gain, plus the short boot flash): far under the bloom threshold, so the bloom
+  // never halos and softens the screen.
+  const mat = new THREE.MeshBasicNodeMaterial({ color: 0x000000 });
+  const level = uniform(new THREE.Color(0x000000));
   const mesh = new THREE.Mesh(geometry, mat);
   let tex: THREE.CanvasTexture | null = null;
   let next: HTMLCanvasElement | null | undefined;
   let power = 0;
   let phase: "idle" | "down" | "up" = "idle";
   let t = 0;
-  const apply = (p: number) => mat.color.setScalar(Math.max(0, p) * gain);
+  const apply = (p: number) => {
+    mat.color.setScalar(Math.max(0, p) * gain);
+    level.value.setScalar(Math.max(0, p) * gain);
+  };
   // One texture per screen, re-filled on each swap: replacing the texture (or dropping the map) rebuilt the
   // material on every boot, a 50-150 ms hitch on phones right as the app appeared. An empty screen keeps the last
   // image at zero power (black).
@@ -31,8 +42,11 @@ function makeScreen(geometry: THREE.BufferGeometry, gain: number): Screen {
     if (!tex) {
       tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
-      mat.map = tex;
+      // Trilinear mipmaps (the default for a canvas texture) plus the GPU's full anisotropy for the tilted panels.
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.anisotropy = anisotropy;
+      mat.colorNode = texture(tex).bias(float(SCREEN_LOD_BIAS)).mul(level);
       mat.needsUpdate = true;
       return;
     }
@@ -89,10 +103,16 @@ function makeScreen(geometry: THREE.BufferGeometry, gain: number): Screen {
 export interface Materials {
   aluminium: THREE.MeshPhysicalMaterial;
   darkGlass: THREE.MeshPhysicalMaterial;
+  /** Anisotropic filtering for the screens: the GPU's maximum, at most 16. */
+  anisotropy: number;
 }
 
-export function deviceMaterials(maps: { normal: THREE.Texture; roughness: THREE.Texture }): Materials {
+export function deviceMaterials(
+  maps: { normal: THREE.Texture; roughness: THREE.Texture },
+  maxAnisotropy: number,
+): Materials {
   return {
+    anisotropy: Math.max(1, Math.min(16, maxAnisotropy)),
     aluminium: new THREE.MeshPhysicalMaterial({
       color: new THREE.Color("#c9ccd1"),
       metalness: 1,
@@ -127,7 +147,7 @@ export function createDisplay(m: Materials): { group: THREE.Group; screen: Scree
   body.castShadow = true;
   const front = new THREE.Mesh(standUp(cap(roundRect(w - 0.003, h - 0.003, 0.012))), m.darkGlass);
   front.position.z = depth + 0.0003;
-  const screen = makeScreen(standUp(cap(roundRect(DISPLAY.screenW, DISPLAY.screenH, 0.004))), 0.85);
+  const screen = makeScreen(standUp(cap(roundRect(DISPLAY.screenW, DISPLAY.screenH, 0.004))), 0.85, m.anisotropy);
   screen.mesh.position.set(0, 0.004, depth + 0.0006);
   panel.add(body, front, screen.mesh);
   panel.position.set(0, DISPLAY.bottom + h / 2, 0.02);
@@ -162,7 +182,7 @@ export function createIphone(m: Materials): { group: THREE.Group; screen: Screen
   body.castShadow = true;
   const front = new THREE.Mesh(standUp(cap(roundRect(w - 0.0016, h - 0.0016, 0.0105))), m.darkGlass);
   front.position.z = depth + 0.0002;
-  const screen = makeScreen(standUp(cap(roundRect(w - 0.0046, h - 0.0046, 0.0092))), 0.72);
+  const screen = makeScreen(standUp(cap(roundRect(w - 0.0046, h - 0.0046, 0.0092))), 0.72, m.anisotropy);
   screen.mesh.position.z = depth + 0.0004;
   const island = new THREE.Mesh(
     standUp(cap(roundRect(0.0185, 0.0054, 0.0027))),
@@ -208,7 +228,7 @@ export function createWatch(m: Materials): { group: THREE.Group; screen: Screen 
   caseMesh.castShadow = true;
   const glass = new THREE.Mesh(cap(roundRect(WATCH.w - 0.003, WATCH.h - 0.003, 0.009)), m.darkGlass);
   glass.position.y = 0.002 + WATCH.depth + 0.0002;
-  const screen = makeScreen(cap(roundRect(WATCH.w - 0.0062, WATCH.h - 0.0062, 0.0078)), 0.8);
+  const screen = makeScreen(cap(roundRect(WATCH.w - 0.0062, WATCH.h - 0.0062, 0.0078)), 0.8, m.anisotropy);
   screen.mesh.position.y = 0.002 + WATCH.depth + 0.0004;
   const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.0034, 0.0034, 0.004, 24), m.aluminium);
   crown.rotation.z = Math.PI / 2;
