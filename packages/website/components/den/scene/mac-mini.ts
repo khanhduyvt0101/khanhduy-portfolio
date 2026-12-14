@@ -151,7 +151,8 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
   group.name = "mac-mini";
   const body = new THREE.MeshPhysicalMaterial({
     // Bead-blasted aluminium: light grey albedo (#c9ccd1), satin roughness; the look comes from what it reflects.
-    color: new THREE.Color("#c9ccd1"),
+    // A touch of magenta against the olive the green LED and the neon leave on the lid.
+    color: new THREE.Color("#cfc9d1"),
     metalness: 1,
     roughness: 0.3,
     roughnessMap: maps.roughness,

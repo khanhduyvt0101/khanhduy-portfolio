@@ -51,10 +51,11 @@ export function journey(p: number): JourneyState {
   return {
     shot,
     local,
-    led: shot === "room" ? smooth(0.012, 0.05, x) : 1,
-    ambient: shot === "room" ? smooth(0.045, 0.16, x) : 1,
+    // Frame 0 is the lit hero (it is the poster, the LCP image). The LED's first light is a CSS intro over it.
+    led: 1,
+    ambient: 1,
     white,
-    black: 1 - smooth(0, 0.012, x),
+    black: 0,
   };
 }
 

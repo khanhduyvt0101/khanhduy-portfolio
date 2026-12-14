@@ -328,3 +328,27 @@
     animation: none !important;
   }
 }
+
+/* First light: the page opens on black and the lit machine fades in under the type (the film's frame 0 is lit). */
+.den-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #000;
+  pointer-events: none;
+  animation: den-first-light 1.6s cubic-bezier(0.16, 1, 0.3, 1) 0.15s both;
+}
+@keyframes den-first-light {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .den-stage::after {
+    animation: none;
+    opacity: 0;
+  }
+}
