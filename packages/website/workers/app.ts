@@ -5,6 +5,7 @@ import { ingestProxyResponse } from "@kit/watch/kit/proxy";
 import { supportChatPermissions, withSupportChat } from "@kit/support-chat/csp";
 import { captureException, withKitWatch } from "@kit/watch/kit/worker";
 import { createRequestHandler } from "react-router";
+import { noindexTwins } from "../lib/seo.ts";
 import { SUPPORT_DESK_URL, supportChat } from "../lib/support-chat.ts";
 
 const render = createRequestHandler(() => import("virtual:react-router/server-build"), import.meta.env.MODE);
@@ -98,7 +99,8 @@ export function withSecurityHeaders(response: Response, env: { APP_ENV?: string;
  * `/k/*` is the first-party ingest path (tracking.md rule 13): the page's telemetry goes to this site and this Worker
  * forwards it to watch with the visitor's address and geo under `WATCH_PROXY_SECRET` (on when `WATCH_PROXY` is `1`).
  * A page visit with `?kt=` (a checkout or sign-in return carrying the visitor's touch) restores missing touch cookies
- * and redirects to the same page without it (kit/core/attribution `carryResponse`).
+ * and redirects to the same page without it (kit/core/attribution `carryResponse`). Machine twins (llms.txt, `.md`,
+ * feeds) leave last with `X-Robots-Tag: noindex` (`noindexTwins`).
  */
 export default withKitWatch(
   (env: Env) => ({
@@ -114,17 +116,20 @@ export default withKitWatch(
   {
     fetch: async (request: Request, env: Env) =>
       apexRedirect(request) ??
-      withSecurityHeaders(
-        (await ingestProxyResponse(request, {
-          upstream: env.WATCH_HOST,
-          secret: (env as { WATCH_PROXY_SECRET?: string }).WATCH_PROXY_SECRET,
-        })) ??
-          (await supportChat(request, env, (error, { code }) =>
-            captureException(error, { tags: { where: "support_chat", code } }),
-          )) ??
-          carryResponse(request, { ownDomain: product.domain }) ??
-          (await render(request)),
-        env,
+      noindexTwins(
+        request,
+        withSecurityHeaders(
+          (await ingestProxyResponse(request, {
+            upstream: env.WATCH_HOST,
+            secret: (env as { WATCH_PROXY_SECRET?: string }).WATCH_PROXY_SECRET,
+          })) ??
+            (await supportChat(request, env, (error, { code }) =>
+              captureException(error, { tags: { where: "support_chat", code } }),
+            )) ??
+            carryResponse(request, { ownDomain: product.domain }) ??
+            (await render(request)),
+          env,
+        ),
       ),
   },
 );

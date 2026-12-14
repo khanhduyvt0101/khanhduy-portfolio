@@ -142,3 +142,21 @@ export function softwareApplications() {
     };
   });
 }
+
+/**
+ * A machine twin: a file for crawlers and assistants, not a page (llms.txt, `.md` twins, RSS/Atom/JSON feeds, React
+ * Router's `/__manifest`). robots.txt and sitemaps stay indexable. Kit change 0.2.0-web-machine-twins-noindex.
+ */
+export function isMachineTwin(pathname: string): boolean {
+  if (pathname === "/__manifest") return true;
+  if (/^\/(robots\.txt|sitemap[^/]*\.xml)$/.test(pathname)) return false;
+  return /\.(md|txt|xml|json)$/i.test(pathname);
+}
+
+/** The response with `X-Robots-Tag: noindex` added when the request is for a machine twin (the Worker's last step). */
+export function noindexTwins(request: Request, response: Response): Response {
+  if (!isMachineTwin(new URL(request.url).pathname) || response.headers.has("x-robots-tag")) return response;
+  const headers = new Headers(response.headers);
+  headers.set("x-robots-tag", "noindex");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
