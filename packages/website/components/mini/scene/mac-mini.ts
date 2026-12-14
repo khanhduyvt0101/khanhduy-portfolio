@@ -163,8 +163,17 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
   });
   const { side, chamfer, lidInset } = sweptBody();
   const lid = cap(HALF - lidInset, MINI.height, true);
-  for (const g of [side, chamfer, lid]) {
-    const m = new THREE.Mesh(g, body);
+  // The lid is the most bead-blasted face: rougher, so it gathers the broad overhead light into a soft sheen
+  // instead of mirroring the dark night sky at grazing angles.
+  const lidMat = body.clone();
+  lidMat.roughness = 0.42;
+  lidMat.normalScale = new THREE.Vector2(0.1, 0.1);
+  for (const [g, mat] of [
+    [side, body],
+    [chamfer, body],
+    [lid, lidMat],
+  ] as const) {
+    const m = new THREE.Mesh(g, mat);
     m.castShadow = true;
     m.receiveShadow = true;
     group.add(m);

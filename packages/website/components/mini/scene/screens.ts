@@ -56,14 +56,60 @@ function menuBar(ctx: CanvasRenderingContext2D, w: number, label: string, clock:
   ctx.textAlign = "left";
 }
 
-export function displayIdle(part: DayPart, clock: string): HTMLCanvasElement {
-  const { c, ctx } = canvas(1600, 900);
-  wallpaper(ctx, 1600, 900, part);
-  menuBar(ctx, 1600, "Finder", clock);
-  ctx.fillStyle = "rgba(255,255,255,0.55)";
-  ctx.font = `300 44px ${FONT}`;
+let dockIcons: CanvasImageSource[] = [];
+
+/** The app icons the idle desktop shows in its Dock (set once the icon textures have loaded). */
+export function setDockIcons(icons: CanvasImageSource[]): void {
+  dockIcons = icons;
+}
+
+/** The idle desktop: the wallpaper, a large quiet clock, one hint line and a Dock with the seven apps; the app that
+ * is running on another device keeps its dot under its icon. */
+export function displayIdle(part: DayPart, clock: string, running = -1): HTMLCanvasElement {
+  const W = 1600;
+  const { c, ctx } = canvas(W, 900);
+  wallpaper(ctx, W, 900, part);
+  menuBar(ctx, W, "Finder", clock);
   ctx.textAlign = "center";
-  ctx.fillText("Drop an app on the Mac mini", 800, 470);
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "rgba(255,255,255,0.86)";
+  ctx.font = `200 168px ${FONT}`;
+  ctx.fillText(clock, W / 2, 390);
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.font = `400 34px ${FONT}`;
+  ctx.fillText("Drop an app on the Mac mini", W / 2, 462);
+  const n = dockIcons.length;
+  if (n) {
+    const size = 92;
+    const gap = 20;
+    const w = n * size + (n - 1) * gap + 44;
+    const x0 = (W - w) / 2;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.4)";
+    ctx.shadowBlur = 40;
+    rounded(ctx, x0, 742, w, 128, 34);
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.fill();
+    ctx.restore();
+    rounded(ctx, x0, 742, w, 128, 34);
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    dockIcons.forEach((img, i) => {
+      const x = x0 + 22 + i * (size + gap);
+      ctx.save();
+      rounded(ctx, x, 758, size, size, 22);
+      ctx.clip();
+      ctx.drawImage(img, x, 758, size, size);
+      ctx.restore();
+      if (i === running) {
+        ctx.beginPath();
+        ctx.arc(x + size / 2, 862, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.fill();
+      }
+    });
+  }
   return c;
 }
 

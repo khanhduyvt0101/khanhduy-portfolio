@@ -626,7 +626,7 @@
   }
   .prompt {
     bottom: auto;
-    top: 46%;
+    top: calc(var(--pad) + 118px);
   }
   .stage::after {
     background:

@@ -26,6 +26,8 @@ export interface Body {
   /** Pose the scripted move wants this step. */
   auto: Pose;
   lastClack: number;
+  /** Fixed steps this free body has been nearly still. */
+  still: number;
 }
 
 export interface Collider {
@@ -119,6 +121,31 @@ export async function createPhysics(): Promise<Physics> {
     );
   }
 
+  // Rapier's own sleep thresholds are generous for 7 cm bodies: a resting tile can creep for a second. A free tile
+  // that has been nearly still for 0.2 s is damped hard and then put to sleep, so it rests dead still.
+  function settle(b: Body) {
+    if (b.mode !== "free" || b.rb.isSleeping()) {
+      b.still = 0;
+      return;
+    }
+    const v = b.rb.linvel();
+    const w = b.rb.angvel();
+    const lin = Math.hypot(v.x, v.y, v.z);
+    const ang = Math.hypot(w.x, w.y, w.z);
+    const slow = lin < 0.03 && ang < 0.35;
+    b.rb.setLinearDamping(slow ? 4 : 0.15);
+    b.rb.setAngularDamping(slow ? 6 : 0.6);
+    b.still = lin < 0.012 && ang < 0.12 ? b.still + 1 : 0;
+    if (b.still > 24) {
+      b.rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
+      b.rb.setAngvel({ x: 0, y: 0, z: 0 }, false);
+      b.rb.sleep();
+      b.prev.p.copy(b.curr.p);
+      b.prev.q.copy(b.curr.q);
+      b.still = 0;
+    }
+  }
+
   return {
     bodies,
     addTile(p, q) {
@@ -155,6 +182,7 @@ export async function createPhysics(): Promise<Physics> {
         target: p.clone(),
         auto: { p: p.clone(), q: q.clone() },
         lastClack: 0,
+        still: 0,
       };
       byHandle.set(col.handle, b);
       bodies.push(b);
@@ -193,7 +221,10 @@ export async function createPhysics(): Promise<Physics> {
           b.lastClack = now;
           onImpact(b, e.maxForceMagnitude());
         });
-        for (const b of bodies) read(b, b.curr);
+        for (const b of bodies) {
+          read(b, b.curr);
+          settle(b);
+        }
         acc -= STEP;
         steps++;
       }

@@ -122,7 +122,9 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     const onDisplay = app.boot === "mac" || app.boot === "browser";
     void shot(app).then((img) => {
       if (booted !== app.slug) return;
-      s.screens.display.show(onDisplay ? displayApp(app, img, s.part, time) : displayIdle(s.part, time));
+      s.screens.display.show(
+        onDisplay ? displayApp(app, img, s.part, time) : displayIdle(s.part, time, s.apps.indexOf(app)),
+      );
       s.screens.iphone.show(onDisplay ? phoneIdle(time, date) : phoneApp(img));
       s.screens.watch.show(watchFace(time, app.boot === "iphone-watch" ? app.tint : null));
       s.sound.boot();

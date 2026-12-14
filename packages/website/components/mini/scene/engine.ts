@@ -10,7 +10,7 @@ import { buildEnvironment } from "./environment.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
-import { displayIdle, phoneIdle, watchFace } from "./screens.ts";
+import { displayIdle, phoneIdle, setDockIcons, watchFace } from "./screens.ts";
 import { blobShadow } from "./shapes.ts";
 import { createSound } from "./sound.ts";
 import { createTile, type Tile, tileKit } from "./tiles.ts";
@@ -171,6 +171,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     month: "long",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(now);
+  setDockIcons(icons.map((t) => (t as THREE.Texture).image as CanvasImageSource));
   display.screen.show(displayIdle(o.part, clock), true);
   iphone.screen.show(phoneIdle(clock, date), true);
   watch.screen.show(watchFace(clock, null), true);

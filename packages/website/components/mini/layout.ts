@@ -46,7 +46,7 @@ export function cardEdge(width: number): number {
 function landscape(aspect: number, width: number): Layout {
   // Wider screens see more desk; keep the content box (about 0.95 m) filling the width.
   const fov = aspect > 1.9 ? 25 : aspect > 1.45 ? 28 : 32;
-  const dist = aspect > 1.9 ? 1.3 : aspect > 1.45 ? 1.24 : 1.3 + (1.45 - aspect) * 0.6;
+  const dist = aspect > 1.9 ? 1.42 : aspect > 1.45 ? 1.38 : 1.44 + (1.45 - aspect) * 0.6;
   // Aim left of the machine so the desk sits right of the HUD column (headline above, card below), and high
   // enough that the rain-streaked skyline fills the top of the frame above the display.
   const target: Vec3 = [-0.08, 0.2, -0.16];
