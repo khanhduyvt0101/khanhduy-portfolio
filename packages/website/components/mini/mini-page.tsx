@@ -257,7 +257,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
         </nav>
         {interactive ? (
           <>
-            <p aria-live="polite" className="prompt" data-show={live && touched > 0 && !app ? "" : undefined}>
+            <p aria-live="polite" className="prompt" data-show={live && (touched === 1 || hover) ? "" : undefined}>
               {prompt}
             </p>
             <div aria-label="App tiles" className="tile-keys" role="toolbar">

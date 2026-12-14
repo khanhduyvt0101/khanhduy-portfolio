@@ -261,11 +261,9 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     o.onHover(on);
   }
 
-  const debug = new URLSearchParams(location.search).has("debug");
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0 || held) return;
     const i = pick(e, e.pointerType !== "mouse");
-    if (debug) console.debug("mini down", e.pointerType, Math.round(e.clientX), Math.round(e.clientY), i, seq?.i);
     if (i === null || i < 0 || seq?.i === i) return;
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
@@ -317,7 +315,6 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
     canvas.style.cursor = "";
     const tap = !moved && performance.now() - t < 320;
     const over = hover;
-    if (debug) console.debug("mini up", i, { tap, over, moved });
     const b = bodies[i];
     const app = s.apps[i];
     if ((tap || over || s.reduced || !physics) && app) {

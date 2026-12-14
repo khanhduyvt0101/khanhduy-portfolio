@@ -624,6 +624,10 @@
   .mini[data-live] .pulse {
     display: none;
   }
+  .prompt {
+    bottom: auto;
+    top: 46%;
+  }
   .stage::after {
     background:
       linear-gradient(180deg, rgba(5, 6, 8, 0.82) 0%, rgba(5, 6, 8, 0.4) 12%, rgba(5, 6, 8, 0) 20%),
