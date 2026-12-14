@@ -2,6 +2,7 @@ import "./mini.css";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { Status } from "~/lib/status.ts";
 import { appBySlug, miniApps } from "./apps.ts";
+import { warmGpu } from "./gpu-warm.ts";
 import { type DayPart, shareCaption } from "./layout.ts";
 import type { MiniController } from "./scene/engine.ts";
 import { createSound, type Sound } from "./scene/sound.ts";
@@ -26,13 +27,9 @@ const SOUND_KEY = "mini-sound";
 const posterAlt = "Khanh Duy's desk at night in Ho Chi Minh City: a Mac mini, a display, an iPhone and an Apple Watch";
 
 function detectTier(): Tier {
-  const c = document.createElement("canvas");
-  let webgl2 = false;
-  try {
-    webgl2 = !!c.getContext("webgl2");
-  } catch {
-    webgl2 = false;
-  }
+  // The API's presence, not a throwaway context: creating a context starts the GPU driver, which on a first visit held
+  // the main thread for half a second. If the real context then fails, the engine falls back to the poster tier.
+  const webgl2 = typeof WebGL2RenderingContext !== "undefined";
   const nav = navigator as Navigator & { deviceMemory?: number };
   return pickTier({
     search: location.search,
@@ -84,19 +81,22 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
     const canvas = canvasRef.current;
     const hash = location.hash.slice(1);
     let disposed = false;
+    const webgl = preferWebGL({
+      search: location.search,
+      userAgent: navigator.userAgent,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      coarse: matchMedia("(pointer: coarse)").matches,
+      webgpu: "gpu" in navigator,
+    });
+    // The GPU driver starts in a worker while the engine downloads (see gpu-warm.ts).
+    const gpu = webgl ? warmGpu() : Promise.resolve();
     const start = () =>
-      import("./scene/engine.ts")
-        .then((m) =>
+      Promise.all([import("./scene/engine.ts"), gpu])
+        .then(([m]) =>
           m.createMini({
             canvas,
             tier: t,
-            webgl: preferWebGL({
-              search: location.search,
-              userAgent: navigator.userAgent,
-              maxTouchPoints: navigator.maxTouchPoints || 0,
-              coarse: matchMedia("(pointer: coarse)").matches,
-              webgpu: "gpu" in navigator,
-            }),
+            webgl,
             part,
             apps: miniApps,
             initial: appBySlug(hash) ? hash : null,
