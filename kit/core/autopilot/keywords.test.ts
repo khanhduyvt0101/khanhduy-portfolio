@@ -6,6 +6,7 @@ import { resolveJob } from "./src/config.ts";
 import {
   addSpend,
   checkQueue,
+  checkTools,
   dataBrief,
   isoWeek,
   itemsNeeded,
@@ -13,6 +14,7 @@ import {
   keywordData,
   keywordSearchBrief,
   nextItems,
+  nextTool,
   type Queue,
   type QueueItem,
   queueStatus,
@@ -299,4 +301,62 @@ test("data source in the briefing: command, else host notes for an agent tool, e
   expect(
     String(dataBrief({ ...d, env: { KIT_KEYWORD_STATE: state, KIT_HOST_ENV: join(state, "no") } }).source),
   ).toContain("none");
+});
+
+// Free tools play (growth.md rule 21): value = CPC x volume, the selection rule is in the check, no estimates.
+test("tools: value rule enforced, skipped needs a reason, next tool is the highest value", () => {
+  const tool = (o: Record<string, unknown> = {}) => {
+    const t = {
+      keyword: "invoice number generator",
+      lang: "en",
+      volume: 1900,
+      cpc: 4.1,
+      serp_tools: 4,
+      core: false,
+      reason: "the product makes invoices",
+      sources: ["data:volume"],
+      status: "todo",
+      ...o,
+    } as Record<string, unknown>;
+    return { value: (t.cpc as number) * (t.volume as number), ...t, ...("value" in o ? { value: o.value } : {}) };
+  };
+  expect(checkTools([tool()])).toEqual([]);
+  expect(checkTools([tool({ keyword: "rare", volume: 120, cpc: 18 })])).toEqual([]);
+  expect(checkTools([tool({ keyword: "core", cpc: 1.2, core: true })])).toEqual([]);
+  const bad = checkTools([
+    tool({ keyword: "cheap", cpc: 0.3 }),
+    tool({ keyword: "small", volume: 120, cpc: 5 }),
+    tool({ keyword: "mid", cpc: 1.2 }),
+    tool({ keyword: "guide", serp_tools: 2 }),
+    tool({ keyword: "wrong", value: 99 }),
+    tool({ keyword: "guess", volume: null }),
+    tool({ keyword: "s", status: "skipped" }),
+    tool(),
+    tool(),
+  ]).join("\n");
+  for (const part of [
+    "CPC 0.3 under 0.5",
+    "volume 120 under 300 needs CPC 15+",
+    "does not feed the core action",
+    "write a guide",
+    "is not cpc x volume",
+    "volume: not a number from the data source",
+    "a skipped candidate says why",
+    "already todo",
+  ])
+    expect(bad).toContain(part);
+  // a failing candidate marked skipped with a reason passes; the queue check runs the tools check
+  expect(checkTools([tool({ cpc: 0.2, status: "skipped", skip_reason: "cheap traffic" })])).toEqual([]);
+  const q = queue([item()]);
+  expect(checkQueue({ ...q, tools: "x" })).toContain("tools: not an array");
+  const best = nextTool({
+    ...q,
+    tools: [
+      tool({ keyword: "a" }),
+      tool({ keyword: "b", volume: 5000 }),
+      tool({ keyword: "c", volume: 9000, status: "used" }),
+    ],
+  });
+  expect(best?.keyword).toBe("b");
+  expect(nextTool(q)).toBeNull();
 });

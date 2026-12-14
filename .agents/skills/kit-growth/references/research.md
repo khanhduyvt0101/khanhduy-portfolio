@@ -55,12 +55,16 @@ Blog ideas: "thing for beginners" (rank 14, 210 impr, no page fits).
   draft: unanswered for 3 days, 40 views.
 ```
 
-Competitors: at most 8, keep each one's last 4 changes. A competitor nobody mentions and with no change for 12
+Competitors: at most 8, keep each one's last 4 changes. Their sitemap is the cheapest change feed: note the pages
+added since the last entry (newest `lastmod`), then read only those. A competitor nobody mentions and with no change for 12
 weeks leaves the list. Communities: only threads younger than 30 days with a real question; never list the
-product's own accounts.
+product's own accounts. Prefer threads that already rank on the first result page for a target query or that AI
+answers cite (they keep sending readers), and list a thread only while it is open (not archived or locked).
 
 ## Proposals
 
 At most three per run across channels and research (prompt step 4), each with the number it should move (sign-ups
-from a channel, clicks on a query, visits from a thread) and a review date. A community reply is a draft the owner
-approves; posting alone needs the owner's written yes (`growth.md` rule 7) and an opt-in `custom` job.
+from a channel, clicks on a query, visits from a thread) and a review date. Plays (competitor pages, free tools, ranking-thread
+replies, reposts, press releases) compete for the same three: `plays.md`. A community reply is posted only by the
+product's owner-enabled posting job for play types the owner allowed in writing (`growth.md` rules 7, 22); else it
+is a draft the owner approves. This job never posts.

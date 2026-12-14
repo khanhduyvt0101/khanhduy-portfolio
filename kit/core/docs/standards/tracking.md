@@ -129,6 +129,9 @@ another service can replace it. The procedure is the skill `kit-tracking` (`.age
     `/<key>.txt`): the web pack's deploy script, or `autopilot.search.submit`, which the runner runs after each
     release it verified; each outcome per engine and sitemap goes to watch as `marketing.search_submit`. Every
     collector event carries `is_internal: true` and a server `$lib`, so it never counts as a user.
+    The same daily run checks search health (`growth.md` rule 23): a rotating sample of sitemap URLs crawled the
+    way Google judges them plus Search Console's sitemap errors and URL Inspection, each kind of problem one watch
+    error (`site-health/<kind>/<host>`) for the bugfix job (`--no-health` turns it off).
     Why: the blog and growth jobs choose work from these numbers; an agent-written number cannot be trusted.
     Check: `bun test kit/core/autopilot/search.test.ts`.
 

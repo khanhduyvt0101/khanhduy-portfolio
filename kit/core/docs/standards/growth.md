@@ -71,7 +71,7 @@ The kit ships no posting robot, no social client and no client for any data vend
     providers (keyword data, community or competitor search) are the product's own commands in
     `growth.research.providers`, off until set, and run only behind the spend guard (rule 9); with none the job
     uses Search Console and the agent host's web search and reports what it skipped. Nothing behind a login;
-    replies stay drafts (rule 7). Procedure: skill `kit-growth`, `references/research.md`.
+    replies stay drafts unless the posting job carries them (rules 7, 22). Procedure: skill `kit-growth`, `references/research.md`.
     Why: a review that reads only the product's own numbers misses a competitor's price change and the questions
     people ask in public, and a data vendor called from a script nobody guards is spend nobody sees.
     Check: the growth report has a line each for competitors, keywords and communities, or a `skipped:` line.
@@ -142,3 +142,71 @@ The kit ships no posting robot, no social client and no client for any data vend
     Why: blogs stalled when a hand-made keyword list ran out, and posts written from guesses split one query over
     several pages while pages that already ranked on page two were never improved.
     Check: `bun kit/core/autopilot/scripts/keywords.ts check` passes and `status` shows enough todo items.
+
+18. Marketing judgement gets a second opinion where it changes the result (`product-decisions.md` rule 8). The
+    weekly growth review and a product's own marketing jobs that decide positioning, a launch, copy or a creative
+    (job option `advisor: true`) may ask the host's advisor once per decision, then verify, decide and rate it.
+    Its words are never posted, sent or published as they are; routine posting, replies and data pulls never ask.
+    Why: owner rule; a stronger critique catches weak positioning and copy, but only before it ships.
+
+19. Crawlers: block none. `robots.txt` lets every crawler in: search engines, AI search and assistant fetchers,
+    and the crawlers that collect training data (`GPTBot`, `CCBot`, `Google-Extended` and the like). A content
+    signal, where the site sets one, says `ai-train=yes`; no edge or firewall rule blocks a crawler by name; no
+    text aimed at agents asks them to stop. Disallow only private paths (API, checkout, thank-you, redirect
+    routes). Prices and plan limits are server HTML text (most AI crawlers run no script).
+    Why: owner decision: the product wants maximum visibility in search and AI answers, and an assistant can only
+    name a product it has read; blocking training crawlers costs that visibility and protects nothing we sell.
+    Check: the live `robots.txt` has no `Disallow: /` group for any user agent and no `ai-train=no`
+    (`references/launch-checklist.md`).
+
+20. Competitor pages are a standing play. The growth job may plan, and the follow-up or blog job builds without
+    asking, pages that compare the product with a named competitor: `/vs/<competitor>`, `/<competitor>-alternative`
+    and "Best <category> for <persona>". Each page has at least 5 facts about the competitor, each linked to its
+    public source with the date checked; at least 3 cases where the competitor is the better choice; prices worked
+    out at 1, 5 and 25 seats (or the product's real unit); no competitor logos or screenshots of their product;
+    says which product is ours. A page that cannot meet this is not published; a fact that changed is fixed at
+    the next growth run. Procedure: skill `kit-growth`, `references/plays.md`.
+    Why: owner decision; buyers search these phrases right before they choose, and only an honest, sourced page
+    keeps ranking and stays out of trademark and false-advertising trouble.
+
+21. Free tools are a standing play, chosen by value. A free tool (calculator, generator, checker) is built for a
+    query only when its value is proven: `value = CPC x monthly volume` from the host's keyword data source (rule
+    17), CPC 3+ USD and 300+ searches, or under 300 searches with CPC 15+ USD, or CPC 0.5-3 USD when the tool's
+    result feeds the product's core action; CPC under 0.5 USD never. The query's top 5 results must hold 3+ tools
+    (else a guide is the right page). The highest-value candidate goes to the feature job. The tool works without
+    a login, renders its explainer as server HTML, carries its result into sign-up, and shows no "Powered by"
+    badge or backlink on anything a user copies, embeds or downloads.
+    Why: owner decision; a cheap utility query brings people who never buy, and a forced badge on a user's output
+    reads as spam to search engines and to the user.
+    Check: the keyword queue's `tools` list passes `keywords.ts check` (the value rule is in the check).
+
+22. Distribution plays post only through the existing posting path, under its rules. A reply on a public thread
+    that already ranks on the first result page or is cited by AI answers, a repost of our own article on another
+    blogging or social network (with the canonical link back to our page), and a press release: the growth job
+    lists them; only the product's owner-enabled posting job (rule 6) posts them, with the brand accounts it already
+    has, its tool's rate limits and duplicate checks, its owner notices and stop rules, and only for the play types
+    the owner allowed in writing (rule 7; the yes is recorded with that job, in its prompt or config).
+    Without such a job or yes, each stays a draft. These plays loosen no rule: no new accounts, no link from a new
+    account, never two of our accounts in one thread, no paid wire or sponsored post without the owner (rule 10).
+    Why: owner decision; a few replies on threads people already read, and reposts that point back to our page,
+    reach buyers that new posts do not, and the existing posting rules are what kept accounts alive.
+
+23. Search Console stays clean by construction. The sitemap lists only final URLs: each answers 200 itself, is
+    indexable, allowed by robots.txt and its own canonical, with reciprocal hreflang and valid JSON-LD; no page
+    links to a missing page (a removed or renamed page gets a 301 to its successor). A page kept out of search
+    carries `noindex` and is not also disallowed in robots.txt (blocked pages cannot show their noindex and end up
+    "Indexed, though blocked"); hosts that are not the site (app, API, downloads, previews) and machine twins
+    (`.md`, `llms.txt`, RSS/Atom feeds, React Router `/__manifest`) send `X-Robots-Tag: noindex`; links to
+    redirectors and API endpoints (downloads, installs, `/go/`) carry `rel="nofollow"`. JSON-LD carries the fields
+    Search Console's reports ask for (`ImageObject`: creator, license, acquireLicensePage; `Dataset`: license). Problems are found by code, never by waiting for
+    Google's mail: the web pack's deploy runs `kit/core/autopilot/scripts/site-health.ts` on the live site after
+    the smoke test, and the daily search collector (`tracking.md` rule 12) runs it on a rotating sample plus
+    Search Console's sitemap errors and URL Inspection, filing each kind of problem as one watch issue for the
+    bugfix job. After a fix ships, the agent resubmits the sitemap (`search.ts submit`) and, for a Page indexing
+    reason that names it, presses Validate fix. Reasons that are expected and never fixed: redirects of http/www
+    variants, `Alternate page with proper canonical tag` for tracked links, 404s of URL-like text Google guesses,
+    `/cdn-cgi/` paths, noindexed or blocked private paths, and `Crawled/Discovered - currently not indexed`
+    (content work for the blog and growth jobs, not a bug).
+    Why: owner decision; Search Console mail kept reporting issues that a check at release time would have caught,
+    and each one cost a person's attention after Google had already crawled the broken page.
+    Check: `bun test kit/core/autopilot/site-health.test.ts`; live `bun kit/core/autopilot/scripts/site-health.ts`.

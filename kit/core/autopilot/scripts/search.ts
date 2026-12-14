@@ -2,7 +2,7 @@
 /**
  * Search numbers and index submissions, no agent (kit/core/docs/standards/tracking.md rule 12).
  *
- *   bun kit/core/autopilot/scripts/search.ts collect [--site https://<domain>] [--days 5] [--pages 200] [--queries 500] [--dry-run]
+ *   bun kit/core/autopilot/scripts/search.ts collect [--site https://<domain>] [--days 5] [--pages 200] [--queries 500] [--no-health] [--dry-run]
  *   bun kit/core/autopilot/scripts/search.ts submit  [--site https://<domain>] [--state <file>] [--dry-run]
  *
  * `collect` (a daily host timer): Google Search Console and Bing Webmaster daily totals of the last `--days` days
@@ -15,6 +15,13 @@
  * row and window end with a uuid from product, kind, end day and key: the `blog` job's briefing reads the newest
  * window (`kit context --job blog`). Sends with WATCH_URL + WATCH_KEY (the runner's), to the product's watch
  * project, at most 100 items per request (watch's batch limit).
+ *
+ * `collect` also runs the search-health check (`site-health.ts`, unless `--no-health`): today's `HEALTH_SAMPLE`
+ * sitemap URLs crawled the way Google judges them (200 itself, indexable, robots-allowed, self-canonical, reciprocal
+ * hreflang, valid JSON-LD, no links to missing pages), Search Console's sitemap errors and URL Inspection of
+ * `HEALTH_INSPECT` of them (problems Google saw at a crawl of the last 7 days). Each kind of problem becomes one watch
+ * error (fingerprint `site-health/<kind>/<host>`), so the product's bugfix job fixes it like any other error and
+ * watch reopens the issue when it comes back. The sample rotates daily, so every URL is seen within days.
  *
  * Sitemaps: the `Sitemap:` lines of robots.txt, else the first of /sitemap.xml, /sitemap-index.xml,
  * /sitemap_index.xml that answers; sitemap indexes are followed (bounded).
@@ -40,6 +47,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { checkSite, gscHealth, healthItems } from "./site-health.ts";
 
 const DAY = 86_400_000;
 const TIMEOUT = 60_000;
@@ -282,7 +290,7 @@ export function changedUrls(entries: { loc: string; lastmod?: string }[], sent: 
 const b64url = (data: ArrayBuffer | string) =>
   Buffer.from(typeof data === "string" ? data : new Uint8Array(data)).toString("base64url");
 
-async function googleToken(): Promise<string | null> {
+export async function googleToken(): Promise<string | null> {
   const command = process.env.GSC_TOKEN_COMMAND?.trim();
   if (command) {
     const run = Bun.spawnSync(["sh", "-c", command], { stdout: "pipe", stderr: "pipe" });
@@ -318,7 +326,7 @@ async function googleToken(): Promise<string | null> {
   return ((await response.json()) as { access_token: string }).access_token;
 }
 
-const gscBase = (domain: string) =>
+export const gscBase = (domain: string) =>
   `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(process.env.GSC_PROPERTY?.trim() || `sc-domain:${domain}`)}`;
 
 async function gscQuery(token: string, domain: string, body: object) {
@@ -346,12 +354,38 @@ const bing = async (method: string, params: Record<string, string>, body?: objec
   return ((await response.json()) as { d?: unknown }).d;
 };
 
+/** Sitemap URLs the daily search-health check crawls, and of those how many it asks URL Inspection about. */
+export const HEALTH_SAMPLE = 40;
+export const HEALTH_INSPECT = 8;
+
+/**
+ * Search health (`site-health.ts`): the crawler checks on today's sample of sitemap URLs plus Search Console's own
+ * view (sitemap errors, URL Inspection), as watch error items: one issue per kind for the product's bugfix job.
+ */
+async function healthFor(site: URL, product: string, day: string): Promise<ReturnType<typeof healthItems>> {
+  const res = await checkSite(site, { sample: HEALTH_SAMPLE });
+  const problems = [...res.problems];
+  try {
+    const token = await googleToken();
+    if (token)
+      problems.push(...(await gscHealth(token, site.hostname.replace(/^www\./, ""), res.urls, HEALTH_INSPECT)));
+  } catch (error) {
+    console.log(`health gsc: failed (${masked((error as Error).message)})`);
+  }
+  console.log(
+    `health: ${res.checked} of ${res.sitemapUrls} sitemap URLs, ${res.links} links checked, ${problems.length} problems`,
+  );
+  for (const p of problems.slice(0, 20)) console.log(`  ${p.kind} ${p.url}: ${p.detail}`);
+  return healthItems(product, day, problems, site.origin);
+}
+
 async function collect(
   site: URL,
   product: string,
   days: number,
   limits: { pages: number; queries: number },
   dryRun: boolean,
+  health = true,
 ): Promise<void> {
   const domain = site.hostname.replace(/^www\./, "");
   const end = new Date(Date.now() - DAY).toISOString().slice(0, 10);
@@ -410,7 +444,8 @@ async function collect(
   } catch (error) {
     console.log(`bing: failed (${(error as Error).message})`);
   }
-  const items = [...metricItems(product, metrics), ...rowItems(product, end, rows)];
+  const issues = health ? await healthFor(site, product, new Date().toISOString().slice(0, 10)) : [];
+  const items = [...metricItems(product, metrics), ...rowItems(product, end, rows), ...issues];
   const url = process.env.WATCH_URL?.trim();
   const key = process.env.WATCH_KEY?.trim();
   if (dryRun || !url || !key) {
@@ -421,7 +456,9 @@ async function collect(
     return;
   }
   if (await sendToWatch(url, key, items))
-    console.log(`watch: sent ${metrics.length} metric and ${rows.length} search_row events`);
+    console.log(
+      `watch: sent ${metrics.length} metric and ${rows.length} search_row events, ${issues.length} search-health errors`,
+    );
 }
 
 /** ingest headers: the project key, plus the server identity when a write token is configured */
@@ -661,7 +698,7 @@ if (import.meta.main) {
   const siteArg = opt("site") ?? (manifest?.product.domain ? `https://${manifest.product.domain}` : undefined);
   if ((command !== "collect" && command !== "submit") || !siteArg) {
     console.error(
-      "usage: search.ts collect|submit [--site https://<domain>] [--days N] [--pages N] [--queries N] [--state F] [--dry-run]",
+      "usage: search.ts collect|submit [--site https://<domain>] [--days N] [--pages N] [--queries N] [--no-health] [--state F] [--dry-run]",
     );
     process.exit(1);
   }
@@ -670,6 +707,6 @@ if (import.meta.main) {
   const product = process.env.WATCH_PROJECT?.trim() || manifest?.product.id || site.hostname;
   if (command === "collect") {
     const limits = { pages: Number(opt("pages") ?? 200), queries: Number(opt("queries") ?? 500) };
-    await collect(site, product, Math.max(1, Number(opt("days") ?? 5)), limits, dryRun);
+    await collect(site, product, Math.max(1, Number(opt("days") ?? 5)), limits, dryRun, !rest.includes("--no-health"));
   } else await submit(site, opt("state") ?? join(".kit", "deploys", "search-submitted.json"), dryRun, product);
 }

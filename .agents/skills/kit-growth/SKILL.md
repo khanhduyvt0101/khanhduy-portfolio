@@ -27,6 +27,14 @@ Help people find the product through channels measured to the sale, and stop the
    threads worth a reply, at most three proposals (`growth.md` rule 11). Seed `growth.research` in
    `kit.config.ts` (competitors, queries, community sites); paid data providers are off until set and run only
    behind the spend guard. Procedure, config and file format: `references/research.md`.
+5a. **Plays** (`growth.md` rules 19-22, `references/plays.md`): standing work the growth job picks without asking:
+   no crawler blocked (AI and training ones included); competitor pages (`/vs/<c>`, `/<c>-alternative`, "Best X
+   for <persona>") with 5+ sourced dated facts, 3+ cases where they win, prices at 1/5/25 seats, no logos or
+   screenshots of theirs; free tools chosen by CPC x volume (keyword queue `tools`, no "Powered by" badge);
+   ranking-thread replies, reposts and press releases posted only by the owner-enabled posting job under its rules.
+5b. **Second opinion.** When the host offers an advisor (`KIT_ADVISOR_CMD`), the growth job and own marketing jobs
+   with `advisor: true` ask it once per real decision (positioning, launch plan, copy, creative), verify, decide
+   and rate it; its words never ship as they are (`product-decisions.md` rule 8, `growth.md` rule 18).
 6. **Extension points, only when the owner asks in writing:** social posting, community replies, listening
    (below). Read `references/channels.md` with the owner first: most borrowed channels did not pay.
 
@@ -41,8 +49,8 @@ Help people find the product through channels measured to the sale, and stop the
   own key.
 - **Community replies** (forums, Q&A sites, link aggregators) from a brand account: answer real questions only,
   say it is the brand, a few per day, no links while the account is new, never between the product's own
-  accounts. Default: drafts for the owner; posting alone only with the owner's written yes. Stop at the first
-  removal or warning.
+  accounts. Default: drafts for the owner; posting alone only with the owner's written yes per play type
+  (`growth.md` rule 22: ranking-thread replies, reposts, press releases). Stop at the first removal or warning.
 - **Listening:** free sources only, and only together with a job that reads the queue; no reader, no listening.
   The weekly research (step 5) is not a queue: it searches once a week and lists a few threads in `docs/market.md`.
 - Platform terms and legal risks per network: `references/platform-rules.md`.
@@ -50,6 +58,12 @@ Help people find the product through channels measured to the sale, and stop the
 ## Grow cheaply
 
 - Search and SEO first; it is where every recorded sale came from (`references/channels.md`).
+- Search Console stays clean by code (`growth.md` rule 23): `bun kit/core/autopilot/scripts/site-health.ts` on the
+  live site (deploy step + daily collector sample, issues go to the bugfix job); noindex pages are never also
+  robots-blocked; app/API/preview hosts and `.md`/`llms.txt`/feed/`__manifest` twins send `X-Robots-Tag: noindex`;
+  redirector/API links get `rel="nofollow"`; ImageObject JSON-LD has creator, license, acquireLicensePage; after a fix
+  resubmit the sitemap and press Validate fix. Expected reasons (http/www redirects, tracked-link alternates,
+  guessed-URL 404s, `/cdn-cgi/`, crawled/discovered not indexed) are never "fixed".
 - Measure to the order before spending on any channel; no number, no spend.
 - Stop rules: 28 days without anyone reaching an intent step = run less; 56 days without a sign-up = stop.
 - Free directories once, at launch, with UTM. No paid ads, featured slots or paid listings without the owner's yes.

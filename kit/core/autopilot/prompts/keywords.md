@@ -1,7 +1,7 @@
 # Job: weekly keyword research
 
 Fill the blog's keyword queue for the next 7 days from real data, then stop. Rules: `kit/core/docs/standards/growth.md`
-(rules 3, 4, 9, 17). Change only the queue file (briefing `keywords.file`, default `docs/seo/keywords.json`); no
+(rules 3, 4, 9, 17). Change only the queue file (briefing `keywords.file`, default `docs/seo/keywords.json`, incl. its `tools`); no
 page, no site code. The `blog` job takes the highest-priority `todo` item (refresh first) and marks it `used`.
 
 ## Inputs (all in the briefing; one `kit context --job <this job> --json` call if it is cut)
@@ -31,7 +31,13 @@ page, no site code. The `blog` job takes the highest-priority `todo` item (refre
    Write in the language of each market (`langs`); a keyword in another language than its page is wrong.
 4. Cannibalisation (blocking): a candidate whose intent an existing page or a todo item already serves (same query,
    a close variant, the page's main query, or a top-7 query of that page) becomes a refresh item for that page, or
-   is dropped. Never two pages for one intent.
+   is dropped. Never two pages for one intent. With result pages for both queries: 3+ shared top-10 URLs = one
+   intent, 0-1 = two.
+4b. Free tools (`growth.md` rule 21): a query whose top 5 results hold 3+ interactive tools is not a post. With
+   paid data for it, add it to the file's `tools` list (`keyword`, `lang`, `volume`, `cpc`, `value` = cpc x volume,
+   `serp_tools` = tools in the top 5, `core` = its result feeds the product's core action, `reason`, `sources`,
+   `status`); the check enforces the value rule (CPC 3+ and 300+ searches, CPC 15+ under 300, CPC 0.5-3 only with
+   `core`). A candidate that fails it is `skipped` with a `skip_reason`. Never estimate volume or CPC.
 5. Honesty (blocking): keep only topics the product can answer with its own facts, screens, data or a tested
    procedure. Name what it adds that the top results lack in `reason`; no reason, no item.
 6. Choose `blog.add` items (none when it is 0): refresh first; new items at most `new_per_week` per week (about 4 a

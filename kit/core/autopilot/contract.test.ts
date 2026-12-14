@@ -16,7 +16,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
 import { hostCaps } from "../gates/src/host.ts";
-import { parseUsage, quotaSignal, readResult } from "./src/agent.ts";
+import { isLost, parseUsage, quotaSignal, readResult } from "./src/agent.ts";
 import { askOf } from "./src/asks.ts";
 import { INFRA_GRACE_MS, RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
 import { agentRuns, eventsOff, resolveSettings, toCron } from "./src/config.ts";
@@ -2098,6 +2098,10 @@ test("small contracts: trailers, schedules, usage shapes, config errors", () => 
   expect(q(1, "", "", JSON.stringify({ failure_reason: "overloaded" }))).toBeNull();
   expect(q(1, "API Error: 429 rate_limit_error")).toBe("phrase");
   expect([q(0, "API Error: 429 rate_limit_error"), q(2, "tests failed")]).toEqual([null, null]);
+  // lost host session: both Hermes one-shot endings; the runner then waits for the turn that goes on at the host
+  expect(isLost("Error: Gateway disconnected; turn outcome is unknown. Resume the printed session ID")).toBe(true);
+  expect(isLost("\n\nError: session_replay_gap")).toBe(true);
+  expect(isLost("Error: provider error: the session crashed")).toBe(false);
   expect(parseFixes("fix\n\nFixes: DEMO-7, WEB-12\nfixes: demo-7")).toEqual(["DEMO-7", "WEB-12"]);
   expect(["daily 01:13", "weekly mon 20:30", "hourly :07", "every 15m", "5 4 * * *"].map(toCron)).toEqual([
     "13 1 * * *",

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { type Task, taskLines } from "./followup.ts";
 import type { Job, Settings } from "./types.ts";
 
@@ -63,6 +64,30 @@ function blogImageLine(s: Settings): string {
     : "- blog image command: none on this host: real screenshots or real outputs and the OG image only";
 }
 
+/**
+ * Standard `product-decisions.md` rule 8: the host's advisor, with this product's use of it in the last 7 days and
+ * the job's last call, so a daily job consults it about a decision at most weekly and never twice for the same one.
+ */
+function advisorLine(s: Settings, job: Job, now: number): string {
+  if (!job.advisor || !s.advisor) return "";
+  const calls = advisorCalls(s.advisor.log, s.product, now - 7 * 86400_000);
+  const last = calls.filter((c) => c.job === job.id).at(-1);
+  const used = advisorSummary(calls);
+  const when =
+    job.kind === "feature"
+      ? "ranking two or more open requests, a synthesis of 5+ feedback items, or choosing an own idea"
+      : "your draft proposals, positioning, a launch or channel plan, copy or a creative before it ships";
+  return [
+    `- second-opinion advisor: \`${s.advisor.command} "<facts + one question>"\` (standard \`product-decisions.md\` rule 8)`,
+    `  ask once per decision for ${when}; give it the facts and your draft; verify every claim, decide yourself,`,
+    "  rate the call with the command it prints and name it in the plan or report; its words are never published as",
+    "  they are; never for routine work, one obvious request or a question this job already asked this week",
+    `  this product, last 7 days: ${used ?? "no call"}; this job's last call: ${
+      last ? new Date(last.at).toISOString().slice(0, 10) : "none in 7 days"
+    }`,
+  ].join("\n");
+}
+
 const hhmm = (ms: number) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 
 export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
@@ -77,6 +102,7 @@ export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
       `- after you finish the runner runs gate \`${job.gate}\`, then merge policy \`${job.merge}\`${job.deploy ? ", then deploy and verify" : ""}`,
       `- write \`.autopilot/result.json\` in language \`${s.report.language}\``,
       job.kind === "blog" ? blogImageLine(s) : "",
+      advisorLine(s, job, Date.now()),
       p.issue ? `- claimed for you: ${p.issue.id} ${p.issue.title}`.trimEnd() : "",
       askLines(p),
       p.tasks?.length ? `- open tasks (oldest first):\n${taskLines(s, p.tasks)}` : "",

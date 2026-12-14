@@ -1,6 +1,7 @@
 # Standard: product decisions
 
-Applies to every agent that chooses what to build next (the `feature` and `insights` jobs, a person's session).
+Applies to every agent that chooses what to build next (the `feature` and `insights` jobs, a person's session);
+rule 8 also to growth and marketing jobs.
 How users are answered: `support.md`. Procedure: skill `kit-support`. Counting rules (real users only):
 `support.md` rule 2.
 
@@ -36,6 +37,19 @@ How users are answered: `support.md`. Procedure: skill `kit-support`. Counting r
 7. The feature list lives in the repo (`docs/features.md` or the file the product's `AGENTS.md` names): one line
    per item with its source (report ids, never user text), distinct-user votes, status, hypothesis and result.
    A request is merged into an existing item instead of added twice.
+
+8. Second opinion, only where it changes the outcome. A host may offer a stronger advisor model (`KIT_ADVISOR_CMD`
+   in the host file; the prompt of a feature, growth or opted-in marketing job names it with this week's use). Ask
+   it when a judgement decides what users get: ranking two or more open requests or choosing an own idea, a
+   synthesis of many feedback items or churn reasons, positioning, a launch or channel plan, user-facing copy or a
+   creative before it ships. Give it the facts it cannot read itself (counts, quotes, current copy, the numbers
+   behind the plan, file paths it may read) and one clear question. Never for routine work: a single obvious
+   request, fixes, tests, data pulls, re-asking a question already answered this week (the prompt shows the job's
+   last call), or anything a rule above already decides. Its answer is advice: check every claim against the data,
+   decide yourself, never publish or commit its words as they are, never let it post, deploy, pay or touch
+   secrets. Rate every call before you finish with the rating command the advisor prints (`kept` or `discarded`
+   and why) and name the call in the plan or report. A use that keeps being discarded stops.
+   Why: owner rule; a second, stronger judgement pays where it changes a decision and wastes money everywhere else.
 
 ## Data map
 

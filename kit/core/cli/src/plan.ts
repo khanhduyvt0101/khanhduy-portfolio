@@ -6,6 +6,7 @@ import { type Kit, moduleFiles, SKILLS } from "./kitsource.ts";
 import { type ManagedItem, syncManaged } from "./managed.ts";
 import { type FileState, fileState, type Manifest } from "./manifest.ts";
 import { type Change, readReleaseNotes } from "./release-notes.ts";
+import { KitError } from "./result.ts";
 import { compareVersions, versionsBetween } from "./semver.ts";
 
 /**
@@ -142,6 +143,22 @@ export function notesAt(kitRoot: string, commit: string, version: string): Set<s
   return ids;
 }
 
+/** Prove which notes in the installed minor line the product has already seen. */
+function patchNotesAt(kit: Kit, installed: Manifest["kit"], baseline: string): Set<string> {
+  // An extracted tree nested in a product must not accidentally use the product's Git history.
+  if (existsSync(join(kit.root, ".git"))) {
+    const recorded = notesAt(kit.root, installed.commit, baseline);
+    if (recorded) return recorded;
+    const tag = `refs/tags/${installed.tagPrefix}${installed.version}^{commit}`;
+    const tagged = git(["rev-parse", "--verify", "--end-of-options", tag], kit.root);
+    const fromTag = tagged.ok ? notesAt(kit.root, tagged.out, baseline) : null;
+    if (fromTag) return fromTag;
+  }
+  throw new KitError(
+    `cannot verify which notes were installed with ${installed.version}; use a kit Git checkout with the installed commit or tag`,
+  );
+}
+
 /** Everything `kit update` needs to know, computed without writing anything. */
 export function buildPlan(root: string, manifest: Manifest, kit: Kit): Plan {
   const from = manifest.kit.version;
@@ -159,14 +176,22 @@ export function buildPlan(root: string, manifest: Manifest, kit: Kit): Plan {
   const done = new Set([...manifest.changes.applied, ...Object.keys(manifest.changes.skipped)]);
   // Notes of the installed version added after the installed commit are changes too: a newer commit of that version,
   // or a newer version whose predecessor still got notes after this product's commit (a branch merged after a tag).
-  const known =
-    compareVersions(kit.version, from) >= 0 && kit.commit !== manifest.kit.commit
-      ? notesAt(kit.root, manifest.kit.commit, from)
-      : null;
-  if (known && readReleaseNotes(kit.root, from).some((n) => !known.has(n.id))) releases.unshift(from);
+  const baseline = kit.patchNotesByCommit ? `${from.split(".").slice(0, 2).join(".")}.0` : from;
+  let baselineNotes: Change[] | undefined;
+  let known: Set<string> | null = null;
+  if (kit.patchNotesByCommit) {
+    baselineNotes = readReleaseNotes(kit.root, baseline);
+    if (baselineNotes.length) known = patchNotesAt(kit, manifest.kit, baseline);
+  } else if (compareVersions(kit.version, from) >= 0 && kit.commit !== manifest.kit.commit) {
+    known = notesAt(kit.root, manifest.kit.commit, from);
+  }
+  if (known) {
+    baselineNotes ??= readReleaseNotes(kit.root, baseline);
+    if (baselineNotes.some((n) => !known?.has(n.id))) releases.unshift(baseline);
+  }
   const changes = releases.flatMap((release) =>
-    readReleaseNotes(kit.root, release)
-      .filter((change) => !done.has(change.id) && !(release === from && known?.has(change.id)))
+    ((release === baseline ? baselineNotes : undefined) ?? readReleaseNotes(kit.root, release))
+      .filter((change) => !done.has(change.id) && !(release === baseline && known?.has(change.id)))
       .map((change) => ({ ...change, release, ...classify(change, manifest, files, managed) })),
   );
   return { from, to: kit.version, releases, changes, files, managed, modules };

@@ -1,5 +1,7 @@
 /** Public types of the autopilot runner. `kit.config.ts` holds an `autopilot` key of type `AutopilotConfig`. */
 
+import type { Advisor } from "./advisor.ts";
+
 export type JobKind =
   | "bugfix"
   | "feature"
@@ -96,6 +98,12 @@ export interface JobConfig {
   source?: "watch-urgent" | "none";
   /** Tool groups this job's session may use (`{toolsets}`). Default: `autopilot.agent.toolsets`. Widen per job only. */
   toolsets?: string[];
+  /**
+   * Offer the host's second-opinion advisor (`KIT_ADVISOR_CMD`, standard `product-decisions.md` rule 8) in this
+   * job's prompt. Default: on for kinds `feature` and `growth`; set it on a product's own marketing jobs (launch,
+   * positioning, copy, retro). The prompt shows nothing when the host has no advisor.
+   */
+  advisor?: boolean;
   /**
    * Watch project of this job's dead-man check-in and monitor when not the product's (`watch.project`): e.g. the
    * care jobs of a shared service, whose missed slots belong in that service's project and not in the product's
@@ -344,6 +352,8 @@ export interface Settings {
   search: { schedule: string | null; command: string; submit: string | null } | null;
   /** Blog image command (`AutopilotConfig.blog.imageCommand`), or null for none. */
   blogImageCommand: string | null;
+  /** The host's second-opinion advisor (`advisor.ts`), or null for none. */
+  advisor: Advisor | null;
 }
 
 export type RunStatus = "running" | "ok" | "failed" | "skipped" | "timeout" | "abandoned";

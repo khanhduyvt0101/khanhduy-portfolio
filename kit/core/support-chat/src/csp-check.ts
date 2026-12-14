@@ -2,7 +2,7 @@
 /**
  * Gate step `support-chat:csp` (owner rule 2026-12-11): every product ALWAYS allows the support chat in its security
  * headers. Scans the product's header sources (tracked files that set Content-Security-Policy / Permissions-Policy:
- * workers, server code, `_headers`, Caddyfiles, header scripts; plus built `_headers` files when present) and fails
+ * workers, server code, `_headers`, Caddyfiles, header scripts) and fails
  * when a policy misses the desk for a directive in SUPPORT_CHAT_DIRECTIVES, the desk's wss:// origin in connect-src,
  * or microphone/camera for the desk in Permissions-Policy. Code that builds its policy with `withSupportChat()` /
  * `supportChatPermissions()` (`@kit/support-chat/csp`) passes by construction.
@@ -37,7 +37,6 @@ const SKIP =
 /** Where headers are set: code, server/edge config, header files (not HTML pages, reports or fixtures). */
 const SOURCE =
   /\.(ts|tsx|js|mjs|cjs|py|go|rb|php|toml|conf|ya?ml)$|(^|\/)(_headers|Caddyfile[^/]*|vercel\.json|firebase\.json|headers\.json)$/i;
-const BUILT = ["dist/_headers", "build/_headers", "out/_headers", "build/client/_headers", "public/_headers"];
 
 /** The desk URL for this product (see the header), or null. */
 export function findDesk(
@@ -124,14 +123,8 @@ export function headerFiles(root: string): string[] {
   } catch {
     tracked = [];
   }
-  const built: string[] = [];
-  for (const f of tracked)
-    if (f.endsWith("package.json"))
-      for (const b of BUILT) {
-        const p = join(f.slice(0, -"package.json".length), b);
-        if (existsSync(join(root, p))) built.push(p);
-      }
-  const files = [...new Set([...tracked.filter((f) => SOURCE.test(f) && !SKIP.test(f)), ...built])];
+  // An old build sitting on disk is not the deployed policy. Build-generated policies use renderHeaders above.
+  const files = tracked.filter((f) => SOURCE.test(f) && !SKIP.test(f));
   return files.filter((f) => {
     try {
       const text = readFileSync(join(root, f), "utf8");
@@ -144,6 +137,16 @@ export function headerFiles(root: string): string[] {
 
 /** Gaps in one file's text (see the header). */
 export function scanText(text: string, deskUrl: string, file = "-"): CspGap[] {
+  // Preserve line numbers. `_headers` starts its catch-all route with `/*`, not a block comment.
+  if (/\.(?:[cm]?jsx?|tsx?|go|php)$/i.test(file)) {
+    text = text.replace(
+      /(^|\n)([ \t]*\/\*[\s\S]*?\*\/)/g,
+      (_, start: string, body: string) => start + body.replace(/[^\n]/g, " "),
+    );
+    text = text.replace(/^[ \t]*\/\/.*$/gm, "");
+  } else {
+    text = text.replace(/^[ \t]*#.*$/gm, "");
+  }
   const origin = deskOrigin(deskUrl);
   const wss = origin.replace(/^https:/, "wss:");
   // identifiers bound to the desk (or its socket) in this file count as the desk where a policy names them

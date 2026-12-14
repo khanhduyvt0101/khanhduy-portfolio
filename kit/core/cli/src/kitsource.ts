@@ -45,6 +45,8 @@ interface KitJson {
   packs?: string[];
   /** Packs `kit init product` installs when `--platforms` is not given: the full product skeleton. */
   productPlatforms?: string[];
+  /** Edition patches leave notes under the minor line's x.y.0 directory. */
+  patchNotesByCommit?: boolean;
 }
 
 export interface Kit {
@@ -61,6 +63,7 @@ export interface Kit {
   packs: string[];
   /** Default packs of a new product (kit.json `productPlatforms`, only those on disk). */
   productPlatforms: string[];
+  patchNotesByCommit?: true;
 }
 
 /** Git-ignored note of the kit checkout a repo was created from; `kit add platform` falls back to it. */
@@ -177,6 +180,7 @@ export function loadKit(root: string): Kit {
     installable,
     packs: ordered(packs, json.packs ?? []),
     productPlatforms: (json.productPlatforms ?? []).filter((id) => packs.includes(id)),
+    ...(json.patchNotesByCommit === true ? { patchNotesByCommit: true as const } : {}),
   };
 }
 

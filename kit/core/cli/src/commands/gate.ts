@@ -371,7 +371,10 @@ export function offloadGate(
   const kitCall = ["bun", main, ...forwardedArgs(process.argv.slice(2), gate)].map((a) => quoteArg(a)).join(" ");
   const leave = callerSteps.length ? `KIT_GATE_CALLER_STEPS=${quoteArg(callerSteps.join(","))} ` : "";
   const strict = opts.complete ? "KIT_GATE_REQUIRE_COMPLETE=1 " : "";
-  const cmd = `bun install --frozen-lockfile >/dev/null 2>&1; KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
+  const setup = json ? "" : `printf '%s\\n' 'kit gate: installing workspace dependencies' >&2; `;
+  const checks = json ? "" : `printf '%s\\n' 'kit gate: starting checks' >&2; `;
+  const install = `if [ -f package.json ]; then ${setup}bun install --frozen-lockfile >/dev/null || exit $?; fi; `;
+  const cmd = `${install}${checks}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
   let line = template.replaceAll("{root}", quoteArg(root)).replaceAll("{cmd}", quoteArg(cmd));
   // A split gate's verdict is posted by the caller after its own steps: it needs the job's counts too, or the status
   // reads "0 ran" for a change the job did check (people stream the job's output, so it is copied, not held back).
@@ -739,6 +742,9 @@ export async function gate(ctx: Ctx): Promise<Result> {
     ...(ctx.json
       ? {}
       : {
+          onStepStart(step) {
+            console.error(`kit gate ${name}: starting ${step.id.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
+          },
           onRemoteLine(step, line) {
             if (BUILD_RUN_PROGRESS.test(line) || BUILDQ_PROGRESS.test(line))
               ctx.print(`  ${step.id}: ${line.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);

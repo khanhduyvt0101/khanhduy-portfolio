@@ -3,7 +3,8 @@
  * The keyword queue of the `keywords` and `blog` jobs (standard `growth.md` rule 17, prompt `keywords.md`).
  *
  *   bun kit/core/autopilot/scripts/keywords.ts check  [--file docs/seo/keywords.json]   schema + duplicates; exit 1 on a problem
- *   bun kit/core/autopilot/scripts/keywords.ts status [--file ...]                      counts: todo refresh/new, stale, used
+ *   bun kit/core/autopilot/scripts/keywords.ts status [--file ...]                      counts: todo refresh/new, stale, used;
+ *                                                       `next_tool`: the free tool candidate to build next (`tools`)
  *   bun kit/core/autopilot/scripts/keywords.ts next   [--file ...] [--n 1]              the todo items the blog job takes next
  *   bun kit/core/autopilot/scripts/keywords.ts use <id> --by <run or PR> [--file ...]   mark an item used (the blog job)
  *   bun kit/core/autopilot/scripts/keywords.ts suggest --lang vi [--market VN] <keyword>...           free autocomplete
@@ -23,6 +24,7 @@ import {
   type DataOp,
   keywordData,
   nextItems,
+  nextTool,
   QUEUE_FILE,
   queueStatus,
   readQueue,
@@ -80,7 +82,7 @@ if (cmd === "check") {
     print({ file, ok: false, errors: errors.slice(0, 20) });
     process.exit(1);
   }
-  print({ file, ok: true, ...queueStatus(queue) });
+  print({ file, ok: true, ...queueStatus(queue), next_tool: nextTool(queue) });
 } else if (cmd === "next") {
   const n = Number(flag("n", "1")) || 1;
   const { queue, errors } = readQueue(file);

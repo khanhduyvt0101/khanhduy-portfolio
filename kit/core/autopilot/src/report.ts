@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { waitsForOwner } from "./asks.ts";
 import { Ledger, type ReportRow } from "./ledger.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
@@ -55,6 +56,7 @@ export const PHRASES: Record<string, string> = {
   quiet: "quiet",
   products: "products",
   release_streak: "releases failing",
+  advisor_week: "advisor, last 7 days",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -394,6 +396,11 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
   // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
   const streak = releaseStreak(ledger, s, now);
+  // the advisor's weekly use (standard `product-decisions.md` rule 8): Monday's digest only, when it was used
+  const advisor =
+    s.advisor && new Date(now).getUTCDay() === 1
+      ? advisorSummary(advisorCalls(s.advisor.log, p, now - 7 * 86400_000))
+      : null;
   const severity: Severity = prs.length ? "needs you" : repeats.length || fails.size ? "failed" : "ok";
   const head = [
     count(runs.length, t(s, "runs")),
@@ -405,6 +412,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const lines = [
     `[${p}] ${t(s, "daily")} · ${severity}: ${head.filter(Boolean).join(", ")}`,
     streak?.text ?? "", // second, so the line cap never drops it
+    advisor ? `${t(s, "advisor_week")}: ${advisor}` : "",
     prs.length
       ? `${t(s, "do")}: ${t(s, "review_do")} ${join3(
           prs.map((r) => r.pr_url ?? r.job),
@@ -450,6 +458,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     !repeats.length &&
     !fails.size &&
     !over.length &&
+    !advisor &&
     !(streak && streak.latest > since);
   const row = { id: `digest:${p}:${now}`, product: p, job: t(s, "daily"), key, severity, text, created_at: now };
   if (quiet) {

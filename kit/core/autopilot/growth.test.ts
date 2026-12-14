@@ -16,6 +16,28 @@ test("growth job: weekly, no gate, no merge; prompt under 6 kB and never posts o
     expect(prompt).toContain(part);
 });
 
+// Owner decisions (growth.md rules 19-22): plays the growth job picks without asking, guardrails kept in the
+// prompt (standard and skill reference: test/growth-plays.test.ts); the growth job itself still never posts.
+test("growth plays: crawlers open, competitor pages, free tools, distribution only via the posting job", () => {
+  const prompt = readFileSync(join(here, "prompts", "growth.md"), "utf8");
+  for (const part of [
+    "3a. Plays, no owner needed",
+    "`robots.txt` blocks no crawler",
+    "`/vs/<c>`",
+    "`/<c>-alternative`",
+    "5+ sourced dated facts",
+    "3+ cases where they win",
+    "prices at 1, 5 and",
+    "none of their logos or",
+    "CPC x volume",
+    'no "Powered by" badge',
+    "only via the product's owner-enabled posting job and its rules",
+    "Communities, Plays",
+  ])
+    expect(prompt.replace(/\s+/g, " ")).toContain(part.replace(/\s+/g, " "));
+  expect(prompt).toMatch(/Never post, comment,\s+reply, vote/);
+});
+
 // Weekly research (growth.md rule 11): requested every run, read-only, paid data only from the guarded briefing.
 test("growth prompt: research section with competitors, keywords, communities; providers opt-in; no paid call", () => {
   const prompt = readFileSync(join(here, "prompts", "growth.md"), "utf8");
@@ -27,7 +49,7 @@ test("growth prompt: research section with competitors, keywords, communities; p
     "docs/market.md",
     "Nothing behind a login",
     "1-3 pages for the blog",
-    "Never reply; a reply is a draft the owner approves (rule 7)",
+    "Never reply yourself: a reply is a play (step 3a) or a draft.",
     "Never call a paid data vendor yourself: paid data comes only from `research`",
     "`skipped:` line",
   ])

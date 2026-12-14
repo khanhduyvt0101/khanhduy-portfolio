@@ -82,6 +82,8 @@ export interface GateOptions {
   killGraceSec?: number;
   /** Inspect complete output lines as a remote or self-dispatching step runs. The failure log still gets all output. */
   onRemoteLine?: (step: ResolvedStep, line: string) => void;
+  /** Called only for a step that actually starts, not for skips or cache hits. */
+  onStepStart?: (step: ResolvedStep) => void;
 }
 
 export interface GateOutcome {
@@ -188,6 +190,7 @@ async function runStep(options: GateOptions, step: ResolvedStep, passDir: string
   const produced = (step.outputs ?? []).every((path) => existsSync(join(root, path)));
   if (options.useCache && cacheable && produced && hasPass(root, key, passDir)) return done("cached");
 
+  options.onStepStart?.(step);
   const started = performance.now();
   // Its own process group: a timeout must reach the whole tree. Killing only the shell left the remote client (and
   // its job) running, and the client kept the output pipe open, so the gate hung until the remote job ended.
