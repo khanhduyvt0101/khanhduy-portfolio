@@ -3,7 +3,8 @@
 Worker `khanhduy-portfolio-web`: Khanh Duy's portfolio, "Mini": his desk at night in Saigon. Seven glass-and-aluminium
 app tiles lie on the mat; drop one on the Mac mini and that app boots on its device (display, iPhone, Watch).
 React Router 8 SSR on Cloudflare Workers, three.js (WebGPU, WebGL2 fallback) + Rapier, lazy-loaded; Tailwind 4 (404
-page). No database, API or secrets; one read-only KV (`STATUS`, live status). English only (`test/english-only`).
+page). No database; one read-only KV (`STATUS`, live status); one route, `POST /api/contact` (footer contact form ->
+kit feedback service via service binding `FEEDBACK`, secret `FEEDBACK_SERVER_KEY`; `lib/contact.ts`). English only (`test/english-only`).
 
 | Need | Where |
 |---|---|
@@ -14,6 +15,7 @@ page). No database, API or secrets; one read-only KV (`STATUS`, live status). En
 | Products, copy | `lib/profile.ts` |
 | SEO | `lib/seo.ts`, routes `robots-txt`, `sitemap-xml`, `llms-txt`; OG PNGs in `public/` |
 | Analytics (watch only, no third party) | `lib/telemetry.ts`, `lib/link-events.ts`, `components/watch-init.tsx` (`../../docs/analytics.md`) |
+| Contact form | `components/mini/contact-dialog.tsx` (native `<dialog>`), `app/routes/api-contact.ts`, `lib/contact.ts` (limits, honeypot, origin, feedback meta; `diagnostics.name/topic` feed the owner's Telegram forward) |
 | Apex -> www, headers | `workers/app.ts`, `public/_headers` |
 | Deploy | `scripts/` (`preview`, `deploy:production`, `smoke`) |
 
@@ -29,7 +31,7 @@ Rules
 - Static files go in `public/`; product logos in `assets/products/`.
 
 Essential flows (tests in `test/`): SEO surface (`seo.test.ts`), old URLs and headers (`worker.test.ts`), no
-analytics cookie + link events (`link-events.test.ts`), live status honesty (`status.test.ts`), English only (`english-only.test.ts`), deploy routing and watch key injection (`worker-config.test.ts`). Add a test only under
+analytics cookie + link events (`link-events.test.ts`), live status honesty (`status.test.ts`), contact form validation and bot drop (`contact.test.ts`), English only (`english-only.test.ts`), deploy routing and watch key injection (`worker-config.test.ts`). Add a test only under
 `.agents/skills/kit-testing/SKILL.md`.
 
 Commands: `bun run dev`, `bun run typecheck`, `bun run test`, `bun run build`; preview without DNS:

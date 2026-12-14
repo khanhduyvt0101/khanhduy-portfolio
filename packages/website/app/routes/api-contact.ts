@@ -14,7 +14,7 @@ import {
  * `POST /api/contact` `{name, email, topic, message, website, elapsed_ms}`: the footer contact form. Validates with
  * the form's limits (lib/contact.ts), answers bots (honeypot `website` filled, or sent under 2 s after opening) 200
  * like a success without forwarding, and forwards a real message server-side to the kit feedback service as app
- * `khanhduy-portfolio` with the Worker secret `FEEDBACK_SERVER_KEY` (the key never reaches the browser). Same-origin
+ * `khanhduy-portfolio` (service binding `FEEDBACK`) with the Worker secret `FEEDBACK_SERVER_KEY` (the key never reaches the browser). Same-origin
  * only. Per-sender and per-app caps live in the feedback service (429 -> "Too many messages").
  */
 
@@ -62,7 +62,9 @@ export async function action({ request }: { request: Request }) {
   form.append("meta", JSON.stringify(feedbackMeta(check.data, env, id)));
   let status: number;
   try {
-    const response = await fetch(FEEDBACK_URL, {
+    // Through the service binding (a same-account workers.dev fetch answers 1042); plain fetch where it is absent.
+    const send = env.FEEDBACK ? env.FEEDBACK.fetch.bind(env.FEEDBACK) : fetch;
+    const response = await send(FEEDBACK_URL, {
       method: "POST",
       headers: {
         authorization: `Bearer ${key}`,
