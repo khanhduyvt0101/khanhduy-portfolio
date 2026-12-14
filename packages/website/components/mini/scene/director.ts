@@ -399,7 +399,7 @@ export function createDirector(s: Stage, o: MiniOptions): Director {
         const h = Math.max(0, p.y - TILE_H / 2 - floor);
         t.shadow.position.set(p.x, floor, p.z);
         t.shadow.scale.setScalar(1 + h * 3);
-        (t.shadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * clamp01(1 - h / 0.22);
+        t.setShadow(clamp01(1 - h / 0.22));
         t.setGlow(seq?.i === i && seq.phase === "hold" ? 1 : focused === i ? 0.7 : held?.i === i ? 0.3 : 0);
       });
       flare = Math.max(0, flare - dt * 0.9);

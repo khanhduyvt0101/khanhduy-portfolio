@@ -93,8 +93,8 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     maybe("/mini/tex/smudge.webp", false),
     load(`/mini/tex/sky-${o.part}.webp`),
     maybe("/mini/tex/room.webp"),
-    high ? maybe("/mini/tex/rain-normal.webp", false) : Promise.resolve(null),
-    high ? maybe("/mini/tex/rain-mask.webp", false) : Promise.resolve(null),
+    maybe("/mini/tex/rain-normal.webp", false),
+    maybe("/mini/tex/rain-mask.webp", false),
     ...o.apps.map((a) => load(a.icon)),
   ]);
 
@@ -213,6 +213,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     camera.fov = l.camera.fov;
     base.pos.set(...l.camera.position);
     base.target.set(...l.camera.target);
+    // QA look-dev hook: `?cam=px,py,pz,tx,ty,tz[,fov]` frames a close-up.
+    const cam = new URLSearchParams(location.search).get("cam")?.split(",").map(Number);
+    if (cam && cam.length >= 6 && cam.every(Number.isFinite)) {
+      base.pos.set(cam[0] as number, cam[1] as number, cam[2] as number);
+      base.target.set(cam[3] as number, cam[4] as number, cam[5] as number);
+      if (cam[6]) camera.fov = cam[6];
+    }
     camera.position.copy(base.pos);
     camera.lookAt(base.target);
     camera.updateProjectionMatrix();
@@ -222,6 +229,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     miniShadow.position.set(l.mini.x, 0.0032, l.mini.z);
     haloMesh.position.set(l.mini.x, 0.0035, l.mini.z);
     display.group.position.set(l.display.x, 0, l.display.z);
+    display.group.scale.setScalar(l.displayScale);
     iphone.group.position.set(l.iphone.x, 0, l.iphone.z);
     iphone.group.rotation.y = l.iphone.yaw;
     watch.group.position.set(l.watch.x, 0, l.watch.z);
@@ -249,7 +257,8 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   const parTarget = new THREE.Vector2();
   const fine = matchMedia("(pointer: fine)").matches && !reduced;
   const onMove = (e: PointerEvent) => {
-    if (!fine) return;
+    // Hold the camera still while a button is down: a drifting camera would drift the held tile with it.
+    if (!fine || e.buttons) return;
     parTarget.set((e.clientX / window.innerWidth) * 2 - 1, (e.clientY / window.innerHeight) * 2 - 1);
     stage.wake(1.2);
   };
@@ -336,7 +345,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       window.removeEventListener("pointermove", onMove);
       director.dispose();
       sound.setOn(false);
-      void renderer.dispose();
+      renderer.dispose().catch(() => undefined);
     },
   };
 }

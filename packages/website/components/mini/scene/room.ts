@@ -1,11 +1,11 @@
-import { texture, uniform, uv, vec2, vec3 } from "three/tsl";
+import { texture, time, uniform, uv, vec2, vec3 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { DayPart } from "../layout.ts";
 import { roundRect, slab } from "./shapes.ts";
 
 /**
  * The room around the desk: the walnut desk, a leather mat, the back wall with a window onto the Saigon skyline
- * (the plate for the time of day, with rain on the glass on the high tier), the warm desk lamp (the key light and
+ * (the plate for the time of day, rain on the glass), the warm desk lamp (the key light and
  * the only shadow caster), the cool window light and the room panorama for image-based lighting.
  */
 
@@ -20,7 +20,7 @@ export interface Light {
 
 /** One warm practical, one cool window, deep shadow: tuned per time of day. */
 export const LIGHT: Record<DayPart, Light> = {
-  night: { lamp: 2.6, window: 0.5, windowColor: "#9fc6ff", env: 0.62, plate: 1.2, exposure: 1.0 },
+  night: { lamp: 2.6, window: 0.5, windowColor: "#9fc6ff", env: 0.62, plate: 1.5, exposure: 1.0 },
   dawn: { lamp: 1.6, window: 1.1, windowColor: "#d8e2ff", env: 0.65, plate: 1.0, exposure: 1.0 },
   day: { lamp: 0.6, window: 2.0, windowColor: "#fff4e6", env: 0.85, plate: 0.95, exposure: 0.95 },
   dusk: { lamp: 2.0, window: 1.0, windowColor: "#ffb48a", env: 0.6, plate: 1.1, exposure: 1.0 },
@@ -103,39 +103,51 @@ export function createRoom(tex: RoomTextures, part: DayPart, high: boolean): Roo
   const sill = new THREE.Mesh(new THREE.BoxGeometry(OPEN.x1 - OPEN.x0 + 0.08, 0.025, 0.07), frameMat);
   sill.position.set(0, OPEN.y0 - 0.005, WALL_Z + 0.02);
   group.add(sill);
-  for (const x of [-0.42, 0.56]) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.032, OPEN.y1 - OPEN.y0, 0.05), frameMat);
+  for (const x of [-0.62, 0.62]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.024, OPEN.y1 - OPEN.y0, 0.05), frameMat);
     m.position.set(x, (OPEN.y0 + OPEN.y1) / 2, WALL_Z - 0.01);
     group.add(m);
   }
 
-  // The city beyond the glass. The plate sits half a metre behind the window so it parallaxes like a real view.
+  // The city beyond the glass. The plate stands two metres behind the window and is scaled up to match, so the
+  // skyline sits at eye height above the display and parallaxes like a real view. The glass is wet on every tier:
+  // static drops refract the city, and stretched drops slide down slowly as streaks (cheap: two texture reads).
   const plateGain = uniform(L.plate);
   const direct = texture(tex.plate);
   const plateNodes = [direct];
   const windowMat = new THREE.MeshBasicNodeMaterial();
-  if (high && tex.rainNormal && tex.rainMask) {
-    const rainUv = uv().mul(vec2(2.4, 1.35));
+  const haze = vec3(0.05, 0.075, 0.1);
+  if (tex.rainNormal && tex.rainMask) {
+    for (const t of [tex.rainNormal, tex.rainMask]) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    const rainUv = uv().mul(vec2(11, 6.2));
     const n = texture(tex.rainNormal, rainUv).xy.mul(2).sub(1);
     const wet = texture(tex.rainMask, rainUv).r;
-    const offset = n.mul(wet).mul(0.022);
+    const streakUv = uv()
+      .mul(vec2(16, 1.6))
+      .add(vec2(0, time.mul(0.045)));
+    const streak = texture(tex.rainMask, streakUv).r.mul(0.8);
+    const water = wet.max(streak);
+    const offset = n
+      .mul(wet)
+      .mul(0.006)
+      .add(vec2(0, streak.mul(0.004)));
     const refracted = texture(tex.plate, uv().add(offset));
     plateNodes.push(refracted);
-    const seen = refracted.rgb;
-    // Water lifts the light it gathers a little and adds a faint cool sheen on the drop edges.
-    windowMat.colorNode = seen
+    // Water lifts the light it gathers, the glass carries a faint cool haze, drop edges catch a cool sheen.
+    windowMat.colorNode = refracted.rgb
       .mul(plateGain)
-      .mul(wet.mul(0.22).add(1))
-      .add(vec3(0.02, 0.035, 0.045).mul(n.y.abs().mul(wet)));
+      .mul(water.mul(0.35).add(1))
+      .add(haze.mul(water.oneMinus().mul(0.5).add(0.5)))
+      .add(vec3(0.03, 0.05, 0.06).mul(n.y.abs().mul(wet)));
   } else {
-    windowMat.colorNode = direct.rgb.mul(plateGain);
+    windowMat.colorNode = direct.rgb.mul(plateGain).add(haze.mul(0.5));
   }
-  const plate = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4 * (9 / 16)), windowMat);
-  plate.position.set(0, 0.62, WALL_Z - 0.55);
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2 * (9 / 16)), windowMat);
+  plate.position.set(0, -0.1, WALL_Z - 2.0);
   group.add(plate);
 
   // Key light: a warm desk lamp off to the left, the only shadow caster.
-  const lamp = new THREE.SpotLight(0xffb978, L.lamp, 4, 0.5, 0.9, 1.2);
+  const lamp = new THREE.SpotLight(0xffc596, L.lamp, 4, 0.5, 0.9, 1.2);
   lamp.position.set(-0.75, 0.85, 0.35);
   lamp.target.position.set(-0.05, 0, 0.05);
   lamp.castShadow = high;

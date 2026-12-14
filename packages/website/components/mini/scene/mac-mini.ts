@@ -154,10 +154,12 @@ export function createMacMini(maps: { normal: THREE.Texture; roughness: THREE.Te
     // Bead-blasted aluminium: light grey albedo (#c9ccd1), satin roughness; the look comes from what it reflects.
     color: new THREE.Color("#c9ccd1"),
     metalness: 1,
-    roughness: 0.3,
+    roughness: 0.27,
     roughnessMap: maps.roughness,
+    normalMap: maps.normal,
+    normalScale: new THREE.Vector2(0.12, 0.12),
     specularIntensity: 1,
-    envMapIntensity: 2.1,
+    envMapIntensity: 2.4,
   });
   const { side, chamfer, lidInset } = sweptBody();
   const lid = cap(HALF - lidInset, MINI.height, true);

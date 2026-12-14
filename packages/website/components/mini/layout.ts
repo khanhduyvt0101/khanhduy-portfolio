@@ -23,6 +23,8 @@ export interface Layout {
   display: Placement;
   iphone: Placement;
   watch: Placement;
+  /** The display is scaled down on narrow screens so the skyline stays visible above it. */
+  displayScale: number;
   lamp: Vec3;
   /** Screen-space box (NDC, -1..1) the tiles stay in: clear of the header above and of the app card (bottom-left
    * on landscape screens, a bottom sheet on portrait ones). */
@@ -45,9 +47,10 @@ function landscape(aspect: number, width: number): Layout {
   // Wider screens see more desk; keep the content box (about 0.95 m) filling the width.
   const fov = aspect > 1.9 ? 25 : aspect > 1.45 ? 28 : 32;
   const dist = aspect > 1.9 ? 1.3 : aspect > 1.45 ? 1.24 : 1.3 + (1.45 - aspect) * 0.6;
-  // Aim left of the machine so the desk sits right of the HUD column (headline above, card below).
-  const target: Vec3 = [-0.08, 0.14, -0.14];
-  const el = 0.34;
+  // Aim left of the machine so the desk sits right of the HUD column (headline above, card below), and high
+  // enough that the rain-streaked skyline fills the top of the frame above the display.
+  const target: Vec3 = [-0.08, 0.2, -0.16];
+  const el = 0.27;
   const az = 0.16;
   return {
     portrait: false,
@@ -61,19 +64,22 @@ function landscape(aspect: number, width: number): Layout {
       fov,
     },
     mini: { x: 0.05, z: -0.04, yaw: -0.05 },
-    display: { x: 0.02, z: -0.36, yaw: 0 },
+    display: { x: 0.06, z: -0.42, yaw: 0 },
     iphone: { x: 0.34, z: -0.12, yaw: -0.32 },
     watch: { x: 0.33, z: 0.06, yaw: -0.5 },
+    displayScale: 0.84,
     lamp: [-0.75, 0.85, 0.35],
     safe: { top: 0.5, bottom: aspect > 1.9 ? -0.78 : -0.86, left: cardEdge(width), right: 0.95 },
   };
 }
 
 function portrait(aspect: number, height: number): Layout {
-  const fov = aspect < 0.55 ? 40 : 34;
-  const dist = aspect < 0.55 ? 1.22 : 1.3;
-  const target: Vec3 = [0, 0.155, -0.12];
-  const el = 0.6;
+  // The camera stands low enough to see the skyline through the window above the display: the headline sits on
+  // the city, the display and the iPhone in the middle, the Mac mini and the tiles in the lower half.
+  const fov = aspect < 0.55 ? 44 : 38;
+  const dist = aspect < 0.55 ? 1.3 : 1.36;
+  const target: Vec3 = [0, 0.19, -0.12];
+  const el = 0.44;
   return {
     portrait: true,
     camera: {
@@ -81,10 +87,11 @@ function portrait(aspect: number, height: number): Layout {
       target,
       fov,
     },
-    mini: { x: 0.0, z: 0.035, yaw: 0 },
-    display: { x: 0, z: -0.31, yaw: 0 },
-    iphone: { x: 0.15, z: -0.12, yaw: -0.22 },
-    watch: { x: -0.16, z: -0.1, yaw: 0.35 },
+    mini: { x: 0.0, z: 0.05, yaw: 0 },
+    display: { x: 0, z: -0.44, yaw: 0 },
+    iphone: { x: 0.15, z: -0.16, yaw: -0.22 },
+    watch: { x: -0.15, z: -0.12, yaw: 0.35 },
+    displayScale: 0.66,
     lamp: [-0.6, 0.9, 0.45],
     // The card is a bottom sheet about 230 px tall.
     safe: { top: 0.1, bottom: -1 + (2 * 215) / Math.max(1, height), left: -0.9, right: 0.9 },
