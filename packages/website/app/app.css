@@ -6,8 +6,7 @@
 
 @custom-variant dark (&:is(.dark *, html:has(.wow) *));
 
-/* Fonts: self-hosted @fontsource Be Vietnam Pro (UI, imported in app/root.tsx); the alley adds Bungee and JetBrains
-   Mono (components/alley/hem.tsx). */
+/* Fonts: self-hosted @fontsource Be Vietnam Pro (UI, imported in app/root.tsx). */
 :root {
   --font-ui: "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif;
 }
