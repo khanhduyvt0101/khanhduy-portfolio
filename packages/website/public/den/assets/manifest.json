@@ -2,7 +2,6 @@
   "source": "Codex stills, fable-spec-v3 section 4",
   "files": [
     "d1-walnut.avif",
-    "d1-walnut.webp",
     "e1-lofihood.webp",
     "e2-cafesignal.webp",
     "e3-campuscue.webp",
@@ -12,11 +11,9 @@
     "e7-commentvia.webp",
     "w1-houses.webp",
     "w1-skyline.avif",
-    "w1-skyline.webp",
     "w1-wires.webp",
     "w2-houses.webp",
     "w2-skyline.avif",
-    "w2-skyline.webp",
     "w2-wires.webp"
   ]
 }
