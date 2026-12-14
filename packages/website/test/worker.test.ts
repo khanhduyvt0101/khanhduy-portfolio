@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { loader as llms } from "~/app/routes/llms-txt.ts";
+import { isMachineTwin, noindexTwins } from "~/lib/seo.ts";
 import { apexRedirect, contentSecurityPolicy, withSecurityHeaders } from "~/workers/app.ts";
 
 /** Essential flow: every old URL keeps working: apex and /index.html redirect to the canonical www page. */
@@ -54,4 +56,49 @@ test("the CSP lets the page reach the watch ingest from production only, and the
   expect(contentSecurityPolicy({ APP_ENV: "production" })).toContain("frame-src https://support.khanhduy.com");
   const redirect = apexRedirect(new Request("https://khanhduy.com/"));
   expect(redirect?.headers.get("x-frame-options")).toBe("DENY");
+});
+
+/** Essential flow: search engines index the home page and real pages, never the machine twins (kit 0.2.0 note). */
+test("machine twins leave with X-Robots-Tag noindex; the home page, real pages, robots.txt and sitemaps do not", async () => {
+  const site = "https://www.khanhduy.com";
+  // The Worker's last two steps on production, as in `workers/app.ts`.
+  const served = (path: string, response: Response) =>
+    noindexTwins(new Request(`${site}${path}`), withSecurityHeaders(response, { APP_ENV: "production" }));
+  const html = () => new Response("<html>", { headers: { "content-type": "text/html; charset=utf-8" } });
+  for (const path of [
+    "/",
+    "/touch",
+    "/go/lofihood",
+    "/no-such-page",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/sitemap-en.xml",
+  ]) {
+    expect(isMachineTwin(path)).toBe(false);
+    expect(served(path, html()).headers.get("x-robots-tag")).toBeNull();
+  }
+  for (const path of [
+    "/llms.txt",
+    "/llms-full.txt",
+    "/docs/a.md",
+    "/blog/rss.xml",
+    "/atom.xml",
+    "/feed.json",
+    "/__manifest",
+  ]) {
+    expect(isMachineTwin(path)).toBe(true);
+    expect(served(path, new Response("x")).headers.get("x-robots-tag")).toBe("noindex");
+  }
+  // The real llms.txt route: body, type and security headers are kept.
+  const twin = served("/llms.txt", llms());
+  expect(twin.headers.get("x-robots-tag")).toBe("noindex");
+  expect(twin.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(twin.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(await twin.text()).toContain("# Khanh Duy");
+  // A preview keeps its stricter header; a twin never downgrades it.
+  const preview = noindexTwins(
+    new Request(`${site}/llms.txt`),
+    withSecurityHeaders(new Response("x"), { APP_ENV: "preview" }),
+  );
+  expect(preview.headers.get("x-robots-tag")).toBe("noindex, nofollow");
 });
