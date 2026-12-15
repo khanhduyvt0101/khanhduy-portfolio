@@ -22,8 +22,8 @@ nobody has to; the owner hears only about money, identity, legal, destructive or
    A `red base` task: the base branch fails its own gate, so other changes wait parked. Find the commit that broke
    it, fix the base here (your change lands through its own gate and merge), and name the parked job in `rerun`.
 4. An owner-only step (money; identity: only the owner himself passes it, his passkey/biometric prompt, his personal
-   account, ID documents; legal; destructive; device: his hands on a machine, e.g. a macOS privacy permission
-   switch): prepare everything, change nothing for that step, and put it in `action` as
+   account, ID documents; legal; destructive; device: his hands on a machine, e.g. a cable, a phone tap): prepare
+   everything, change nothing for that step, and put it in `action` as
    `needs: owner(<category>) <the one step, with its exact clicks>`. Not owner steps, do them yourself: a login,
    password, 2FA/TOTP, SMS or email code of a team account whose credentials the host documents (password manager,
    company phone, team mailbox), a scoped token or key created in a team console (least scope, an expiry, stored
@@ -31,6 +31,12 @@ nobody has to; the owner hears only about money, identity, legal, destructive or
    "2FA asked" is a task for you, not a reason to stop. A form or button the signed-in team session can submit (a
    store application, an appeal) is not one either: do it, also when the ask or a product doc says the account
    holder must.
+   A macOS privacy switch or consent dialog (Accessibility, Screen Recording, "wants to control") on a machine whose
+   screen the host documents a way to drive (screenshot + click tool): do it first: open the exact Settings pane,
+   add the app by its path, flip the switch from a screenshot, then prove it with the check that needed it. If an
+   auth sheet asks for the Mac's login password, never type it yourself: hand the exact task to the agent the host
+   documents on that Mac (it fills the password from the vault). Tag it `owner(device)` only when that agent reports
+   it cannot, or it asks for Touch ID or a passkey (say what you tried).
 5. Write `.autopilot/result.json`:
    `{"summary": "...", "action": "<owner step, or what you could not do, or empty>", "done": ["<task run id>", ...],
    "rerun": ["<job id>", ...]}`. `done` lists every task you settled; a task you did not settle comes back to the

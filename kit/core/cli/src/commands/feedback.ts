@@ -142,12 +142,22 @@ async function list(ctx: Ctx, root: string, config: FeedbackConfig): Promise<Res
   const byId = new Map((server ?? []).map((item) => [item.id, item]));
   const items = [
     ...queued(root).map((item) => ({ id: item.id, kind: item.kind, title: item.title, status: "queued" })),
-    ...local.map((entry) => ({ ...entry, status: byId.get(entry.id)?.status ?? entry.status })),
+    ...local.map((entry) => {
+      const remote = byId.get(entry.id);
+      return { ...entry, status: remote?.status ?? entry.status, note: remote?.note };
+    }),
     ...(server ?? []).filter((item) => !local.some((entry) => entry.id === item.id)),
   ];
-  const lines = items.map(
-    (item) => `${(item.status ?? "unknown").padEnd(12)} ${item.kind ?? ""} ${item.id}  ${item.title ?? ""}`,
-  );
+  const lines = items.map((item) => {
+    const header = `${(item.status ?? "unknown").padEnd(12)} ${item.kind ?? ""} ${item.id}  ${item.title ?? ""}`;
+    const note = "note" in item ? item.note : undefined;
+    // Keep multiline notes visibly part of the preceding report, not terminal control commands.
+    const display = note
+      ?.split(/\r?\n/)
+      .map((line) => line.replace(/\p{Cc}/gu, ""))
+      .join("\n  ");
+    return display ? `${header}\n  Note: ${display}` : header;
+  });
   return ok(
     { items, server: server !== null, retried: flushed(retried) },
     [

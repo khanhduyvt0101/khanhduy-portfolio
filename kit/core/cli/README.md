@@ -106,7 +106,8 @@ values of 12+ characters (the key among them) are redacted from title, body and 
 `kit doctor --support` (already scrubbed), prints everything first and sends only with `--yes` (exit 4 before).
 Unreachable, 429 or 5xx: the item waits in `.kit/feedback-outbox/` (git-ignored, no key) and every later `kit
 feedback` run sends it first. Exit 10 no key, 11 key refused (401/403). `kit feedback list` merges the local log with
-the server's `GET <url>` `{ items: [{ id, status, ... }] }`; `flush` only retries. Wire contract: `src/feedback.ts`.
+the server's `GET <url>` `{ items: [{ id, status, note?, ... }] }`. An explicit public `note` appears in text and
+JSON and is not written to the local log; `flush` only retries. Wire contract: `src/feedback.ts`.
 
 ## Managed parts
 

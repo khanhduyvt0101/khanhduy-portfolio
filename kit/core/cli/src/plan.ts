@@ -90,16 +90,28 @@ function planFiles(root: string, manifest: Manifest, kit: Kit, modules: string[]
   return files;
 }
 
-function classify(change: Change, manifest: Manifest, files: PlannedFile[], managed: ManagedItem[]) {
+function classify(
+  change: Change,
+  manifest: Manifest,
+  files: PlannedFile[],
+  managed: ManagedItem[],
+  patchNotes: boolean,
+  replacedPlatforms: ReadonlySet<string>,
+) {
   const installedPlatforms = change.platforms.filter((id) => manifest.platforms[id]);
   const needsAgent = (modules: string[]) => files.some((f) => f.action === "agent" && modules.includes(f.module));
   const decide = (): [ChangeAction, string] => {
+    const replaced = change.platforms.filter((id) => replacedPlatforms.has(id) && !manifest.platforms[id]);
+    if (replaced.length) return ["agent", `review the intent for replaced platforms: ${replaced.join(", ")}`];
     if (change.class === "platform" && change.optIn && installedPlatforms.length === 0)
       return ["optional", `opt-in: kit add platform ${change.platforms[0] ?? "<id>"}`];
     if (change.platforms.length && installedPlatforms.length === 0)
       return ["not-applicable", `platform not installed: ${change.platforms.join(", ")}`];
     if (change.class === "core") {
-      const installed = change.modules.filter((id) => manifest.modules[id]);
+      // Commit-based patch notes also cover modules the same update is about to install.
+      const installed = change.modules.filter(
+        (id) => manifest.modules[id] || (patchNotes && files.some((file) => file.module === id && file.hash !== null)),
+      );
       if (change.modules.length && installed.length === 0)
         return ["not-applicable", `module not installed: ${change.modules.join(", ")}`];
       return needsAgent(installed)
@@ -160,7 +172,7 @@ function patchNotesAt(kit: Kit, installed: Manifest["kit"], baseline: string): S
 }
 
 /** Everything `kit update` needs to know, computed without writing anything. */
-export function buildPlan(root: string, manifest: Manifest, kit: Kit): Plan {
+export function buildPlan(root: string, manifest: Manifest, kit: Kit, replacedPlatforms: string[] = []): Plan {
   const from = manifest.kit.version;
   const releases = versionsBetween(subdirs(join(kit.root, "releases")), from, kit.version);
   const required = Object.keys(manifest.platforms).flatMap((id) => {
@@ -189,10 +201,18 @@ export function buildPlan(root: string, manifest: Manifest, kit: Kit): Plan {
     baselineNotes ??= readReleaseNotes(kit.root, baseline);
     if (baselineNotes.some((n) => !known?.has(n.id))) releases.unshift(baseline);
   }
+  const replaced = new Set(replacedPlatforms);
   const changes = releases.flatMap((release) =>
     ((release === baseline ? baselineNotes : undefined) ?? readReleaseNotes(kit.root, release))
       .filter((change) => !done.has(change.id) && !(release === baseline && known?.has(change.id)))
-      .map((change) => ({ ...change, release, ...classify(change, manifest, files, managed) })),
+      .map((change) =>
+        kit.patchNotesByCommit ? { ...change, modules: change.modules.map((id) => id.replace(/^core\//, "")) } : change,
+      )
+      .map((change) => ({
+        ...change,
+        release,
+        ...classify(change, manifest, files, managed, kit.patchNotesByCommit === true, replaced),
+      })),
   );
   return { from, to: kit.version, releases, changes, files, managed, modules };
 }

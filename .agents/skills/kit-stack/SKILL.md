@@ -76,6 +76,10 @@ apply the new default's change notes and drop your own copy where the default no
 If a core module is no longer used (for example `kit/core/cashbook`), say so on the same line; do not delete the
 module's files unless the user asks, since a deleted core file is reported as drift.
 
+If the product implements a platform without a Kit pack, opt into manual review for its notes by listing the pack
+ID in `kit.config.ts` under `update.replacedPlatforms`. The Kit does not add the pack or guess whether its intent
+applies. To correct a note that an earlier update already skipped, opt into `update.reviseSkippedNotes`.
+
 On the next `kit update --plan --json`, for each change note:
 
 - It names a layer you swapped and only fixes the default provider's code: `kit update --skip <id> --reason

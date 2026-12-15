@@ -10,7 +10,7 @@ import { parseArgs } from "./src/args.ts";
 import { feedback, feedbackIo } from "./src/commands/feedback.ts";
 import type { Ctx } from "./src/ctx.ts";
 import { OUTBOX_DIR } from "./src/feedback.ts";
-import { fail, KitError, type Result } from "./src/result.ts";
+import { fail, KitError, type Result, toJson } from "./src/result.ts";
 import { type Schema, validate } from "./src/validate.ts";
 
 const KEY = "LK-TEST-0123456789-abcdef";
@@ -179,12 +179,38 @@ test("offline: queued in the outbox, retried and sent on the next run; list merg
   expect(seen.map((s) => s.body?.body)).toEqual(["first", "second"]);
   expect(existsSync(join(root, OUTBOX_DIR, `${queuedId}.json`))).toBe(false);
 
-  answer = () => Response.json({ items: [{ id: queuedId, kind: "bug", title: "kit update fails", status: "closed" }] });
+  answer = () =>
+    Response.json({
+      items: [
+        {
+          id: queuedId,
+          kind: "bug",
+          title: "kit update fails",
+          status: "closed",
+          note: "Try the new version.",
+          events: ["internal"],
+        },
+        {
+          id: "another-install",
+          kind: "question",
+          status: "triaged",
+          note: "See the guide.\nNext step.",
+          events: ["internal"],
+        },
+      ],
+    });
   const listed = await feedback(ctx("list", "--dir", root));
-  const items = listed.data.items as { id: string; status: string }[];
-  expect(items.map((i) => [i.id === queuedId, i.status])).toEqual([
-    [true, "closed"],
-    [false, "new"],
+  const json = toJson(listed);
+  const items = JSON.parse(json).data.items as { id: string; status: string; note?: string }[];
+  expect(items.map(({ id, status, note }) => [id, status, note])).toEqual([
+    [queuedId, "closed", "Try the new version."],
+    [String(second.data.id), "new", undefined],
+    ["another-install", "triaged", "See the guide.\nNext step."],
   ]);
+  expect(listed.human).toContain("\n  Note: Try the new version.");
+  expect(listed.human).toContain("\n  Note: See the guide.\n  Next step.");
+  expect(json).not.toContain('"events"');
+  expect(listed.human).not.toContain("internal");
+  expect(readFileSync(join(root, OUTBOX_DIR, "sent.jsonl"), "utf8")).not.toContain("Try the new version.");
   expect(seen.at(-1)?.key).toBe(KEY);
 });

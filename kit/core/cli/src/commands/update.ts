@@ -265,7 +265,14 @@ function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
 }
 
 /** `--done <id>` / `--skip <id> --reason <text>`: close a change the script could not apply. */
-function resolveChange(ctx: Ctx, root: string, manifest: Manifest, id: string, skip: boolean): Result {
+function resolveChange(
+  ctx: Ctx,
+  root: string,
+  manifest: Manifest,
+  id: string,
+  skip: boolean,
+  reviseSkipped: boolean,
+): Result {
   const pending = tryReadJson<Pending>(join(root, PENDING));
   const change = pending?.changes.find((c) => c.id === id);
   // A merged file that no open change covers (a re-sync, or a file changed without a note) is closed by its path.
@@ -278,6 +285,18 @@ function resolveChange(ctx: Ctx, root: string, manifest: Manifest, id: string, s
     return ok({ id, recorded: "merged", remaining: pending.files.map((f) => f.path) }, `${id} closed; ${open} pending`);
   }
   if (!pending || !change) {
+    if (reviseSkipped && Object.hasOwn(manifest.changes.skipped, id)) {
+      const reason = str(ctx.args, "reason");
+      if (skip && !reason) throw new KitError("--skip needs --reason <text>");
+      if (skip) manifest.changes.skipped[id] = reason ?? "";
+      else {
+        delete manifest.changes.skipped[id];
+        if (!manifest.changes.applied.includes(id)) manifest.changes.applied.push(id);
+      }
+      if (!ctx.dryRun) saveManifest(root, manifest);
+      const recorded = skip ? "skipped" : "applied";
+      return ok({ id, recorded }, `${id} recorded as ${recorded}`);
+    }
     if (manifest.changes.applied.includes(id) || id in manifest.changes.skipped)
       return ok({ id, already: true }, `${id} is already recorded`);
     throw new KitError(`${id} is not a pending change`, 1, { pending: pending?.changes.map((c) => c.id) ?? [] });
@@ -381,7 +400,17 @@ export async function update(ctx: Ctx): Promise<Result> {
   if (process.env[REEXEC] !== "1") await requireLicense(root, manifest.kit.license ?? null, ctx.offline);
   const done = str(ctx.args, "done");
   const skip = str(ctx.args, "skip");
-  if (done || skip) return resolveChange(ctx, root, manifest, done ?? skip ?? "", Boolean(skip));
+  if (done || skip) {
+    const { config } = await loadConfig(root);
+    return resolveChange(
+      ctx,
+      root,
+      manifest,
+      done ?? skip ?? "",
+      Boolean(skip),
+      config.update?.reviseSkippedNotes === true,
+    );
+  }
   const wantsApply = ctx.args.flags["apply-pristine"] === true;
   if (!wantsApply && ctx.args.flags.plan !== true)
     throw new KitError(
@@ -396,7 +425,8 @@ export async function update(ctx: Ctx): Promise<Result> {
   if (kindRenamed && writes) saveManifest(root, manifest);
   const migrated = kindRenamed ? ["kind: hq -> platform"] : undefined;
   // The company block comes from the platform repo, so it is refreshed even when the kit itself is up to date.
-  const company = companyBlock(root, (await loadConfig(root)).config, writes);
+  const { config } = await loadConfig(root);
+  const company = companyBlock(root, config, writes);
   const withCompany = (result: Result): Result => ({
     ...result,
     data: { ...result.data, company, ...(migrated ? { migrated } : {}) },
@@ -407,7 +437,7 @@ export async function update(ctx: Ctx): Promise<Result> {
     const result = upToDate(manifest);
     return withCompany(normalized.length ? { ...result, data: { ...result.data, normalized } } : result);
   }
-  const plan = buildPlan(root, manifest, kit);
+  const plan = buildPlan(root, manifest, kit, config.update?.replacedPlatforms);
   const merge = threeWay(ctx, root, manifest, kit, plan);
   if (!wantsApply || ctx.dryRun) return withCompany(planResult(plan, merge, wantsApply));
   const human = plan.changes.filter((c) => c.action === "human");

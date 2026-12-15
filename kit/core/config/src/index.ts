@@ -153,6 +153,12 @@ export interface KitConfig {
   };
   /** How production releases move users to a new build: one method per product, read by the pack's deploy script. */
   release?: { discord?: DiscordRelease };
+  update?: {
+    /** Kit platforms this repo implements itself without their pack. Route their change notes for manual review. */
+    replacedPlatforms?: string[];
+    /** Allow --done and --skip to revise previously skipped change notes. Off by default. */
+    reviseSkippedNotes?: boolean;
+  };
   doctor?: {
     /** Warn when the running Bun does not match the exact Bun pin in package.json. Off by default. */
     checkBunVersion?: boolean;
