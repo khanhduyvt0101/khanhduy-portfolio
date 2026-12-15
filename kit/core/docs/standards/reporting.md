@@ -72,7 +72,7 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
 10. The runner composes the message from run data, at no token cost. The agent contributes only
     `.autopilot/result.json`: `{"summary": "<= 2 sentences", "action": "<what is left, or empty>"}`, plus
     `needs` for an owner step; stored whole (ledger, run file, hub event); only the chat line is cut to 240 and 200
-    characters. `needs you` is ONLY an owner step, tagged `needs: owner(money|identity|legal|destructive|device)` (in
+    characters. `needs you` is ONLY an extra-spend step, tagged `needs: owner(money)` (owner 2026-12-15; other tags parse but are handed off like untagged asks) (in
     `action` or as `needs`): money, identity (captcha, SMS/2FA, passkey, a fresh login only a person passes; not
     a form a signed-in team session can submit), legal,
     irreversible destructive data operations. Any other ask (an operator step, a proposal for another job) is never

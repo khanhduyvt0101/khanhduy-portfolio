@@ -6,6 +6,7 @@ import type { FeedbackConfig } from "./feedback.ts";
 import { hashFile, readJson, tryReadJson, writeJson } from "./fsx.ts";
 import type { LicenseConfig } from "./license.ts";
 import { KitError } from "./result.ts";
+import type { IncludedToolKeysConfig } from "./tools/keys.ts";
 import { type Schema, validate } from "./validate.ts";
 
 export interface ProductInfo {
@@ -33,6 +34,8 @@ export interface Manifest {
     upstreamChosen?: true;
     /** Set only by a kit whose `kit.json` configures feedback (feedback.ts). */
     feedback?: FeedbackConfig;
+    /** Set only by a kit whose `kit.json` names a server for included tool keys (tools/keys.ts). */
+    includedToolKeys?: IncludedToolKeysConfig;
     /** Set only by a kit whose `kit.json` names a latest-release URL (latest-release.ts). */
     latestReleaseUrl?: string;
     /** `false`: the owner turned the update check off (`kit update --update-check off`); kept across updates. */

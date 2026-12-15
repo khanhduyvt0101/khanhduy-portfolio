@@ -1,17 +1,32 @@
 /**
- * `kit tools list | add <name> [--key <licence>] | doctor [name]`: installs and checks the tools in
+ * `kit tools list | add <name> [--key-stdin] | doctor [name]`: installs and checks the tools in
  * tools/catalog.ts (docs/INCLUDED-TOOLS.md) for the agent in use. Every step is safe to repeat: what is there
- * already is skipped. Licence keys come from `--key` or the tool's environment variable and never reach output.
+ * already is skipped. Licence keys come from `--key-stdin`/`--key`, the tool's environment variable or, when the edition configures
+ * `includedToolKeys`, the kit licence server (tools/keys.ts); they never reach output. Doctor says where it came from.
  */
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { bool, str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
+import { selfKitRoot } from "../kitsource.ts";
 import { actionRequired, EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { TOOLS, type Tool } from "../tools/catalog.ts";
+import {
+  fetchIncludedKey,
+  type IncludedToolKeysConfig,
+  includedToolKeysFor,
+  type KeyLookup,
+  type KeyServer,
+  type KeySource,
+  keySourceOf,
+  recordKeySource,
+  SOURCE_WORDS,
+} from "../tools/keys.ts";
 import { agentsFor, type Check, realDeps, type Step, scrub, type ToolDeps } from "../tools/lib.ts";
+import { licenseAt } from "./license.ts";
 
 const USAGE =
-  "usage: kit tools list | add <name> [--key <licence>] [--agent claude|codex|all|none] [--no-service] | doctor [name]";
+  "usage: kit tools list | add <name> [--key-stdin] [--agent claude|codex|all|none] [--no-service] | doctor [name]";
 
 function pick(name: string | undefined): Tool {
   const tool = TOOLS.find((t) => t.name === name);
@@ -32,9 +47,27 @@ const mark: Record<string, string> = {
 const lines = (rows: (Step | Check)[]) =>
   rows.map((r) => `  ${mark[r.status]} ${r.id}: ${r.detail}${"fix" in r && r.fix ? `\n         fix: ${r.fix}` : ""}`);
 
+/** The edition's key server for `root` (a product's manifest, a kit checkout), else the kit this CLI runs from. */
+function keyServerFor(start: string): IncludedToolKeysConfig | null {
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".kit", "manifest.json")) || existsSync(join(dir, "kit.json")))
+      return includedToolKeysFor(dir);
+    if (dir === dirname(dir)) break;
+  }
+  const self = selfKitRoot();
+  return self ? includedToolKeysFor(self) : null;
+}
+
+/** The key server with the licence server it must share an origin with (tools/keys.ts `keyServerProblem`). */
+function keyServerAt(ctx: Ctx, cwd: string): KeyServer | null {
+  const config = keyServerFor(cwd);
+  return config ? { url: config.url, licenceUrl: licenseAt(ctx.args).config?.validateUrl ?? null } : null;
+}
+
 export async function tools(
   ctx: Ctx,
   deps: ToolDeps = realDeps(resolve(str(ctx.args, "dir") ?? process.cwd())),
+  keyServer: KeyServer | null = keyServerAt(ctx, deps.cwd),
 ): Promise<Result> {
   const [sub, name] = ctx.args.positionals;
   if (sub === "list") {
@@ -70,7 +103,15 @@ export async function tools(
         ? actionRequired(support.why ?? "", data, [], EXIT.human)
         : ok(data, `${tool.name}: skipped: ${support.why}`);
     }
-    const key = str(ctx.args, "key") ?? deps.env[tool.keyEnv] ?? undefined;
+    const flag = bool(ctx.args, "key-stdin")
+      ? (await deps.readStdin()).split("\n")[0]?.trim() || undefined
+      : str(ctx.args, "key");
+    const envKey = deps.env[tool.keyEnv]?.trim() || undefined;
+    const given: KeyLookup | null = flag
+      ? { key: flag, source: "flag" }
+      : envKey
+        ? { key: envKey, source: "env" }
+        : null;
     let agents: ReturnType<typeof agentsFor>;
     try {
       agents = agentsFor(deps, str(ctx.args, "agent"));
@@ -79,12 +120,41 @@ export async function tools(
     }
     if (ctx.dryRun)
       return ok(
-        { tool: tool.name, agents, key: key ? "set" : "missing", installed: tool.installed(deps) },
+        {
+          tool: tool.name,
+          agents,
+          key: given ? "set" : keyServer ? "from the kit licence server" : "missing",
+          installed: tool.installed(deps),
+        },
         `would install ${tool.name} for ${agents.join(", ") || "no agent"}`,
       );
-    const steps = (
-      await tool.add(deps, { key, noService: bool(ctx.args, "no-service"), agents, inherit: !ctx.json })
-    ).map((s) => ({ ...s, detail: scrub(s.detail, key) }));
+    // Looked up only when the tool is not licensed yet; a fetched key is scrubbed from the output like a given one.
+    const seen: { used?: KeyLookup } = {};
+    const lookup = async (): Promise<KeyLookup> => {
+      seen.used =
+        given ??
+        (keyServer
+          ? await fetchIncludedKey(deps, keyServer, tool)
+          : {
+              why: `no licence key: set ${tool.keyEnv} (from the purchase) and run this again; the free tier works meanwhile`,
+            });
+      return seen.used;
+    };
+    const raw = await tool.add(deps, {
+      key: lookup,
+      noService: bool(ctx.args, "no-service"),
+      agents,
+      inherit: !ctx.json,
+    });
+    const used = seen.used;
+    const secret = used?.key;
+    const steps = raw.map((s) => ({ ...s, detail: scrub(s.detail, secret) }));
+    const licence = steps.find((s) => s.id === "licence");
+    const source: KeySource | null = used?.key !== undefined ? used.source : null;
+    if (licence?.status === "done" && source) {
+      recordKeySource(deps, tool.name, source);
+      licence.detail = `${licence.detail}; key ${SOURCE_WORDS[source]}`;
+    }
     const data = {
       tool: tool.name,
       agents,
@@ -134,6 +204,13 @@ export async function tools(
         continue;
       }
       const checks = await t.doctor(deps);
+      const from = keySourceOf(deps, t.name);
+      if (from)
+        checks.push({
+          id: "key-source",
+          status: "pass",
+          detail: `licence key ${SOURCE_WORDS[from.source]}, activated ${from.at.slice(0, 10)}`,
+        });
       report.push({ tool: t.name, installed: t.installed(deps), ok: checks.every((c) => c.status !== "fail"), checks });
     }
     const human = report.flatMap((r) => [`${r.tool}:`, ...lines(r.checks)]).join("\n");

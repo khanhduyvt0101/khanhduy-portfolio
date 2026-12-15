@@ -109,6 +109,21 @@ test("health: a 2xx answer without a version field passes; a wrong version or re
       release === "abc",
     );
   }
+  // no version field: another release answering a pinned probe counts as the other version (retried, bounded)
+  expect(
+    await checkHealth("https://x.example/healthz", {
+      version: "v2",
+      worker: "w",
+      release: "abc",
+      fetch: answer(200, { ok: true, release: "old" }),
+    }),
+  ).toEqual({ ok: false, detail: "release old (expected abc)", otherVersion: "release old" });
+  expect(
+    await checkHealth("https://x.example/healthz", {
+      release: "abc",
+      fetch: answer(200, { ok: true, release: "old" }),
+    }),
+  ).toEqual({ ok: false, detail: "release old (expected abc)" });
   expect(
     (await checkHealth("https://x.example/healthz", { fetch: answer(200, { ok: false, checks: { db: false } }) })).ok,
   ).toBe(false);

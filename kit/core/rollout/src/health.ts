@@ -50,11 +50,16 @@ export async function checkHealth(url: string, options: HealthOptions = {}): Pro
     if (options.version && typeof version === "string" && version && version !== options.version)
       return { ok: false, detail: `version ${version} answered (expected ${options.version})`, otherVersion: version };
     const release = field(body, "release");
-    if (options.release && release !== options.release)
-      return {
-        ok: false,
-        detail: `release ${typeof release === "string" ? release : "missing"} (expected ${options.release})`,
-      };
+    if (options.release && release !== options.release) {
+      const detail = `release ${typeof release === "string" ? release : "missing"} (expected ${options.release})`;
+      // A pinned probe whose body names no version cannot tell "the pin has not reached this location yet" from "the
+      // new version reports the wrong release": another release string answering a pinned request is treated as the
+      // other version answering, so the bounded pinned retry asks again before rolling back (a release that keeps
+      // reporting the wrong string still fails after the retries).
+      return options.version && !version && typeof release === "string" && release
+        ? { ok: false, detail, otherVersion: `release ${release}` }
+        : { ok: false, detail };
+    }
     const proof = typeof version === "string" && version ? `version ${version}` : "no version field";
     return {
       ok: true,

@@ -50,6 +50,9 @@
   console request) is not identity: do it with honest answers, even where a product doc says to ask; fix that doc
   line. Prepare everything else, change nothing for that step, and tag it in `action`:
   `needs: owner(money|identity|legal|destructive|device) <the one decision or step, with its exact clicks>`.
+  Owner 2026-12-15: only `owner(money)` (extra spend) waits for him; every other tag is handed to the follow-up job.
+  Outreach mail/DMs and public posts are never his to approve: check them against the job's quality gate (brand
+  facts, honest, personalised, daily cap, unsubscribe line for mail, the product's team mailbox), send and log them.
 - A check on a real phone, watch or other device is never an owner step, `device` included. Run it on a Simulator or
   emulator (the host's build lanes) whenever that proves the same thing: install, in-place upgrade from the store
   build, data kept, events/analytics, UI flows. A check only real hardware can make (camera, NFC, Bluetooth, real

@@ -143,3 +143,22 @@ export function retryMinute(product: string): number {
   for (const c of product) h = (h * 31 + c.charCodeAt(0)) % 30;
   return h;
 }
+
+/** Interruptions by the agent host in a row (`interrupted`) a job is started again for; then it fails. */
+export const INTERRUPT_MAX = 3;
+const interruptPath = (s: Settings, job: string) => join(dir(s), `${s.product}.${job}.interrupted`);
+
+/** Counts one more interruption of `job` in a row; returns the count including this one. */
+export function noteInterrupted(s: Settings, job: string): number {
+  let n = 0;
+  try {
+    n = Number(readFileSync(interruptPath(s, job), "utf8")) || 0;
+  } catch {}
+  mkdirSync(dir(s), { recursive: true });
+  writeAtomic(interruptPath(s, job), String(n + 1));
+  return n + 1;
+}
+
+export function clearInterrupted(s: Settings, job: string): void {
+  rmSync(interruptPath(s, job), { force: true });
+}

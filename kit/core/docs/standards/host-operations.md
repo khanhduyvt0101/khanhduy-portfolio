@@ -61,6 +61,9 @@ is the common case). Machine choice: `hosts.md`. Procedure: the `kit-host-ops` s
    sender.
    Why: hand-typed scheduler entries drift from the repo, and per-product senders bypass the owner's report rules.
    Check: `kit-fleet check` prints `no drift`; every `kit.config.ts` names the same report sink command.
+   With fleet lanes (`lanes` in the host config) the scheduler holds 8 fleet jobs; a product moves lane by lane only
+   through `kit-fleet migrate` (shadow, then cut-over after a clean shadow diff); old jobs stay paused 7 days, then
+   `kit-fleet purge-old` deletes them. The agent host restarts only through `kit-gateway-guard` (no run in flight).
 
 10. Hosted AI models (text, image, speech, embeddings) MUST be checked weekly against the vendor's retirement dates: a
     job in the platform repo lists every model any product called in the last two weeks, read from the vendor's own

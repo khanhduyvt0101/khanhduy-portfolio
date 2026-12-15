@@ -15,11 +15,14 @@ import { askOf, environmentalText } from "./asks.ts";
 import {
   clearBusy,
   clearInfra,
+  clearInterrupted,
   clearParked,
   dueRetries,
   INFRA_GRACE_MS,
+  INTERRUPT_MAX,
   noteBusy,
   noteInfra,
+  noteInterrupted,
   noteParked,
   RETRY_EVERY_MS,
   RETRY_FOR_MS,
@@ -39,6 +42,7 @@ import {
   settle,
   shippedProof,
   type Task,
+  toDigest,
   UNMERGED_FAILURES,
 } from "./followup.ts";
 import {
@@ -132,7 +136,7 @@ const MAX_FIX_ROUNDS = 2;
 const leaseWaitS = () => Number(process.env.KIT_AUTOPILOT_LEASE_WAIT_S ?? 60);
 const realLeaseClock = { now: Date.now, sleep: (ms: number) => Bun.sleep(ms) };
 /** Outcomes after which an unworked urgent claim is given back to watch instead of marked `blocked`. */
-const GIVE_BACK = new Set(["quota", "paused", "timeout", "killed"]);
+const GIVE_BACK = new Set(["quota", "paused", "timeout", "killed", "interrupted"]);
 
 /** What a dry run shows besides the prompt: the precheck, deploy and verify a real run would use. */
 function dryRunSteps(job: Job): NonNullable<RunResult["steps"]> {
@@ -199,6 +203,16 @@ export function gateBudgetS(job: Job, deadline: number, now = Date.now()): numbe
   const verify = job.deploy ? (job.verify?.timeoutS ?? 300) : 0;
   const left = Math.floor((deadline - now) / 1000);
   return Math.max(GATE_FLOOR_S, left - LAND_RESERVE_S - deploy - verify);
+}
+
+/**
+ * The agent host itself went down under a session (a gateway restart): exit 130 (SIGINT) or its shutdown notice in
+ * the output. Transient (`interrupted`): retried, never counted as the job's failure.
+ */
+export function interruptedByHost(code: number, output: string): boolean {
+  return (
+    code === 130 || (code !== 0 && /gateway shutting down|turn was interrupted and will not be run again/i.test(output))
+  );
 }
 
 const exitOf = (status: RunStatus, outcome: string): number => {
@@ -278,6 +292,8 @@ export async function runJob(s: Settings, jobId: string, o: RunOptions = {}): Pr
 
 async function runAndCheckIn(s: Settings, jobId: string, o: RunOptions, interrupt: AbortSignal): Promise<RunResult> {
   const r = await startJob(s, jobId, o, interrupt);
+  // any end but another interruption closes an interruption streak (busy-retry.ts noteInterrupted)
+  if (r.outcome !== "interrupted") clearInterrupted(s, jobId);
   // One place that says why the last start of each job did what it did, skips included (`autopilot status`).
   if (r.outcome !== "dry_run") {
     const last = {
@@ -434,6 +450,11 @@ export function releasePending(stdout: string): string | null {
   return why ? why.slice(0, 300) : null;
 }
 
+/** A precheck's `KIT_URGENT_ISSUE: <ID>` line (`urgent-precheck.ts`): the issue the run claims first. */
+export function urgentIssueOf(stdout: string): string | null {
+  return /^KIT_URGENT_ISSUE:[ \t]*([A-Za-z][A-Za-z0-9_-]*-\d+)[ \t]*$/m.exec(stdout)?.[1] ?? null;
+}
+
 async function prepare(
   s: Settings,
   job: Job,
@@ -444,7 +465,14 @@ async function prepare(
     interrupt,
     leaseClock,
     resume,
-  }: { exec: Exec; interrupt: AbortSignal; leaseClock: typeof realLeaseClock; resume?: boolean },
+    issue,
+  }: {
+    exec: Exec;
+    interrupt: AbortSignal;
+    leaseClock: typeof realLeaseClock;
+    resume?: boolean;
+    issue?: string | null;
+  },
 ) {
   interrupt.throwIfAborted();
   if (s.dailyBudgetUsd !== null) {
@@ -460,9 +488,12 @@ async function prepare(
   let pending: string | null = null;
   /** The precheck's `KIT_UNTRUSTED_FLAGGED:` line: outsiders' reports the guard flagged (untrusted.ts). */
   let flagged: string[] = [];
+  /** The precheck's `KIT_URGENT_ISSUE:` line: the urgent issue it found worth a session (real user, under the cap). */
+  let urgentIssue: string | null = null;
   // a resumed run finishes an earlier change: the precheck's input was used up by that run
   if (job.precheck && !resume) {
-    const facts = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
+    const facts: Record<string, string> = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
+    if (issue) facts.KIT_ISSUE = issue;
     const check = await exec(shell(job.precheck), { cwd: s.repoDir, env: facts, timeoutS: 120 });
     if (check.code === 0 || check.code === 1) clearInfra(s, job.id); // the precheck could tell: no infra episode
     if (check.code === 1) {
@@ -472,6 +503,7 @@ async function prepare(
     if (check.code === 0) {
       pending = releasePending(check.stdout);
       flagged = flaggedInput(check.stdout);
+      urgentIssue = urgentIssueOf(check.stdout);
     }
     if (check.code !== 0) {
       const said = (check.stderr || check.stdout).trim().slice(-200);
@@ -496,7 +528,7 @@ async function prepare(
     const lease = acquireLease(s, hold);
     if (lease) {
       clearBusy(s, job.id); // this start runs the job: an earlier busy start of it needs no retry any more
-      return { lease, pending, flagged };
+      return { lease, pending, flagged, urgentIssue };
     }
     if (!(leaseClock.now() < end))
       throw new Stop(
@@ -612,6 +644,10 @@ async function locked(
       const detail = `model quota (${a.quota}): agent starts paused until ${new Date(until).toISOString()}`;
       throw new Stop("skipped", "quota", detail);
     }
+    // The agent host shut down under the session (SIGINT = exit 130, or its own "shutting down" notice): transient,
+    // the run is started again by `autopilot retry` / the fleet queue, never a failure of the job.
+    if (interruptedByHost(a.code, a.output))
+      throw new Stop("skipped", "interrupted", `agent host shut down during the session (exit ${a.code})`);
     // Killed by a signal from outside (owner, host shutdown, out of memory): not the job's own failure.
     if (a.code > 128 && a.code < 160) throw new Stop("failed", "killed", `agent command killed (exit ${a.code})`);
     if (a.code !== 0) {
@@ -801,7 +837,7 @@ async function locked(
     }
     const issue =
       job.source === "watch-urgent" && watch && !resumed
-        ? await watch.claimUrgent(actorOf(s, job.id), c.issue).catch(() => null)
+        ? await watch.claimUrgent(actorOf(s, job.id), c.issue ?? prep.urgentIssue).catch(() => null)
         : null;
     if (issue) {
       claimed.add(issue.id);
@@ -1035,6 +1071,24 @@ async function locked(
     if (resumed && stop.outcome !== "base_red" && stop.outcome !== "gate_queue") clearParked(s, job.id);
     // A scheduled start held by a full machine is recorded and retried later the same day (`busy-retry.ts`); an urgent
     // start keeps its own path (the trigger's pending catch-up) and the follow-up job its 15-minute schedule.
+    // An agent host that shut down under the session: started again through the busy-retry path, at most
+    // INTERRUPT_MAX times in a row (a session that always ends that way is a real failure, not a restart).
+    if (stop.outcome === "interrupted" && !c.issue && !!job.schedule && job.kind !== "followup") {
+      const n = noteInterrupted(s, job.id);
+      const plan = n <= INTERRUPT_MAX ? noteBusy(s, job.id, runId) : null;
+      const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+      if (!plan) clearInterrupted(s, job.id);
+      stop =
+        plan?.retry === true
+          ? new Stop(
+              "skipped",
+              "interrupted",
+              `${stop.message}; started again at ${at(plan.at)} UTC (autopilot retry ${n})`,
+            )
+          : new Stop("failed", "interrupted", `${stop.message}; interrupted ${n} times in a row: not retried again`);
+      output = `${output}\n[runner] ${stop.message}`;
+    }
+
     const retried = stop.outcome === "busy" && !c.issue && !!job.schedule && job.kind !== "followup";
     if (retried) {
       const plan = noteBusy(s, job.id, runId);
@@ -1296,9 +1350,11 @@ async function followupPrep(
   deadline: number,
   flush: () => Promise<unknown>,
 ): Promise<Task[]> {
-  const { tasks, superseded } = openTasks(ledger, s);
+  const { tasks, superseded, digest } = openTasks(ledger, s);
   for (const r of superseded) closeOrSkip(ledger, s, r.run_id, `a newer run of ${r.job} tried again`);
-  if (superseded.length) await flush();
+  // fixes and asks of jobs that act on no real signal are the owner's digest, never an agent session (rule 18)
+  for (const t of digest) toDigest(ledger, s, t);
+  if (superseded.length || digest.length) await flush();
   const retries = tasks.filter((t) => t.type === "retry");
   for (const jobId of [...new Set(retries.map((t) => t.run.job))]) {
     const mine = retries.filter((t) => t.run.job === jobId);

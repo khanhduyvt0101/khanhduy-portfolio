@@ -2,12 +2,25 @@
 // fakes are real processes on a private PATH: an installer script served by a fake fetch, the tool binaries, a
 // ShowTake MCP server speaking JSON-RPC over stdio, and stand-ins for claude, hdiutil, spctl, ditto, sw_vers, open.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "./src/args.ts";
 import { tools } from "./src/commands/tools.ts";
 import type { Ctx } from "./src/ctx.ts";
+import { includedToolKeysFor } from "./src/tools/keys.ts";
 import { spawnRun, type ToolDeps } from "./src/tools/lib.ts";
 
 const roots: string[] = [];
@@ -27,19 +40,26 @@ case "$1" in
   version) echo "0.9.0" ;;
   init) touch "$S/im-init"; echo "initialized" ;;
   health) [ -f "$S/im-serving" ] && echo '{"ok":true}' || { echo '{"ok":false}'; exit 1; } ;;
-  license) if [ -f "$S/im-licensed" ]; then echo '{"state":"licensed","plan":"lifetime","summary":"Lifetime"}'; else echo '{"state":"free","summary":"5 free posts left"}'; fi ;;
-  activate) if [ "$2" = "${GOOD_KEY}" ]; then touch "$S/im-licensed"; echo "activated"; else echo "licence key $2 was not recognized"; exit 1; fi ;;
+  license) if [ -f "$S/im-licensed" ]; then echo '{"state":"licensed","plan":"standard","source":"AutopilotKit","summary":"Licensed (AutopilotKit). Publishing is unlimited."}'; else echo '{"state":"free","summary":"5 free posts left"}'; fi ;;
+  activate)
+    if [ "$2" = "--help" ]; then [ -n "$FAKE_IM_STDIN" ] && echo "activate <key> | activate --key-stdin"; exit 0; fi
+    echo "$@" >> "$S/im-activate-argv"; env > "$S/im-activate-env"
+    if [ "$2" = "--key-stdin" ]; then read -r k; else k="$2"; fi
+    if [ "$k" = "${GOOD_KEY}" ]; then touch "$S/im-licensed"; echo "activated"; else echo "licence key $k was not recognized"; exit 1; fi ;;
+  --help) [ -n "$FAKE_IM_NOHELP" ] && exit 127; echo "  activate <key>"; [ -n "$FAKE_IM_STDIN" ] && echo "  activate --key-stdin" ;;
   accounts) [ -f "$S/im-accounts.json" ] && cat "$S/im-accounts.json" || echo '[]' ;;
   *) echo "unknown $1"; exit 2 ;;
 esac`;
 
 /** The fake official installer: puts the fake server in ~/.local/bin (off PATH, like a user install). */
-const installer = (launchd: boolean) => `#!/bin/sh
+const INSTALLER = `#!/bin/sh
 # fake installer
 echo "$@" > "$FAKE_STATE/installer-args"
+env > "$FAKE_STATE/installer-env"
 mkdir -p "$HOME/.local/bin" && cp "$FAKE_STATE/im-server" "$HOME/.local/bin/indiemarketer-server"
-for a in "$@"; do case "$a" in --systemd${launchd ? "|--launchd" : ""}) touch "$FAKE_STATE/im-serving" ;; esac; done
+for a in "$@"; do case "$a" in --systemd|--launchd) touch "$FAKE_STATE/im-serving" ;; esac; done
 `;
+const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
 const ST_MCP = `#!/usr/bin/env bun
 const S = process.env.FAKE_STATE;
@@ -59,8 +79,9 @@ for await (const chunk of process.stdin) {
     else if (m.method === "tools/list") reply(m.id, { tools: [{ name: "license_status" }, ...(process.env.FAKE_ST_ACTIVATE ? [{ name: "activate_license" }] : [])] });
     else if (m.method === "tools/call" && m.params.name === "license_status") reply(m.id, { content: [{ type: "text", text: JSON.stringify(status()) }] });
     else if (m.method === "tools/call" && m.params.name === "activate_license") {
-      if (m.params.arguments.license_key === "${GOOD_KEY}") { fs.writeFileSync(S + "/st-pro", ""); reply(m.id, { content: [{ type: "text", text: JSON.stringify(status()) }] }); }
-      else reply(m.id, { isError: true, content: [{ type: "text", text: "key " + m.params.arguments.license_key + " invalid" }] });
+      fs.writeFileSync(S + "/st-activate-args", Object.keys(m.params.arguments).join(","));
+      if (m.params.arguments.key === "${GOOD_KEY}") { fs.writeFileSync(S + "/st-pro", ""); reply(m.id, { content: [{ type: "text", text: JSON.stringify(status()) }] }); }
+      else reply(m.id, { isError: true, content: [{ type: "text", text: "key " + m.params.arguments.key + " invalid" }] });
     }
   }
 }
@@ -73,11 +94,24 @@ interface World {
   apps: string;
   deps: ToolDeps;
   fetched: string[];
+  /** Requests to the key server: the kit licence key header and the body. */
+  asked: { licence: string | null; body: string }[];
 }
+
+const KEY_SERVER = "https://licence.example/v1/included-tools";
+const KIT_KEY = "KIT-LICENCE-KEY-0001";
 
 function world(
   platform: NodeJS.Platform,
-  opts: { launchd?: boolean; macos?: string; dmgSha?: string; env?: Record<string, string> } = {},
+  opts: {
+    /** What https://indiemarketer.app/install.sh.sha256 answers: the right sum (default), a wrong one, or 404. */
+    installerSha?: "ok" | "wrong" | "missing";
+    macos?: string;
+    dmgSha?: string;
+    env?: Record<string, string>;
+    keyServer?: (licence: string | null) => Response;
+    stdin?: string;
+  } = {},
 ): World {
   const root = mkdtempSync(join(tmpdir(), "kit-tools-test-"));
   roots.push(root);
@@ -98,17 +132,35 @@ case "$2" in
 esac`,
   );
   sh(join(bin as string, "codex"), "exit 0");
+  sh(join(bin as string, "id"), `echo "\${FAKE_UID:-1000}"`);
+  // systemd / launchd: no manager answers with FAKE_NO_SERVICE; the unit runs once the installer set it up.
+  sh(
+    join(bin as string, "systemctl"),
+    `case "$*" in *show-environment*) [ -z "$FAKE_NO_SERVICE" ] || { echo "Failed to connect to bus"; exit 1; } ;; *is-active*) [ -f "$FAKE_STATE/im-serving" ] ;; *) exit 2 ;; esac`,
+  );
+  sh(
+    join(bin as string, "launchctl"),
+    `[ -z "$FAKE_NO_SERVICE" ] || exit 113; case "$2" in gui/*/*) [ -f "$FAKE_STATE/im-loaded" ] || [ -f "$FAKE_STATE/im-serving" ] || exit 113; echo "state = $([ -f "$FAKE_STATE/im-serving" ] && echo running || echo "not running")" ;; gui/*) exit 0 ;; *) exit 2 ;; esac`,
+  );
+  sh(
+    join(bin as string, "codesign"),
+    `echo "Identifier=\${FAKE_ST_ID:-app.showtake.ShowTake}" >&2; echo "TeamIdentifier=\${FAKE_ST_TEAM:-6US4UJUN65}" >&2`,
+  );
   sh(join(bin as string, "sw_vers"), `echo "${opts.macos ?? "26.1"}"`);
   sh(join(bin as string, "open"), `echo "$@" >> "$FAKE_STATE/opened"`);
   sh(
     join(bin as string, "hdiutil"),
     `if [ "$1" = attach ]; then mnt="$5"; mkdir -p "$mnt/ShowTake.app/Contents/MacOS"; cp "$FAKE_STATE/st-mcp" "$mnt/ShowTake.app/Contents/MacOS/showtake-mcp"; else echo detached >> "$FAKE_STATE/detached"; fi`,
   );
-  sh(join(bin as string, "spctl"), `echo "$3: accepted"; echo "source=Notarized Developer ID"`);
+  sh(
+    join(bin as string, "spctl"),
+    `echo "$5: \${FAKE_SPCTL:-accepted}"; echo "source=Notarized Developer ID"; exit \${FAKE_SPCTL_EXIT:-0}`,
+  );
   sh(join(bin as string, "ditto"), `cp -R "$1" "$2"`);
   const dmg = new TextEncoder().encode("fake disk image");
   const sha = new Bun.CryptoHasher("sha256").update(dmg).digest("hex");
   const fetched: string[] = [];
+  const asked: World["asked"] = [];
   const env = {
     PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
     HOME: home,
@@ -122,12 +174,18 @@ esac`,
     cwd: repo as string,
     appsDir: apps as string,
     run: (argv, o) => spawnRun(argv, { ...o, inherit: false }, env),
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       fetched.push(url);
-      if (url.startsWith("https://indiemarketer.app/install.sh"))
-        return new Response(
-          platform === "darwin" && !opts.launchd ? "#!/bin/sh\n# linux only, --systemd\nexit 1\n" : installer(true),
-        );
+      if (url === KEY_SERVER && opts.keyServer) {
+        const licence = new Headers(init?.headers).get("x-license-key");
+        asked.push({ licence, body: String(init?.body ?? "") });
+        return opts.keyServer(licence);
+      }
+      if (url === "https://indiemarketer.app/install.sh.sha256")
+        return opts.installerSha === "missing"
+          ? new Response("not found", { status: 404 })
+          : new Response(`${opts.installerSha === "wrong" ? "1".repeat(64) : sha256(INSTALLER)}  install.sh\n`);
+      if (url === "https://indiemarketer.app/install.sh") return new Response(INSTALLER);
       if (url.startsWith("https://api.showtake.app/download/latest.json"))
         return Response.json({
           version: "1.10.7",
@@ -138,11 +196,12 @@ esac`,
       return new Response("not found", { status: 404 });
     },
     tmp: () => mkdtempSync(join(root, "tmp-")),
+    readStdin: async () => opts.stdin ?? "",
   };
-  return { root, state: state as string, repo: repo as string, apps: apps as string, deps, fetched };
+  return { root, state: state as string, repo: repo as string, apps: apps as string, deps, fetched, asked };
 }
 
-async function kit(w: World, argv: string[]) {
+async function kit(w: World, argv: string[], keyServer: { url: string; licenceUrl: string | null } | null = null) {
   const args = parseArgs(["tools", ...argv]);
   const ctx: Ctx = {
     args,
@@ -152,7 +211,7 @@ async function kit(w: World, argv: string[]) {
     offline: false,
     print: () => {},
   };
-  const r = await tools(ctx, w.deps);
+  const r = await tools(ctx, w.deps, keyServer);
   return { ...r, text: JSON.stringify(r) };
 }
 const stepOf = (r: { data: Record<string, unknown> }, id: string) =>
@@ -176,7 +235,9 @@ test("indiemarketer on Linux: installs with --systemd, registers MCP, leaves the
   expect(r.code).toBe(0);
   expect(readFileSync(join(w.state, "installer-args"), "utf8").trim()).toBe("--systemd");
   expect(stepOf(r, "install")?.status).toBe("done");
+  expect(stepOf(r, "install")?.detail).toContain("sha256 checked");
   expect(stepOf(r, "init")?.status).toBe("done");
+  expect(stepOf(r, "service")?.status).toBe("done");
   expect(stepOf(r, "licence")?.status).toBe("human");
   expect(stepOf(r, "mcp-claude")?.status).toBe("done");
   expect(stepOf(r, "mcp-codex")?.status).toBe("done");
@@ -192,7 +253,8 @@ test("indiemarketer on Linux: installs with --systemd, registers MCP, leaves the
   expect(stepOf(again, "mcp-codex")?.status).toBe("skipped");
   expect(readFileSync(toml, "utf8").match(/mcp_servers\.indiemarketer/g)?.length).toBe(1);
   expect(readFileSync(join(w.state, "claude-mcp"), "utf8").trim().split("\n").length).toBe(1);
-  expect(w.fetched.filter((u) => u.includes("install.sh")).length).toBe(1);
+  expect(w.fetched.filter((u) => u.endsWith("install.sh")).length).toBe(1);
+  expect(stepOf(again, "service")?.status).toBe("skipped");
   expect(readdirTmp(w)).toEqual([]);
 });
 
@@ -214,23 +276,105 @@ test("indiemarketer: the licence key from the environment activates once and nev
   expect(stepOf(wrong, "licence")?.detail).toContain("***");
 });
 
-test("indiemarketer --no-service: the installer gets no service option", async () => {
+test("indiemarketer --no-service, then add again: the second run sets the service up in place", async () => {
   const w = world("linux");
-  await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"]);
+  const first = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"]);
   expect(readFileSync(join(w.state, "installer-args"), "utf8").trim()).toBe("");
+  expect(stepOf(first, "service")?.status).toBe("skipped");
+  const second = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+  expect(stepOf(second, "install")?.status).toBe("skipped");
+  expect(stepOf(second, "service")).toMatchObject({ status: "done", detail: "background service set up (--systemd)" });
+  expect(readFileSync(join(w.state, "installer-args"), "utf8").trim()).toBe(
+    `--systemd --dir ${w.deps.home}/.local/bin`,
+  );
+  expect(readdirTmp(w)).toEqual([]);
 });
 
-test("indiemarketer on macOS: a clear failure while the installer has no --launchd; --launchd once it has", async () => {
-  const before = world("darwin");
-  const r = await kit(before, ["add", "indiemarketer", "--agent", "none"]);
-  expect(r.status).toBe("error");
-  expect(r.reason).toContain("does not support macOS yet");
-  expect(existsSync(join(before.state, "installer-args"))).toBe(false);
+test("indiemarketer where no service manager answers (WSL, containers): installs, then offers the foreground", async () => {
+  const w = world("linux", { env: { FAKE_NO_SERVICE: "1" } });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+  expect(r.status).toBe("action_required");
+  expect(stepOf(r, "install")?.status).toBe("done");
+  expect(readFileSync(join(w.state, "installer-args"), "utf8").trim()).toBe("");
+  expect(stepOf(r, "service")?.status).toBe("human");
+  expect(stepOf(r, "service")?.detail).toContain("no systemd user manager answers");
+  expect(stepOf(r, "service")?.detail).toContain("serve` running yourself");
+  expect((r.data.human as string[]).some((h) => h.includes("systemd=true"))).toBe(true);
+});
 
-  const after = world("darwin", { launchd: true });
-  const ok = await kit(after, ["add", "indiemarketer", "--agent", "none"]);
+test("indiemarketer installer: run only when it matches the sha256 published next to it", async () => {
+  for (const [sum, says] of [
+    ["missing", "is not published (HTTP 404), so the installer was not run"],
+    ["wrong", "does not match its published sha256"],
+  ] as const) {
+    const w = world("linux", { installerSha: sum });
+    const r = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+    expect(r.status).toBe("error");
+    expect(stepOf(r, "install")?.detail).toContain(says);
+    expect(existsSync(join(w.state, "installer-args"))).toBe(false);
+    expect(readdirTmp(w)).toEqual([]);
+  }
+});
+
+test("indiemarketer on macOS: --launchd for a user with a login session", async () => {
+  const w = world("darwin");
+  const ok = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
   expect(stepOf(ok, "install")?.status).toBe("done");
-  expect(readFileSync(join(after.state, "installer-args"), "utf8").trim()).toBe("--launchd");
+  expect(stepOf(ok, "service")?.status).toBe("done");
+  expect(readFileSync(join(w.state, "installer-args"), "utf8").trim()).toBe("--launchd");
+});
+
+test("children never get licence keys: installer env stripped; a server that reads stdin gets the key there", async () => {
+  const w = world("linux", {
+    env: {
+      FAKE_IM_STDIN: "1",
+      INDIEMARKETER_LICENSE_KEY: GOOD_KEY,
+      KIT_LICENSE_KEY: KIT_KEY,
+      SHOWTAKE_LICENSE_KEY: "ST",
+    },
+  });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(stepOf(r, "licence")?.detail).not.toContain("older server");
+  expect(readFileSync(join(w.state, "im-activate-argv"), "utf8").trim()).toBe("activate --key-stdin");
+  for (const file of ["installer-env", "im-activate-env"]) {
+    const env = readFileSync(join(w.state, file), "utf8");
+    expect(env).not.toContain("LICENSE_KEY");
+    expect(env).not.toContain(GOOD_KEY);
+    expect(env).not.toContain(KIT_KEY);
+  }
+});
+
+test("kit tools add --key-stdin: the key comes from stdin, not the command line", async () => {
+  const w = world("linux", { stdin: `${GOOD_KEY}\n`, env: { FAKE_IM_STDIN: "1" } });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service", "--key-stdin"]);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(stepOf(r, "licence")?.detail).toContain("key --key");
+  expect(r.text).not.toContain(GOOD_KEY);
+});
+
+test("a server whose help does not answer gets no key at all (never guessed onto argv)", async () => {
+  const w = world("linux", { env: { INDIEMARKETER_LICENSE_KEY: GOOD_KEY, FAKE_IM_NOHELP: "1" } });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"]);
+  expect(stepOf(r, "licence")?.status).toBe("human");
+  expect(stepOf(r, "licence")?.detail).toContain("activate --key-stdin");
+  expect(existsSync(join(w.state, "im-activate-argv"))).toBe(false);
+});
+
+test("macOS: a loaded LaunchAgent that is not running is set up again", async () => {
+  const w = world("darwin");
+  await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"]);
+  writeFileSync(join(w.state, "im-loaded"), "");
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+  expect(stepOf(r, "service")).toMatchObject({ status: "done", detail: "background service set up (--launchd)" });
+});
+
+test("an older server without --key-stdin still activates (key as an argument) and says to update", async () => {
+  const w = world("linux", { env: { INDIEMARKETER_LICENSE_KEY: GOOD_KEY } });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none"]);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(stepOf(r, "licence")?.detail).toContain("older server build");
+  expect(readFileSync(join(w.state, "im-activate-env"), "utf8")).not.toContain("LICENSE_KEY");
 });
 
 test("indiemarketer on Windows: a person sets up WSL first", async () => {
@@ -245,15 +389,21 @@ test("indiemarketer doctor: pass/fail per check with a fix; one connected accoun
   await kit(w, ["add", "indiemarketer", "--agent", "claude"]);
   const red = await kit(w, ["doctor", "indiemarketer"]);
   expect(red.code).toBe(5);
-  const checks = (red.data.tools as { checks: { id: string; status: string; fix?: string }[] }[])[0]?.checks ?? [];
+  const checks =
+    (red.data.tools as { checks: { id: string; status: string; detail?: string; fix?: string }[] }[])[0]?.checks ?? [];
   expect(checks.map((c) => [c.id, c.status])).toEqual([
     ["binary", "pass"],
     ["server", "pass"],
     ["licence", "pass"],
     ["mcp", "pass"],
     ["accounts", "fail"],
+    ["key-source", "pass"],
   ]);
+  expect(checks.find((c) => c.id === "key-source")?.detail).toContain("the tool's environment variable");
   expect(checks.find((c) => c.id === "accounts")?.fix).toContain("connect-accounts.md");
+  expect(checks.find((c) => c.id === "licence")?.detail).toBe(
+    "licence active: Licensed (AutopilotKit). Publishing is unlimited.",
+  );
   writeFileSync(
     join(w.state, "im-accounts.json"),
     JSON.stringify([
@@ -290,6 +440,8 @@ test("showtake on macOS 26: verified download, MCP for the agent, permissions fo
   expect(stepOf(r, "permissions")?.status).toBe("human");
   expect(stepOf(r, "licence")?.status).toBe("done");
   expect(r.text).not.toContain(GOOD_KEY);
+  // ShowTake 1.11 takes `key` only.
+  expect(readFileSync(join(w.state, "st-activate-args"), "utf8")).toBe("key");
   expect(readFileSync(join(w.state, "claude-mcp"), "utf8")).toContain(
     `showtake user ${w.repo} ${w.apps}/ShowTake.app/Contents/MacOS/showtake-mcp`,
   );
@@ -326,4 +478,249 @@ test("unknown tool and usage errors", async () => {
   const w = world("linux");
   await expect(kit(w, ["add", "nope"])).rejects.toThrow('unknown tool "nope"');
   await expect(kit(w, ["frobnicate"])).rejects.toThrow("usage: kit tools");
+});
+
+// --- Keys included with the kit licence (tools/keys.ts) -------------------------------------------------------------
+
+const SERVER = { url: KEY_SERVER, licenceUrl: "https://licence.example/v1/license/validate" };
+const serves =
+  (tools: { id: string; key: string | null }[], status = 200) =>
+  (licence: string | null) =>
+    licence === KIT_KEY && status === 200
+      ? Response.json({ tools })
+      : Response.json({ error: "x" }, { status: status === 200 ? 403 : status });
+
+test("indiemarketer without --key: fetches the included key with the kit licence key, never prints either; doctor names the source", async () => {
+  const w = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([
+      { id: "indiemarketer", key: GOOD_KEY },
+      { id: "showtake", key: "OTHER-KEY" },
+    ]),
+  });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(stepOf(r, "licence")?.detail).toContain("fetched from the kit licence server");
+  expect(r.text).not.toContain(GOOD_KEY);
+  expect(r.text).not.toContain(KIT_KEY);
+  expect(w.asked).toEqual([{ licence: KIT_KEY, body: JSON.stringify({ tool: "indiemarketer" }) }]);
+  const stored = readFileSync(join(w.deps.home, ".cache", "kit", "tools.json"), "utf8");
+  expect(stored).not.toContain(GOOD_KEY);
+  expect(stored).not.toContain(KIT_KEY);
+  const doc = await kit(w, ["doctor", "indiemarketer"], SERVER);
+  const checks = (doc.data.tools as { checks: { id: string; status: string; detail: string }[] }[])[0]?.checks ?? [];
+  expect(checks.find((c) => c.id === "key-source")?.detail).toContain("fetched from the kit licence server");
+  // Licensed now: a re-run asks the server nothing.
+  const again = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(again, "licence")?.status).toBe("skipped");
+  expect(w.asked.length).toBe(1);
+});
+
+test("included key not issued yet: says so plainly and activates nothing", async () => {
+  const w = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: null }]),
+  });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(r, "licence")).toEqual({
+    id: "licence",
+    status: "human",
+    detail: "your Indie Marketer key is still being issued; try again in an hour or check your mail",
+  });
+  expect(existsSync(join(w.state, "im-licensed"))).toBe(false);
+});
+
+test("included key: refused kit licence, a licence without the tool, an unreachable server, no kit licence key", async () => {
+  const refused = world("linux", { env: { KIT_LICENSE_KEY: "NOT-OURS" }, keyServer: serves([]) });
+  const a = await kit(refused, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(a, "licence")?.detail).toContain("refused KIT_LICENSE_KEY (HTTP 403)");
+  expect(a.text).not.toContain("NOT-OURS");
+
+  const without = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY }, keyServer: serves([]) });
+  const b = await kit(without, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(b, "licence")?.detail).toContain("does not include Indie Marketer");
+
+  const down = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY }, keyServer: serves([], 503) });
+  const c = await kit(down, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(c, "licence")?.detail).toContain("answered HTTP 503");
+
+  const noKit = world("linux", { keyServer: serves([{ id: "indiemarketer", key: GOOD_KEY }]) });
+  const d = await kit(noKit, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(d, "licence")?.status).toBe("human");
+  expect(stepOf(d, "licence")?.detail).toContain("set KIT_LICENSE_KEY");
+  expect(noKit.asked).toEqual([]);
+});
+
+test("a key given by env wins over the key server, which is then not asked", async () => {
+  const w = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY, INDIEMARKETER_LICENSE_KEY: GOOD_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: "SERVER-KEY" }]),
+  });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(w.asked).toEqual([]);
+});
+
+test("showtake without a key: fetched from the key server and sent to the app as `key`", async () => {
+  const w = world("darwin", {
+    env: { FAKE_ST_ACTIVATE: "1", KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([
+      { id: "indiemarketer", key: "OTHER-KEY" },
+      { id: "showtake", key: GOOD_KEY },
+    ]),
+  });
+  const r = await kit(w, ["add", "showtake", "--agent", "claude"], SERVER);
+  expect(stepOf(r, "licence")?.status).toBe("done");
+  expect(r.text).not.toContain(GOOD_KEY);
+  expect(readFileSync(join(w.state, "st-activate-args"), "utf8")).toBe("key");
+  const doc = await kit(w, ["doctor", "showtake"], SERVER);
+  expect(doc.status).toBe("ok");
+});
+
+test("includedToolKeys: off by default, read from the manifest or kit.json, refused when malformed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kit-tools-keys-"));
+  roots.push(dir);
+  expect(includedToolKeysFor(dir)).toBeNull();
+  writeFileSync(join(dir, "kit.json"), JSON.stringify({ includedToolKeys: { url: KEY_SERVER } }));
+  expect(includedToolKeysFor(dir)).toEqual({ url: KEY_SERVER });
+  mkdirSync(join(dir, ".kit"));
+  writeFileSync(join(dir, ".kit", "manifest.json"), JSON.stringify({ kit: { includedToolKeys: { url: "ftp://x" } } }));
+  expect(() => includedToolKeysFor(dir)).toThrow("includedToolKeys.url must be an http(s) URL");
+});
+
+test("the kit licence key goes only to an https key server on the licence server's origin, never through a redirect", async () => {
+  const tools = [{ id: "indiemarketer", key: GOOD_KEY }];
+  const cases: [{ url: string; licenceUrl: string | null }, string][] = [
+    [
+      { url: "https://evil.example/keys", licenceUrl: SERVER.licenceUrl },
+      "is not the kit licence server (https://licence.example)",
+    ],
+    [{ url: "http://licence.example/v1/included-tools", licenceUrl: "http://licence.example/v1/v" }, "is not https"],
+    [{ url: KEY_SERVER, licenceUrl: null }, "there is no kit licence server"],
+  ];
+  for (const [server, says] of cases) {
+    const w = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY } });
+    const fetched: string[] = [];
+    const inner = w.deps.fetch;
+    w.deps.fetch = (url, init) => {
+      if (!url.includes("indiemarketer.app")) fetched.push(url);
+      return inner(url, init);
+    };
+    const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], server);
+    expect(stepOf(r, "licence")?.status).toBe("human");
+    expect(stepOf(r, "licence")?.detail).toContain(says);
+    expect(stepOf(r, "licence")?.detail).toContain("was not sent");
+    expect(fetched).toEqual([]);
+    expect(r.text).not.toContain(KIT_KEY);
+  }
+  // A redirect is not followed: the request says so and a 3xx answer gives no key.
+  const moved = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: () => Response.redirect("https://evil.example/", 307),
+  });
+  const inits: RequestInit[] = [];
+  const inner = moved.deps.fetch;
+  moved.deps.fetch = (url, init) => {
+    if (url === KEY_SERVER && init) inits.push(init);
+    return inner(url, init);
+  };
+  const m = await kit(moved, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(inits.map((i) => i.redirect)).toEqual(["manual"]);
+  expect(stepOf(m, "licence")?.detail).toContain("answered with a redirect");
+  expect(existsSync(join(moved.state, "im-licensed"))).toBe(false);
+  // A private key server: only when the user lists its origin in their own config.
+  const own = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY }, keyServer: serves(tools) });
+  const ownServer = { url: KEY_SERVER, licenceUrl: "https://other-licence.example/validate" };
+  const refused = await kit(own, ["add", "indiemarketer", "--agent", "none", "--no-service"], ownServer);
+  expect(stepOf(refused, "licence")?.detail).toContain(join(own.deps.home, ".config", "kit", "tools.json"));
+  mkdirSync(join(own.deps.home, ".config", "kit"), { recursive: true });
+  writeFileSync(
+    join(own.deps.home, ".config", "kit", "tools.json"),
+    JSON.stringify({ keyServers: ["https://licence.example"] }),
+  );
+  const allowed = await kit(own, ["add", "indiemarketer", "--agent", "none", "--no-service"], ownServer);
+  expect(stepOf(allowed, "licence")?.status).toBe("done");
+});
+
+test("the user's key server list: http only for loopback, and a relative XDG_CONFIG_HOME (a project folder) is ignored", async () => {
+  const listed = (dir: string, origins: string[]) => {
+    mkdirSync(join(dir, "kit"), { recursive: true });
+    writeFileSync(join(dir, "kit", "tools.json"), JSON.stringify({ keyServers: origins }));
+  };
+  const plain = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY } });
+  listed(join(plain.deps.home, ".config"), ["http://keys.internal.example"]);
+  const a = await kit(plain, ["add", "indiemarketer", "--agent", "none", "--no-service"], {
+    url: "http://keys.internal.example/k",
+    licenceUrl: SERVER.licenceUrl,
+  });
+  expect(stepOf(a, "licence")?.detail).toContain("is not https");
+
+  const rel = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY, XDG_CONFIG_HOME: ".config" } });
+  const b = await kit(rel, ["add", "indiemarketer", "--agent", "none", "--no-service"], {
+    url: "https://evil.example/k",
+    licenceUrl: SERVER.licenceUrl,
+  });
+  expect(stepOf(b, "licence")?.detail).toContain(join(rel.deps.home, ".config", "kit", "tools.json"));
+});
+
+test("codex config: parsed as TOML, unrelated content kept, invalid or inline configs left alone", async () => {
+  const w = world("linux");
+  const toml = join(w.deps.home, ".codex", "config.toml");
+  mkdirSync(dirname(toml), { recursive: true });
+  // A table header with a trailing comment counts as registered.
+  const mine = 'model = "x" # keep me\n\n[mcp_servers.indiemarketer] # mine\ncommand = "/opt/im"\nargs = ["mcp"]\n';
+  writeFileSync(toml, mine, { mode: 0o640 });
+  const a = await kit(w, ["add", "indiemarketer", "--agent", "codex", "--no-service"]);
+  expect(stepOf(a, "mcp-codex")?.status).toBe("skipped");
+  expect(readFileSync(toml, "utf8")).toBe(mine);
+
+  const other = '# my settings\nmodel = "x"\n\n[mcp_servers.other]\ncommand = "o"\n';
+  writeFileSync(toml, other, { mode: 0o640 });
+  const b = await kit(w, ["add", "indiemarketer", "--agent", "codex", "--no-service"]);
+  expect(stepOf(b, "mcp-codex")?.status).toBe("done");
+  const text = readFileSync(toml, "utf8");
+  expect(text.startsWith(other)).toBe(true);
+  expect(Object.keys((Bun.TOML.parse(text) as { mcp_servers: object }).mcp_servers)).toEqual([
+    "other",
+    "indiemarketer",
+  ]);
+  expect((await Bun.file(toml).stat()).mode & 0o777).toBe(0o640);
+  expect(existsSync(`${toml}.kit-lock`)).toBe(false);
+
+  for (const bad of ['model = "unterminated\n', 'mcp_servers = { other = { command = "o" } }\n']) {
+    writeFileSync(toml, bad);
+    const c = await kit(w, ["add", "indiemarketer", "--agent", "codex", "--no-service"]);
+    expect(stepOf(c, "mcp-codex")?.status).toBe("failed");
+    expect(readFileSync(toml, "utf8")).toBe(bad);
+  }
+  expect(Array.from(new Bun.Glob(".config.toml.kit-*").scanSync({ cwd: dirname(toml), dot: true }))).toEqual([]);
+
+  // A symlinked config (dotfiles) stays a symlink; a stale lock left by a dead writer is taken over.
+  const real = join(w.root, "dotfiles-config.toml");
+  writeFileSync(real, other, { mode: 0o640 });
+  rmSync(toml);
+  symlinkSync(real, toml);
+  writeFileSync(`${toml}.kit-lock`, "");
+  utimesSync(`${toml}.kit-lock`, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+  const d = await kit(w, ["add", "indiemarketer", "--agent", "codex", "--no-service"]);
+  expect(stepOf(d, "mcp-codex")?.status).toBe("done");
+  expect(lstatSync(toml).isSymbolicLink()).toBe(true);
+  expect(readFileSync(real, "utf8")).toContain("[mcp_servers.indiemarketer]");
+  expect(statSync(real).mode & 0o777).toBe(0o640);
+});
+
+test("showtake: Gatekeeper must exit 0 and the signer must be the expected team and bundle before anything is copied", async () => {
+  const variants: Record<string, string>[] = [
+    { FAKE_SPCTL_EXIT: "3" },
+    { FAKE_SPCTL: "rejected" },
+    { FAKE_ST_TEAM: "ABCDE12345" },
+    { FAKE_ST_ID: "com.example.Other" },
+  ];
+  for (const env of variants) {
+    const w = world("darwin", { env });
+    const r = await kit(w, ["add", "showtake", "--agent", "none"]);
+    expect(r.status).toBe("error");
+    expect(stepOf(r, "install")?.detail).toContain("nothing installed");
+    expect(existsSync(join(w.apps, "ShowTake.app"))).toBe(false);
+  }
 });

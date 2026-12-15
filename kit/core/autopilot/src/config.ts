@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { resolveEnvironment } from "../../config/src/environment.ts";
 import { hostCaps } from "../../gates/src/host.ts";
 import { advisorOf } from "./advisor.ts";
+import { isLane } from "./fleet/lanes.ts";
 import { hostSetting } from "./keywords.ts";
 import { type AutopilotConfig, JOB_KINDS, type Job, type JobConfig, type JobKind, type Settings } from "./types.ts";
 import { protectedPathsOf } from "./untrusted.ts";
@@ -93,6 +94,24 @@ const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
   followup: { effort: "medium", maxTurns: 150, maxBudgetUsd: 10, timeoutMin: 240, merge: "auto", deploy: false },
 };
 
+/**
+ * Real-signal gates (`autopilot.md` rule 18): a `bugfix` or `feature` job without a precheck of its own opens an agent
+ * only on a real user's signal (`bugfix-precheck.ts`: a watch issue that hit a real user or a user's bug report;
+ * `feature-precheck.ts`: a user's request). Set only when the vendored file exists, so a checkout without it keeps
+ * its schedule; `precheck: null` in the job turns the gate off.
+ */
+export const SIGNAL_PRECHECKS: Partial<Record<JobKind, string>> = {
+  bugfix: "kit/core/autopilot/src/bugfix-precheck.ts",
+  feature: "kit/core/autopilot/src/feature-precheck.ts",
+};
+
+function signalGate(job: Job, raw: JobConfig | JobKind, repoDir: string): Job {
+  const own = typeof raw === "object" && "precheck" in raw;
+  const file = SIGNAL_PRECHECKS[job.kind];
+  if (own || job.precheck !== null || !file || !existsSync(join(repoDir, file))) return job;
+  return { ...job, precheck: `bun ${file}` };
+}
+
 /** Id of the built-in support intake job (added to a product that reads user feedback, `support.md` rule 3). */
 export const SUPPORT_JOB = "support";
 
@@ -155,6 +174,10 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     throw new Error(`autopilot job ${j.id}: merge: controller requires deploy.run`);
   if (d.merge === "controller" && d.gate === "none")
     throw new Error(`autopilot job ${j.id}: merge: controller requires a gate`);
+  if (d.lane !== undefined && !isLane(String(d.lane)))
+    throw new Error(
+      `autopilot job ${j.id}: lane ${d.lane} is not one of care, release, growth, custom, digest, platform`,
+    );
   if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
     throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
@@ -180,6 +203,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
     protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths })],
+    ...(d.lane ? { lane: d.lane } : {}),
   };
 }
 
@@ -221,7 +245,7 @@ export function resolveSettings(
   const product = productId(repoDir, a.product);
   if (!ID.test(product)) throw new Error(`autopilot: product id must match [a-z0-9-]: ${product}`);
   const toolsets = a.agent?.toolsets ?? LEAN_TOOLSETS;
-  const jobs = (a.jobs ?? []).map((j) => resolveJob(j, toolsets));
+  const jobs = (a.jobs ?? []).map((j) => signalGate(resolveJob(j, toolsets), j, repoDir));
   const stateDir = resolve(
     a.stateDir ?? env.KIT_AUTOPILOT_STATE ?? join(homedir(), ".local", "state", "kit-autopilot"),
   );
@@ -326,6 +350,7 @@ export function resolveSettings(
         : null,
     blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
     advisor: advisorOf(env),
+    ...(a.fleet ? { fleet: a.fleet } : {}),
   };
 }
 

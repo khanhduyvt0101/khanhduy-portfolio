@@ -43,10 +43,17 @@ export function housekeepingOnly(r: Pick<RunRecord, "outcome" | "action">): bool
   return HOUSEKEEPING.test(a) && HOUSEKEEPING_OBJECT.test(a);
 }
 
-/** Who the run's ask is for: `owner` (tagged), `operator` (any other real ask), or null (no ask). */
+/**
+ * The categories that still wait for the owner (owner 2026-12-15: "the owner approves ONLY things that cost extra
+ * money"; outreach/posts are decided by agents with a quality gate). Other tags parse but are agent work.
+ */
+export const WAITS_FOR_OWNER: readonly OwnerCategory[] = ["money"];
+
+/** Who the run's ask is for: `owner` (tagged money), `operator` (any other real ask), or null (no ask). */
 export function askOf(r: Pick<RunRecord, "outcome" | "action">): "owner" | "operator" | null {
   if (!r.action.trim()) return null;
-  if (ownerTag(r.action)) return "owner";
+  const tag = ownerTag(r.action);
+  if (tag && WAITS_FOR_OWNER.includes(tag)) return "owner";
   return housekeepingOnly(r) ? null : "operator";
 }
 
@@ -67,7 +74,7 @@ export const NEXT_RUN = "next_run";
  * Exit 75/76 (temp fail, buildq/heavy queue busy), a held lock, the network, a time limit, a lost or killed agent
  * session, a runner that died, a base that moved under the run.
  */
-const ENV_OUTCOMES = new Set(["timeout", "killed", "abandoned", "merge_conflict"]);
+const ENV_OUTCOMES = new Set(["timeout", "killed", "interrupted", "abandoned", "merge_conflict"]);
 const ENV_DETAIL =
   /\bexit (75|76)\b|\block(ed)?\b|\bbusy\b|still going|lost the session|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|network|timed? ?out|HTTP 50[234]|temporar|rate.?limit|database is locked/i;
 

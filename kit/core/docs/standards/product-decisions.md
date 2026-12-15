@@ -7,10 +7,10 @@ How users are answered: `support.md`. Procedure: skill `kit-support`. Counting r
 
 1. User requests first, all of them: while real users' feature requests are open and fit the product, a feature
    run builds ALL of them in one go, one commit per request (large ones behind an admin-only flag, `deploy.md`
-   rule 10); what does not fit the run's time continues next run. Only when no request is open does the agent
-   research and pick one idea of its own (metrics, research). Declining a request needs a concrete reason,
-   written on the item and told to the requester.
-   Why: owner rule; autopilots built their own ideas while user requests waited.
+   rule 10); what does not fit the run's time continues next run. No request open: no feature run (its precheck,
+   `autopilot.md` rule 18). Declining a request needs a concrete reason, written on the item and told to the
+   requester.
+   Why: owner rule; autopilots built their own ideas while user requests waited, then shipped them to nobody.
 
 2. Rank signals by who sends them: paying users > active users > prospects and sign-ups that never came back >
    people outside the product. Inside a rank: more distinct real users first, then the size of the step it
@@ -21,7 +21,7 @@ How users are answered: `support.md`. Procedure: skill `kit-support`. Counting r
    (cancel reasons are watch signals), store reviews, the product's own search queries. Competitor pages and
    forums are optional input to shape a feature, never a reason on their own.
 
-4. An idea of the agent's own: one per run, with a hypothesis written before the code, in `.autopilot/plan.md` and the feature list
+4. An idea of the agent's own only in a person's session (autopilots build requests only): one per run, with a hypothesis written before the code, in `.autopilot/plan.md` and the feature list
    item: the step it changes, the metric (one watch query or report count), its baseline today, the target and
    the date to read it again (`checkAfter`, usually 7 to 14 days).
    Why: features with no written metric could never be judged.
