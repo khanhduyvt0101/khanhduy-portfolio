@@ -17,9 +17,9 @@ import { basename, dirname, join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
 import { hostCaps } from "../gates/src/host.ts";
 import { isLost, parseUsage, quotaSignal, readResult } from "./src/agent.ts";
-import { askOf } from "./src/asks.ts";
+import { askOf, waitsForOwner } from "./src/asks.ts";
 import { INFRA_GRACE_MS, RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
-import { agentRuns, eventsOff, resolveSettings, toCron } from "./src/config.ts";
+import { agentRuns, eventsOff, resolveJob, resolveSettings, toCron } from "./src/config.ts";
 import { openTasks, taskLines } from "./src/followup.ts";
 import { MergeQueued, mergePr, prSubject, pushBudgetS } from "./src/git.ts";
 import { parseFixes } from "./src/issues.ts";
@@ -38,13 +38,23 @@ import {
   runResult,
   watchRun,
 } from "./src/outbox.ts";
-import { exitClass, gateBudgetS, infraPrecheck, type RunOptions, retryBusy, runJob } from "./src/pipeline.ts";
+import {
+  exitClass,
+  gateBudgetS,
+  infraPrecheck,
+  type RunOptions,
+  releasePending,
+  retryBusy,
+  runJob,
+} from "./src/pipeline.ts";
 import { buildPrompt } from "./src/prompt.ts";
 import {
   classify,
   compose,
   digest,
   fleetDigest,
+  growthDecisions,
+  hardwareChecks,
   releaseStreak,
   reportNoStart,
   reportRun,
@@ -53,6 +63,7 @@ import {
 } from "./src/report.ts";
 import { acquireLease, productLeases } from "./src/trigger.ts";
 import type { AutopilotConfig, RunRecord, Settings } from "./src/types.ts";
+import { flaggedInput, reviewReason } from "./src/untrusted.ts";
 import { precheckToken, urgentPrecheck } from "./src/urgent-precheck.ts";
 import { KILL_GRACE_S, realExec } from "./src/util.ts";
 
@@ -677,6 +688,24 @@ describe("pipeline", () => {
     expect((await run(s, "feature")).detail).toBe("precheck exit 1");
   });
 
+  test("a precheck's KIT_RELEASE_PENDING ships the merged base as it is: no session, no merge, released", async () => {
+    const out = join(root, `pending-release-${n + 1}`);
+    const own = { run: `${io} write ${q(out)} own env:KIT_JOB env:KIT_COMMIT env:KIT_PR_URL` };
+    const precheck = "echo KIT_RELEASE_PENDING: served abc123 lags main";
+    const s = setup({ jobs: [{ id: "release", kind: "release", precheck, deploy: own }] });
+    const r = await run(s, "release");
+    expect([r.status, r.outcome, r.record?.sessions]).toEqual(["ok", "released", 0]);
+    expect(existsSync(join(fakeDir, "calls.jsonl"))).toBe(false); // no agent session
+    const head = git(s.repoDir, "ls-remote", "origin", "refs/heads/main").stdout.toString().split("\t")[0];
+    expect(readFileSync(out, "utf8")).toBe(`own release ${head} \n`); // the base's newest commit, no PR
+    expect(r.record?.summary).toBe(`released main at ${head?.slice(0, 12)}: served abc123 lags main`);
+    // a job without a deploy step has nothing to ship it with
+    const bare = setup({ jobs: [{ id: "insights", kind: "insights", precheck }] });
+    expect((await run(bare, "insights")).outcome).toBe("runner_error");
+    expect(releasePending("x\nKIT_RELEASE_PENDING:   why  \n")).toBe("why");
+    expect(releasePending("KIT_RELEASE_PENDING:")).toBeNull();
+  });
+
   test("a precheck the machine failed (timeout, network, 5xx) is skipped/precheck_infra for 2 h, then a failure", async () => {
     const say = join(root, `precheck-say-${n + 1}`);
     writeFileSync(say, "urgent precheck: The operation timed out.");
@@ -1194,6 +1223,47 @@ describe("pipeline", () => {
     ledger.upsertRun(at(10, { job: "bugfix", outcome: "released" }));
     ledger.upsertRun(at(5, { job: "blog", outcome: "released" }));
     expect(releaseStreak(ledger, s, Date.now())).toBeNull();
+    ledger.close();
+  });
+
+  test("hardware-only checks are one digest line, never a decision", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const summary =
+      "TestFlight 1.10.2 ok; in-place upgrade proven on the Simulator; hardware-check: NFC pairing on iPhone";
+    const r = record({ summary, started_at: Date.now() - 5000, ended_at: Date.now() - 4000 });
+    ledger.upsertRun(r);
+    ledger.upsertRun({ ...r, run_id: `${r.run_id}x`, summary: `same day: hardware-check: NFC pairing on iPhone` });
+    expect(waitsForOwner(r)).toBe(false); // no action: nothing waits
+    const d = await digest(ledger, s, { now: Date.now() + 1000 });
+    expect(d.sent).toBe(true);
+    expect(d.text).toContain("hardware checks not run: NFC pairing on iPhone");
+    expect(d.text.match(/NFC pairing/g)).toHaveLength(1); // the same check twice is listed once
+    expect(hardwareChecks("a\nHardware-Check: camera scan\nb")).toEqual(["camera scan"]);
+    ledger.close();
+  });
+
+  test("growth-decision: notes reach the digest once as information; nothing waits for the owner", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const line =
+      "growth-decision: g-20261214-fb-weekly post 1 a week on Facebook (0 sign-ups in 28 days, funnel checked)";
+    const r = record({
+      summary: `growth review done; ${line}`,
+      started_at: Date.now() - 5000,
+      ended_at: Date.now() - 4000,
+    });
+    ledger.upsertRun(r);
+    ledger.upsertRun({ ...r, run_id: `${r.run_id}y`, summary: `again; ${line}` });
+    expect(askOf(r)).toBeNull(); // applied by the job itself: no follow-up task, no owner question
+    expect(classify(r)).toBeNull();
+    const d = await digest(ledger, s, { now: Date.now() + 1000 });
+    expect(d.sent).toBe(true);
+    expect(d.text).toContain("growth decided (FYI): g-20261214-fb-weekly post 1 a week on Facebook");
+    expect(d.text.match(/post 1 a week/g)).toHaveLength(1);
+    expect(d.text).not.toContain("proposals for you");
+    expect(growthDecisions("x\nGrowth-decision: g-1 hold YouTube\ny")).toEqual(["g-1 hold YouTube"]);
+    expect(growthDecisions("proposal: hold YouTube")).toEqual([]);
     ledger.close();
   });
 
@@ -2188,6 +2258,35 @@ test("support job: daily intake behind the zero-token precheck; prompts point to
   // `reporting.md` rule 1: prompts never send messages themselves.
   for (const name of ["support", "bugfix", "feature", "insights"])
     expect(read(name)).not.toMatch(/notify|telegram|webhook|chat/i);
+});
+
+test("support intake (outsiders' text): protected paths or a flagged report wait on the PR for the lead", async () => {
+  const support = (precheck: string) => setup({ jobs: [{ id: "support", kind: "support", deploy: false, precheck }] });
+  // a fix that also edits CI: PR opened, not merged, the lead asked to review it
+  let s = support("true");
+  script("fix-ci");
+  let r = await run(s, "support");
+  expect([r.status, r.outcome]).toEqual(["ok", "pr_open"]);
+  expect(r.record?.action).toContain("review PR https://git.example/");
+  expect(r.record?.action).toContain(".github/workflows/x.yml");
+  // a plain fix merges as before
+  s = support("true");
+  script("fix");
+  expect((await run(s, "support")).outcome).toBe("merged");
+  // a report the guard flagged: the prompt warns, and even a plain fix is not merged by the run
+  s = support("echo 'support precheck: 1 waiting'; echo 'KIT_UNTRUSTED_FLAGGED: rep-123 (override)'");
+  script("fix");
+  r = await run(s, "support");
+  expect([r.status, r.outcome]).toEqual(["ok", "pr_open"]);
+  expect(r.record?.action).toContain("rep-123");
+  const prompt = JSON.parse(readFileSync(join(fakeDir, "calls.jsonl"), "utf8").trim().split("\n")[0] ?? "{}").prompt;
+  expect(prompt).toContain("the guard flagged reports rep-123");
+  // other kinds keep their merge policy whatever they touch
+  expect(resolveJob({ id: "feature", kind: "feature" }).protectedPaths).toEqual([]);
+  expect(resolveJob({ id: "support", kind: "support", protectedPaths: [] }).protectedPaths).toEqual([]);
+  expect(reviewReason(["src/billing/stripe.ts"], { kind: "support" }, [])).toContain("src/billing/stripe.ts");
+  expect(reviewReason(["src/editor/toolbar.tsx"], { kind: "support" }, [])).toBeNull();
+  expect(flaggedInput("x\nKIT_UNTRUSTED_FLAGGED: a1b2 c3d4 (rules)\n")).toEqual(["a1b2", "c3d4"]);
 });
 
 test("urgent precheck: runs only for an unclaimed urgent issue or a failing health URL (rule 14)", async () => {

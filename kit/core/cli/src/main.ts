@@ -18,6 +18,7 @@ import { license, licenseAt } from "./commands/license.ts";
 import { map } from "./commands/map.ts";
 import { schema } from "./commands/schema.ts";
 import { services } from "./commands/services.ts";
+import { tools } from "./commands/tools.ts";
 import { update } from "./commands/update.ts";
 import type { Ctx } from "./ctx.ts";
 import { refreshLicense, settleLicenseRefresh } from "./license.ts";
@@ -42,6 +43,7 @@ const HANDLERS: Record<string, (ctx: Ctx) => Promise<Result>> = {
   forge,
   schema,
   services,
+  tools: (ctx) => tools(ctx),
 };
 
 async function run(argv: string[], json: boolean): Promise<Result> {

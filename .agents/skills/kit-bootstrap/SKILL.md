@@ -94,6 +94,8 @@ Only when the user asks for one product without a company repo, a forge of their
 15. Growth, once the site is live (skill `kit-growth`): verify the domain in search console and the second search
     engine's webmaster tools (human items when they need a login), submit the sitemap, publish `llms.txt`, run
     `references/launch-checklist.md` of that skill, and start the product's `docs/growth.md` channel table.
+    Offer the included marketing tools (a posting server and a demo-video app, `kit/core/docs/INCLUDED-TOOLS.md`):
+    optional, the user decides; if wanted, follow skill `kit-install-tools` (`bun run kit tools add <name> --json`).
 16. Load the `kit-autopilot-setup` skill and follow it. Enabling the schedule is a human step.
 17. Final check: `bun run kit doctor --json` and `bun run kit check --json`.
 

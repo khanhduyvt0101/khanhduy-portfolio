@@ -53,6 +53,15 @@ if (fixes.includes(scenario)) {
   }
   // The owner pauses the machine while the run is going.
   if (scenario === "pause") writeFileSync(process.env.FAKE_PAUSE ?? join(dir, "..", "state", "PAUSED"), "cut-over\n");
+} else if (scenario === "fix-ci") {
+  // a report-driven run that also edits CI (what an injected report would ask for)
+  mkdirSync(join(".github", "workflows"), { recursive: true });
+  writeFileSync(join(".github", "workflows", "x.yml"), "on: push\n");
+  writeFileSync(`fix-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "guard the null plan\n");
+  sh(["git", "add", "-A"]);
+  sh(["git", "commit", "-q", "-m", "fix: guard the null plan"]);
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "fixed", action: "" }));
 } else if (scenario.startsWith("followup-")) {
   // The follow-up job's session: settles every task named in its prompt (done), leaves them (left), or finds an
   // owner-only step (owner). No code change: host-side work.

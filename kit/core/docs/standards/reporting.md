@@ -51,7 +51,9 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
    Check: the contract test (`a spend cap ... the owner hears it once`, `2 messages per incident`).
 
 8. One digest per product per day (`autopilot report digest`, time `report.digestAt`): pull requests to review,
-   what shipped, repeated failures, runs over budget, one path to the list of runs. Same cap as rule 4. A day
+   what shipped, repeated failures, runs over budget, `growth-decision:` notes of run summaries (growth changes a
+   job made and logged, e.g. posting less on a channel: information, never a question, `growth.md` rules 5 and 24),
+   one path to the list of runs. Same cap as rule 4. A day
    with none of these sends no digest. It never repeats a message that was already sent. Optional fleet digest
    (`--fleet`): one line per product that had something, the quiet products on one line.
    Release streak: when 2 or more of the product's last 3 release attempts (30 days) failed, settled or not, the

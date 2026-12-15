@@ -19,8 +19,9 @@ GitHub only if the owner chooses it (record the swap) or as a publish mirror. Ch
 
 ## Step 2: what else the stack answer covers
 
-Demo videos and marketing or social posting have recommended optional tools (`STACK.md`, Operations;
-`kit/core/docs/OPTIONAL-TOOLS.md`): ask the user and follow that file if they want one.
+Demo videos and marketing or social posting have included, optional tools (`STACK.md`, Operations;
+`kit/core/docs/INCLUDED-TOOLS.md`): offer them, never force them; if the user wants one, follow skill
+`kit-install-tools` (`kit tools add <name>`).
 UI: follow skill `kit-ui` for every screen, page and email.
 Storage: create a database or bucket only when the code needs it, and index what queries filter on
 (`kit/core/docs/standards/storage.md`).

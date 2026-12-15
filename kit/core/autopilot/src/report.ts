@@ -57,6 +57,8 @@ export const PHRASES: Record<string, string> = {
   products: "products",
   release_streak: "releases failing",
   advisor_week: "advisor, last 7 days",
+  hardware_checks: "hardware checks not run",
+  growth_decisions: "growth decided (FYI)",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -369,6 +371,20 @@ export function releaseStreak(ledger: Ledger, s: Settings, now: number): { text:
  * The daily digest of one product: everything that was not worth a message of its own since the last digest.
  * Nothing shipped, nothing to review, nothing repeated: no message.
  */
+/** The `hardware-check: <check>` notes of a run summary: checks no Simulator or emulator can make (one line each). */
+export function hardwareChecks(summary: string): string[] {
+  return [...summary.matchAll(/\bhardware-check:[ \t]*([^\n;]+)/gi)].map((m) => one(m[1] ?? "", 90)).filter(Boolean);
+}
+
+/**
+ * The `growth-decision: <id> <change>` notes of a run summary: growth changes a job decided, applied and logged in the
+ * product's `docs/growth-decisions.md` (`growth.md` rules 5 and 24), such as posting less on a channel. The digest
+ * lists them for the owner as information; nothing waits for his answer.
+ */
+export function growthDecisions(summary: string): string[] {
+  return [...summary.matchAll(/\bgrowth-decision:[ \t]*([^\n;]+)/gi)].map((m) => one(m[1] ?? "", 90)).filter(Boolean);
+}
+
 export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Promise<{ sent: boolean; text: string }> {
   const now = io.now ?? Date.now();
   const p = s.product;
@@ -394,6 +410,10 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
       into.set(`${r.job} ${r.outcome}`, (into.get(`${r.job} ${r.outcome}`) ?? 0) + 1);
     }
   const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
+  // checks only real hardware could make (prompt rule: never a decision, listed here once a day)
+  const hardware = [...new Set(runs.flatMap((r) => hardwareChecks(r.summary)))];
+  // growth changes jobs made and logged (caps, holds, mix): the owner sees them, nothing waits for him
+  const decided = [...new Set(runs.flatMap((r) => growthDecisions(r.summary)))];
   // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
   const streak = releaseStreak(ledger, s, now);
   // the advisor's weekly use (standard `product-decisions.md` rule 8): Monday's digest only, when it was used
@@ -443,6 +463,8 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
           "; ",
         )}`
       : "",
+    decided.length ? `${t(s, "growth_decisions")}: ${join3(decided, "; ")}` : "",
+    hardware.length ? `${t(s, "hardware_checks")}: ${join3(hardware, "; ")}` : "",
     over.length
       ? `${t(s, "over_spend")}: ${join3(
           over.map((r) => `${r.job} $${r.cost_usd.toFixed(2)}`),
@@ -458,6 +480,8 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     !repeats.length &&
     !fails.size &&
     !over.length &&
+    !hardware.length &&
+    !decided.length &&
     !advisor &&
     !(streak && streak.latest > since);
   const row = { id: `digest:${p}:${now}`, product: p, job: t(s, "daily"), key, severity, text, created_at: now };

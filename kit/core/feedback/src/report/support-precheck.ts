@@ -12,9 +12,12 @@
  * Environment: `FEEDBACKCTL_URL` + `FEEDBACKCTL_TOKEN` (the admin token; the same names as `feedbackctl`), else the
  * host's `feedbackctl` on PATH (it reads its token itself); app id `FEEDBACK_APP_ID`, else the runner's
  * `KIT_PRODUCT`. `SUPPORT_PRECHECK_SWEEP=0` only reports what the sweep would close.
+ * Waiting reports are screened (`screen.ts`: rules + the host's `KIT_SUPPORT_SCREEN`); flagged ids go out as a
+ * `KIT_UNTRUSTED_FLAGGED: <ids>` line, so the run merges nothing on its own and its prompt warns about them.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { screenText } from "./screen.ts";
 import { apiAdmin, cliAdmin, type FeedbackAdmin, STALE_MS, sweep } from "./triage.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
@@ -57,8 +60,20 @@ export async function supportPrecheck(
       : "";
     if (r.errors.length && !r.waiting.length)
       return { code: 2, line: `support precheck: ${app}: ${r.errors.slice(0, 2).join("; ")}${closed}` };
+    // guard screen of what the agent will read: flagged ids go to the runner (no automatic merge, prompt warning)
+    const flagged: string[] = [];
+    const labels = new Set<string>();
+    for (const w of r.waiting) {
+      const subject = typeof w.diagnostics?.email_subject === "string" ? w.diagnostics.email_subject : "";
+      const s = await screenText(`${subject}\n${w.message ?? w.message_preview ?? ""}`, env, app);
+      if (s.flagged) {
+        flagged.push(w.id);
+        for (const l of s.labels) labels.add(l);
+      }
+    }
+    const flagLine = flagged.length ? `\nKIT_UNTRUSTED_FLAGGED: ${flagged.join(" ")} (${[...labels].join(", ")})` : "";
     return r.waiting.length
-      ? { code: 0, line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}` }
+      ? { code: 0, line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}${flagLine}` }
       : { code: 1, line: `support precheck: nothing waiting for ${app}${closed}${stale}` };
   } catch (error) {
     return { code: 2, line: `support precheck: ${error instanceof Error ? error.message : String(error)}` };

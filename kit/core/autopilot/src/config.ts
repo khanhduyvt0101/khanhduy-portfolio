@@ -6,6 +6,7 @@ import { hostCaps } from "../../gates/src/host.ts";
 import { advisorOf } from "./advisor.ts";
 import { hostSetting } from "./keywords.ts";
 import { type AutopilotConfig, JOB_KINDS, type Job, type JobConfig, type JobKind, type Settings } from "./types.ts";
+import { protectedPathsOf } from "./untrusted.ts";
 import { shellQuote } from "./util.ts";
 
 type Raw = {
@@ -35,16 +36,17 @@ const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
   release: { effort: "medium", maxTurns: 150, maxBudgetUsd: 15, timeoutMin: 150, merge: "auto", deploy: true },
   blog: { effort: "medium", maxTurns: 120, maxBudgetUsd: 6, timeoutMin: 120, merge: "auto", deploy: true },
   insights: { effort: "low", maxTurns: 60, maxBudgetUsd: 3, timeoutMin: 45, merge: "none", gate: "none" },
-  // Weekly review of channels and market research (`prompts/growth.md`): reads numbers and public pages, proposes at
-  // most 3 actions, posts nothing. Research (competitor pages, community search) needs the extra turns.
+  // Weekly review of channels and market research (`prompts/growth.md`): decides and applies growth changes (caps,
+  // cadence, mix), logs each in `docs/growth-decisions.md`, posts nothing. It merges like any docs change, so the log
+  // is on main for every other job to read (`growth.md` rule 24). Research needs the extra turns.
   growth: {
     schedule: "weekly mon 06:00",
     effort: "low",
     maxTurns: 90,
     maxBudgetUsd: 4,
-    timeoutMin: 60,
-    merge: "none",
-    gate: "none",
+    timeoutMin: 90,
+    merge: "auto",
+    deploy: false,
   },
   // Weekly keyword research (`prompts/keywords.md`, `growth.md` rule 17): fills the blog's queue file
   // `docs/seo/keywords.json` for the next week. Data only, so it merges on a green gate and never deploys. Sunday, so
@@ -177,6 +179,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     toolsets: [...(d.toolsets ?? toolsets)],
     advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
+    protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths })],
   };
 }
 

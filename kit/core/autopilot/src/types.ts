@@ -60,6 +60,11 @@ export interface JobConfig {
   gate?: "fast" | "full" | "none";
   merge?: MergePolicy;
   /**
+   * Globs of paths this job may change only through a reviewed PR (never merged by the run). Default: the list in
+   * `untrusted.ts` for jobs fed by outsiders' text (kind `support`), none otherwise; `[]` turns it off.
+   */
+  protectedPaths?: string[];
+  /**
    * Zero-token check before anything else: one command in the repo. A non-zero exit means "nothing to do": no
    * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run.
    */

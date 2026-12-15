@@ -20,7 +20,7 @@ current submission rules before you start: rules change.
 - A list of free directories and launch sites that fit the product; skip paid-only and "featured" offers
   (owner step). Most take weeks to months and bring a handful of visits each: do it once, not as a loop.
 - Every listing: all fields filled, same name, one-line pitch and description, real screenshots, a short demo
-  video (recommended tool: `kit/core/docs/OPTIONAL-TOOLS.md`), a link with `utm_source=<site>&utm_medium=listing`.
+  video (recommended tool: `kit/core/docs/INCLUDED-TOOLS.md`), a link with `utm_source=<site>&utm_medium=listing`.
 - Respect sites that ban automated or agent submissions, and launch sites that ban asking for votes. Captcha,
   account creation or payment: owner step.
 - Store apps: the store listing is the landing page; links to the store lose UTM on the way, so count store page

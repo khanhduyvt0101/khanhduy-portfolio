@@ -154,6 +154,18 @@ export const COMMANDS: CommandSpec[] = [
     options: [flag("--purge", "uninstall: also remove the service's data, secrets and user")],
   },
   {
+    name: "tools",
+    usage:
+      "kit tools list | add <name> [--key <licence>] [--agent claude|codex|all|none] [--no-service] | doctor [name]",
+    summary:
+      "The included marketing tools (docs/INCLUDED-TOOLS.md): install the official signed build, activate the licence (--key or the tool's env var, never printed), register its MCP server for the agent; doctor: pass/fail per check with a fix. Safe to re-run",
+    options: [
+      opt("--key", "add: licence key (prefer the tool's environment variable; never printed)"),
+      opt("--agent", "add: register the MCP server for claude, codex, all or none (default: the agent in use)"),
+      flag("--no-service", "add: install no background service (systemd/launchd); you keep the server running"),
+    ],
+  },
+  {
     name: "context",
     usage: "kit context --job <job id>",
     summary: "Deterministic briefing for an autopilot job",

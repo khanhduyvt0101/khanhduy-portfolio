@@ -7,9 +7,15 @@ import { channelFunnel, type FunnelRow, funnelSql, LINK_CHECK_MS, REAL_USERS_SQL
 
 const here = import.meta.dir;
 
-test("growth job: weekly, no gate, no merge; prompt under 6 kB and never posts or sends", () => {
+test("growth job: weekly, merges its docs (the decision log reaches main), no deploy; prompt under 6 kB, never posts", () => {
   const job = resolveJob("growth");
-  expect(job).toMatchObject({ kind: "growth", merge: "none", gate: "none", schedule: "weekly mon 06:00" });
+  expect(job).toMatchObject({
+    kind: "growth",
+    merge: "auto",
+    gate: "full",
+    deploy: false,
+    schedule: "weekly mon 06:00",
+  });
   const prompt = readFileSync(join(here, "prompts", "growth.md"), "utf8");
   expect(prompt.length).toBeLessThan(6 * 1024);
   for (const part of ["Never post", "at most three", "28 days", "56 days", "docs/growth.md"])

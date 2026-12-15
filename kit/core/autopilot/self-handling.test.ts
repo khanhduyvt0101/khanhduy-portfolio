@@ -137,7 +137,7 @@ describe("handoff of a finished run", () => {
       const untagged = rec({ outcome: "released", action: "restore the token", handoff });
       expect([runResult(untagged), classify(untagged)]).toEqual(["ok", null]);
     }
-    // job proposals of a growth review (merge none): handed off, never the owner's decision
+    // job proposals of a growth review: handed off, never the owner's decision
     const proposals = rec({
       kind: "growth",
       outcome: "no_merge",
@@ -403,4 +403,40 @@ test("a macOS privacy switch the host can click is the follow-up job's; password
   expect(followup).toContain("never type it yourself: hand the exact task to the agent the host documents on that Mac");
   expect(followup).toContain("only when that agent reports it cannot");
   expect(read("_shared")).toContain("even behind a password sheet, is the follow-up job's first");
+});
+
+test("growth decides and logs; no job silently undoes a logged decision; a 0 or a drop needs the data check", () => {
+  const read = (name: string) =>
+    readFileSync(join(dirname(new URL(import.meta.url).pathname), "prompts", `${name}.md`), "utf8").replace(
+      /\s+/g,
+      " ",
+    );
+  const shared = read("_shared");
+  for (const rule of [
+    "read `docs/growth-decisions.md` before you touch how or how much a channel posts",
+    "Never silently undo one, also when a task asks to",
+    "add a `counter: <id>` entry with your evidence",
+    "the next growth run decides again",
+    "`growth-decision: <id> <the change>`",
+    "a failed data check means no change",
+    "Only a platform penalty",
+  ])
+    expect(shared).toContain(rule);
+  expect(shared).not.toContain("`proposal: <the change>`");
+  const followup = read("followup");
+  expect(followup).toContain("is applied only with its entry in `docs/growth-decisions.md`");
+  expect(followup).toContain("never undo a logged decision, add a `counter:` entry instead");
+  expect(followup).not.toContain("`proposal: <the change>`");
+  const growth = read("growth");
+  for (const rule of [
+    "decide what to change, apply it and log why",
+    "`slowed`, lower its cadence",
+    "`paused` at once", // a platform penalty still pauses at once
+    "changes nothing before the data check",
+    "`docs/growth-decisions.md` (rule 24 format; never edit old ones)",
+    "`growth-decision: <id> <change>`",
+    "Weigh each `counter:` again",
+  ])
+    expect(growth).toContain(rule);
+  expect(growth).not.toContain("propose a lower cadence");
 });

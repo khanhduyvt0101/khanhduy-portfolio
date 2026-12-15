@@ -1,7 +1,7 @@
 # Short video factory: goal, must-haves, pitfalls
 
 For a product whose owner turned on short video (`growth.md` rules 13-16). The kit ships no factory code; the
-posting tool and the video tool are the owner's choice (`OPTIONAL-TOOLS.md`). Build only what the product needs.
+posting tool and the video tool are the owner's choice (`INCLUDED-TOOLS.md`). Build only what the product needs.
 
 ## Goal
 Each short is different enough that the feed does not learn to skip it, tied to visits by its own code, and

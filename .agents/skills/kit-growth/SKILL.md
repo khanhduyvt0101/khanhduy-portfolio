@@ -21,8 +21,15 @@ Help people find the product through channels measured to the sale, and stop the
    `keywords: { langs, markets, seeds }` in `kit.config.ts`.
 3. **Launch once.** `references/launch-checklist.md`, after the first deploy.
 4. **Channel table.** The product's `docs/growth.md`: one line per channel with status, cost, 28-day visits /
-   sign-ups / sales and a review date. The weekly `growth` job keeps it and applies the stop rules (`growth.md`
-   rule 5); no job yet: apply them whenever you update it.
+   sign-ups / sales and a review date. The weekly `growth` job keeps it, decides and applies the stop rules and
+   other growth changes itself (`growth.md` rule 5); no job yet: apply them whenever you update it.
+4a. **Decision log.** `docs/growth-decisions.md` (`growth.md` rule 24): one append-only entry per growth change
+   (cap, hold, pause, resume, cadence, mix, experiment, spend moved), written before it is applied: action and
+   where, data with window and source, data check, why, expected effect, review date and revert condition.
+   Newest first, never edited; reversals and objections are new entries (`reverts:`, `counter: <id>`). Every
+   agent reads it before touching posting, and none silently undoes an entry: disagree with a `counter:` entry
+   (fix the data if it is a bug) and let the growth job decide again. The run summary carries
+   `growth-decision: <id> <change>`; the owner digest shows it as FYI, never as a question.
 5. **Research.** The same weekly job keeps `docs/market.md`: competitors' public changes, target queries, public
    threads worth a reply, at most three proposals (`growth.md` rule 11). Seed `growth.research` in
    `kit.config.ts` (competitors, queries, community sites); paid data providers are off until set and run only
@@ -41,11 +48,11 @@ Help people find the product through channels measured to the sale, and stop the
 ## Extension points
 
 - **Social posting:** a `custom` job (`merge: "pr"`, its own prompt) that calls the posting tool. Recommended
-  default: the posting and scheduling backend in `kit/core/docs/OPTIONAL-TOOLS.md`; the owner may plug in any
+  default: the posting and scheduling backend in `kit/core/docs/INCLUDED-TOOLS.md`; the owner may plug in any
   other poster. The tool owns rate limits and duplicate checks. Posts carry UTM links, describe only the running
   version, honour `PAUSED`, and their numbers reach watch.
 - **Demo and promo videos** (listings, store pages, short videos): recommended default in
-  `kit/core/docs/OPTIONAL-TOOLS.md`; any other video tool works. Read each tool's current docs and use the owner's
+  `kit/core/docs/INCLUDED-TOOLS.md`; any other video tool works. Read each tool's current docs and use the owner's
   own key.
 - **Community replies** (forums, Q&A sites, link aggregators) from a brand account: answer real questions only,
   say it is the brand, a few per day, no links while the account is new, never between the product's own
@@ -65,7 +72,11 @@ Help people find the product through channels measured to the sale, and stop the
   resubmit the sitemap and press Validate fix. Expected reasons (http/www redirects, tracked-link alternates,
   guessed-URL 404s, `/cdn-cgi/`, crawled/discovered not indexed) are never "fixed".
 - Measure to the order before spending on any channel; no number, no spend.
-- Stop rules: 28 days without anyone reaching an intent step = run less; 56 days without a sign-up = stop.
+- Stop rules: 28 days without anyone reaching an intent step = run less; 56 days without a sign-up = stop. The
+  growth job decides and applies them without an owner yes, logged first (step 4a); a platform penalty (removed
+  post, warning, limit, ban) pauses a channel at once from any job, logged too.
+- Data check before acting on a 0 or a sudden drop: the step's events still arrive, the funnel's stage names
+  match the product's real events, a known conversion shows up. A broken funnel is a bugfix, not a growth cut.
 - Free directories once, at launch, with UTM. No paid ads, featured slots or paid listings without the owner's yes.
 - Dead listings (`growth.md` rule 12): a listing page no reader can open on checks 24 h+ apart (404/410, DNS or
   connection failure, removed or archived, parked, bot or login wall) is `gone`: remove our links to it (strip,

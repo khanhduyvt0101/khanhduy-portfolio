@@ -70,7 +70,7 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
      runner uses `KIT_HOST_CAPS` (or `autopilot.hostCaps`) when set, else the same detection as `kit gate`; a
      machine without one skips the job.
    - `merge`: `pr`, `auto` or `none`. Unset = the kind's default (`auto` + deploy for `bugfix`, `feature`,
-     `release`, `blog`, `support`, `keywords` (no deploy); `none` for `insights`, `growth`, `extended`; `pr` for `kit-update`, `custom`). Keep the
+     `release`, `blog`, `support`, `keywords`, `growth` (no deploy); `none` for `insights`, `extended`; `pr` for `kit-update`, `custom`). Keep the
      default; set `pr` only where the owner wants to review (money, pricing) (`autopilot.md` rule 12). Outage path: see
      "Urgent issues: fix at once" below (rule 14; it replaces any separate urgent-issue dispatcher, which must be
      turned off for the product). `deploy: true` only with

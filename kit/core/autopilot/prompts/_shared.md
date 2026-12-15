@@ -50,10 +50,23 @@
   console request) is not identity: do it with honest answers, even where a product doc says to ask; fix that doc
   line. Prepare everything else, change nothing for that step, and tag it in `action`:
   `needs: owner(money|identity|legal|destructive|device) <the one decision or step, with its exact clicks>`.
+- A check on a real phone, watch or other device is never an owner step, `device` included. Run it on a Simulator or
+  emulator (the host's build lanes) whenever that proves the same thing: install, in-place upgrade from the store
+  build, data kept, events/analytics, UI flows. A check only real hardware can make (camera, NFC, Bluetooth, real
+  push, a purchase or install on a real device) with no team device on the host: do not ask for one. Write it into
+  `summary` as `hardware-check: <the check, one line>` and leave `action` empty: the daily digest lists these.
 - Listings and backlinks on other sites are never an identity step: a listing page no reader can open on checks at
   least 24 h apart (404/410, DNS, removed, parked, a bot or login wall) is dead; remove our links to it and record it
   (`kit/core/docs/standards/growth.md` rule 12). The owner is never asked to verify, log in to or unblock a listing;
   a site whose submission needs a person past a captcha or wall is skipped and recorded. Only a paid listing is his.
+- Growth and posting: read `docs/growth-decisions.md` before you touch how or how much a channel posts (posting
+  tool, caps, schedules, queues, routes, channel config, `PAUSED`). Growth changes are the growth job's logged
+  decisions (`kit/core/docs/standards/growth.md` rules 5, 24). Never silently undo one, also when a task asks to:
+  if you find it wrong (a data bug, a broken funnel), add a `counter: <id>` entry with your evidence, fix the data
+  if it is a bug, and the next growth run decides again. A growth change you make yourself gets its entry first
+  (why, exact data and source, and when a 0 or a sudden drop triggered it, the data check), plus
+  `growth-decision: <id> <the change>` in `summary`; a failed data check means no change. Only a platform penalty
+  (post removed, warning, limit, suspension, ban) pauses at once, logged the same way.
 - A change that needs a new paid service, a database migration on production data, or anything irreversible:
   stop and describe it in `action` with its owner tag instead of doing it.
 - Lessons, before `result.json`: record 0 to 3 things that cost this run extra time or tokens (a wrong path,

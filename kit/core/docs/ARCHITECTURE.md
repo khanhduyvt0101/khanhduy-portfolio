@@ -136,7 +136,7 @@ error, `2` login or network needed, `3` a human must act, `4` confirmation neede
 | `kit update --done <id>` / `--skip <id> --reason <text>` | Close a change the script left for the agent |
 | `kit doctor` | Cheap checks: drift, manifest, AGENTS.md size, long files, hooks, pack paths, jobs, environments |
 | `kit gate fast\|full\|deploy\|extended` | Run a gate: cached, quiet, exit 5 on failure |
-| `kit schema`, `kit license check`, `kit feedback send`, `kit services list\|install\|check\|uninstall` | The command and option catalogue; the licence check and the feedback channel of a kit copy that configures them (`kit.json` `license`, `feedback`, off by default: `kit/core/cli/README.md`); the kit's own services, each installed on its own (`standards/service-installers.md`) |
+| `kit schema`, `kit license check`, `kit feedback send`, `kit services list\|install\|check\|uninstall`, `kit tools` | The command and option catalogue; the licence check and the feedback channel of a kit copy that configures them (`kit.json` `license`, `feedback`, off by default: `kit/core/cli/README.md`); the kit's own services, each installed on its own (`standards/service-installers.md`); `kit tools add\|doctor\|list`: the included marketing tools (`INCLUDED-TOOLS.md`) |
 | `kit map`, `kit context --job <id>`, `kit fleet status\|update\|run`, `kit forge pr\|status\|release\|repo` | Conveniences: code map, autopilot briefing, the same across a fleet, the git host (Forgejo by default, or GitHub; from `origin`; `kit doctor` warns when the default branch does not require `kit/gate-full`) |
 
 Kit source: `--kit <dir>` (or `KIT_SOURCE`) or `update --to main|<sha>`, else the CLI's own kit checkout, else the
