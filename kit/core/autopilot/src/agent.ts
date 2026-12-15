@@ -329,6 +329,8 @@ export interface ResearchAnswer {
   citations: string[];
   findings: string;
   draft: string;
+  /** a hand-over because the question is a team decision: money | legal | identity | destructive | angry, else "" */
+  risk: string;
   actions: { type: "bug" | "feature"; title: string; body: string }[];
   learned: { q: string; a: string } | null;
 }
@@ -366,6 +368,7 @@ export function readAnswer(dir: string): ResearchAnswer | null {
         .slice(0, 10),
       findings: scrub(str(j.findings, 1200)),
       draft: str(j.draft, 2000),
+      risk: ["money", "legal", "identity", "destructive", "angry"].includes(str(j.risk, 20)) ? str(j.risk, 20) : "",
       actions,
       learned,
     };

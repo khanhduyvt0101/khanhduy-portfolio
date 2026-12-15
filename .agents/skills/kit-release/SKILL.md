@@ -12,8 +12,8 @@ decision, one migration per PR, no open session during an external wait): `kit/c
 The scripts below are the default stack's and ship in the packs. They call external tools (hosting CLI, build,
 signing, store tools): never copy such a command from memory; check the tool's current docs or `--help` and the
 script header. Swapped hosting, signing or store layer: skill `kit-stack` and the package `AGENTS.md`.
-Announcing: demo videos and marketing have recommended optional tools (`STACK.md`, Operations;
-`kit/core/docs/OPTIONAL-TOOLS.md`): ask the user; if wanted, follow that file. Growth
+Announcing: demo videos and marketing have included, optional tools (`STACK.md`, Operations;
+`kit/core/docs/INCLUDED-TOOLS.md`): ask the user; if wanted, follow that file. Growth
 work in general: skill `kit-growth`.
 Store and desktop apps (signing, notarization, testers, review, phased rollout, update feeds): `kit-app-release`.
 
@@ -22,7 +22,8 @@ Store and desktop apps (signing, notarization, testers, review, phased rollout, 
 - Web, API, bot and service changes release automatically after the green merge. Store apps and direct-download
   macOS batch merged work into one scheduled release. Across repos: backend first, then clients.
 - Client apps: before shipping, upgrade the production version to the new build and prove data and sign-in
-  survive. For mobile, include that proof in the one representative run (`testing.md` rule 10). After release,
+  survive, on a Simulator/emulator (install the production build, then the new one over it, no uninstall); never
+  ask for a physical device for this proof. For mobile, include that proof in the one representative run (`testing.md` rule 10). After release,
   run the key flow on the live build and see its events and errors tagged with it.
 - When a store release is live, update the product website and listing metadata that point to it. The kit
   schedules no bulk email; posts only through an owner-enabled growth extension point (`growth.md` rule 6).

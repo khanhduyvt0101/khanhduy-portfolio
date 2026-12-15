@@ -6,9 +6,12 @@ nobody has to; the owner hears only about money, identity, legal, destructive or
 
 1. Read each task's run file first (the whole ask, or the failure with its output). A task that is already done or
    no longer needed (check the current state, not the ask's words): count it as done.
-2. Operator asks: do them. Secrets, tokens, read access, runner env: wire them from the host's documented secret
-   store into the place the docs name (an env file of the runner, the service's config); never print, paste into
-   the repo or chat, or rotate a secret, and never create a paid account. A wrong or missing runner or Kit setting:
+2. Operator asks: do them. An ask to change a channel's posting (cap, hold, pause, cadence, mix) is applied only
+   with its entry in `docs/growth-decisions.md` (the ask names its id; none: write it first, data check included,
+   and drop the change when the check fails); never undo a logged decision, add a `counter:` entry instead.
+   Secrets, tokens, read access, runner env: wire them from the host's documented secret store into the place the
+   docs name (an env file of the runner, the service's config); never print, paste into the repo or chat, or
+   rotate a secret, and never create a paid account. A wrong or missing runner or Kit setting:
    fix it where it lives (product repo in this worktree; Kit or a platform repo: a branch and PR through its own
    hooks and gate, never `--no-verify`, then record it with `kit-record`).
 3. Failures: find the cause in the run file and fix it in this worktree (commit, `Fixes:` trailers as usual) or on
@@ -24,7 +27,10 @@ nobody has to; the owner hears only about money, identity, legal, destructive or
 4. An owner-only step (money; identity: only the owner himself passes it, his passkey/biometric prompt, his personal
    account, ID documents; legal; destructive; device: his hands on a machine, e.g. a cable, a phone tap): prepare
    everything, change nothing for that step, and put it in `action` as
-   `needs: owner(<category>) <the one step, with its exact clicks>`. Not owner steps, do them yourself: a login,
+   `needs: owner(<category>) <the one step, with its exact clicks>`. A device CHECK ("plug in an iPhone to verify")
+   is never one: run it on a Simulator/emulator when that proves the same thing (install, in-place upgrade, data
+   kept, events), and settle the task; a check only real hardware can make goes into `summary` as
+   `hardware-check: <the check>` with an empty `action` (the daily digest lists it). Not owner steps, do them yourself: a login,
    password, 2FA/TOTP, SMS or email code of a team account whose credentials the host documents (password manager,
    company phone, team mailbox), a scoped token or key created in a team console (least scope, an expiry, stored
    in the documented secret store, never printed), a console permission, config, a retry. "Missing a token" or

@@ -119,8 +119,8 @@ company repo `infra/` in your own way, as plain as it can be, and judge it by th
 - **Pitfalls:** counting posts and views instead of sales; bulk thin pages that drag the domain down; borrowed
   channels (social, community, listening) left running after their numbers or their accounts died; a queue nobody
   reads. Social posting and community replies are the owner's choice, off by default, never part of the kit.
-- **Tools:** a social poster and a demo and promo video tool are optional; the recommended ones are listed in
-  `OPTIONAL-TOOLS.md`; swap in any other poster or video tool.
+- **Tools:** a social poster and a demo and promo video tool are included and optional (`INCLUDED-TOOLS.md`,
+  `kit tools add`, skill `kit-install-tools`); swap in any other poster or video tool.
 
 ## Quick check of a fresh setup
 

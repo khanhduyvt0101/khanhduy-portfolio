@@ -367,7 +367,7 @@ export const growthProvider: Provider = {
       search: Object.keys(totals).length
         ? { window_days: days, totals }
         : "no search metrics in watch: the host runs no `bun kit/core/autopilot/scripts/search.ts collect` timer (tracking.md rule 12)",
-      read: "docs/growth.md (the previous table)",
+      read: "docs/growth.md (the previous table), docs/growth-decisions.md (the decision log)",
     };
   },
 };

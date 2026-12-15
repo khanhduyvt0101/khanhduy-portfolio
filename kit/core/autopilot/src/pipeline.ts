@@ -82,6 +82,7 @@ import {
   releaseWaitS,
 } from "./trigger.ts";
 import { EXIT, type Exec, type Job, type RunRecord, type RunStatus, type Settings } from "./types.ts";
+import { flaggedInput, reviewReason } from "./untrusted.ts";
 import { onInterrupt, realExec, scrub, shell, ulid, writeAtomic } from "./util.ts";
 
 /**
@@ -410,6 +411,29 @@ async function startJob(s: Settings, jobId: string, o: RunOptions, interrupt: Ab
   }
 }
 
+/**
+ * How long a run waits for the product's release lock and how long it holds it once taken: a running release is
+ * waited for as long as the run's own time allows (a Mac app release holds it for an hour).
+ */
+function releaseLockMs(job: Job, deadline: number): [waitMs: number, holdMs: number] {
+  const deployS = typeof job.deploy === "object" && "run" in job.deploy ? (job.deploy.timeoutS ?? 1800) : 1800;
+  const holdMs = (job.deploy ? deployS + (job.verify?.timeoutS ?? 300) + 1200 : 900) * 1000;
+  const waitMs = process.env.KIT_AUTOPILOT_RELEASE_WAIT_S
+    ? releaseWaitS() * 1000
+    : Math.max(releaseWaitS() * 1000, Math.min(3 * 3600_000, deadline - Date.now() - 600_000));
+  return [waitMs, holdMs];
+}
+
+/**
+ * A precheck that exits 0 with a `KIT_RELEASE_PENDING: <why>` line says the base branch holds merged work that was
+ * never released (its release failed after the merge, or it was merged by hand). A run with nothing new to commit
+ * ends `no_change` before any deploy, so without this such a fix waited for the next unrelated change, or a person.
+ */
+export function releasePending(stdout: string): string | null {
+  const why = /^KIT_RELEASE_PENDING:[ \t]*(\S.*)$/m.exec(stdout)?.[1]?.trim();
+  return why ? why.slice(0, 300) : null;
+}
+
 async function prepare(
   s: Settings,
   job: Job,
@@ -432,6 +456,10 @@ async function prepare(
         `$${spent.toFixed(2)} spent in 24 h, cap $${s.dailyBudgetUsd} (autopilot.dailyBudgetUsd)`,
       );
   }
+  /** The precheck's `KIT_RELEASE_PENDING:` line: the base branch is merged but not released. */
+  let pending: string | null = null;
+  /** The precheck's `KIT_UNTRUSTED_FLAGGED:` line: outsiders' reports the guard flagged (untrusted.ts). */
+  let flagged: string[] = [];
   // a resumed run finishes an earlier change: the precheck's input was used up by that run
   if (job.precheck && !resume) {
     const facts = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
@@ -440,6 +468,10 @@ async function prepare(
     if (check.code === 1) {
       clearBusy(s, job.id); // nothing to do now: a busy start waiting for its retry has nothing to do either
       throw new Stop("skipped", "nothing_to_do", "precheck exit 1");
+    }
+    if (check.code === 0) {
+      pending = releasePending(check.stdout);
+      flagged = flaggedInput(check.stdout);
     }
     if (check.code !== 0) {
       const said = (check.stderr || check.stdout).trim().slice(-200);
@@ -464,7 +496,7 @@ async function prepare(
     const lease = acquireLease(s, hold);
     if (lease) {
       clearBusy(s, job.id); // this start runs the job: an earlier busy start of it needs no retry any more
-      return lease;
+      return { lease, pending, flagged };
     }
     if (!(leaseClock.now() < end))
       throw new Stop(
@@ -602,9 +634,103 @@ async function locked(
   let startBase = "";
   /** The product's release command refused the still unmerged change (controller hand-off exited non-zero). */
   let refused = false;
+  type Tree = Awaited<ReturnType<typeof addWorktree>>;
+  /** Deploy + verify with the release lock held: the product's release command (or the deploy gate), then `verify`. */
+  const deployAndVerify = async (
+    tree: Tree,
+    prUrl: string,
+    delegated: boolean,
+    head: string,
+    markFixed: (sha: string) => void,
+  ) => {
+    await timed("deploy", async () => {
+      // The release and poll commands must know what they act on: the run's facts are in their environment.
+      const facts = {
+        KIT_RUN_ID: runId,
+        KIT_PRODUCT: s.product,
+        KIT_JOB: job.id,
+        KIT_PR_URL: prUrl,
+        KIT_COMMIT: rec.commit ?? "",
+        KIT_REPO_DIR: s.repoDir,
+        // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
+        KIT_RELEASE_HOLDER: String(process.pid),
+        ...(delegated ? { KIT_PR_HEAD: head } : {}),
+      };
+      if (typeof job.deploy === "object" && "run" in job.deploy) {
+        // The product's own release command replaces the deploy gate.
+        if (delegated) holdIfPaused("the controller handoff");
+        const own = await exec(shell(job.deploy.run), {
+          cwd: tree.dir,
+          env: facts,
+          timeoutS: job.deploy.timeoutS ?? 1800,
+        });
+        output = `${own.stdout}${own.stderr}`;
+        if (own.code !== 0) {
+          refused = delegated;
+          throw new Stop("failed", "deploy_failed", `${job.deploy.run} exit ${own.code}${exitClass(own.code)}`);
+        }
+        // A release the product may only make at a set time (a maintenance window with an advance notice): the
+        // command booked it and says when on a `KIT_DEPLOY_SCHEDULED: <when>` line. That is the run's end, not a
+        // question for the owner: outcome `scheduled`, the PR stays open, its issues stay with it.
+        const later = /^KIT_DEPLOY_SCHEDULED:[ \t]*(\S.*)$/m.exec(own.stdout)?.[1]?.trim();
+        if (later) throw new Stop("ok", "scheduled", later.slice(0, 200));
+        if (delegated) {
+          facts.KIT_COMMIT = await confirmControllerMerge(s, exec, tree.dir, own.stdout, head).catch((e: unknown) => {
+            throw new Stop("failed", "deploy_failed", e instanceof Error ? e.message : String(e));
+          });
+          markFixed(facts.KIT_COMMIT);
+        }
+      } else {
+        const d = await gate(s, exec, tree.dir, "deploy", typeof job.deploy === "object" ? job.deploy.platforms : []);
+        if (!d.ok) {
+          output = d.failure;
+          throw new Stop("failed", d.needsHuman ? "human_needed" : "deploy_failed", d.reason);
+        }
+      }
+      const v = job.verify;
+      if (v?.run) {
+        const done = await exec(shell(v.run), { cwd: tree.dir, env: facts, timeoutS: v.timeoutS });
+        output = `${done.stdout}${done.stderr}`;
+        if (done.code !== 0) throw new Stop("failed", "verify_failed", `${v.run} exit ${done.code}`);
+      }
+      if (v?.url && !(await healthy(v.url, v.timeoutS, interrupt)))
+        throw new Stop("failed", "verify_failed", `${v.url} did not answer 2xx`);
+    });
+  };
+  /** A verified release: search engines, issue states, the release sweep and host hooks; ends the run `released`. */
+  const shipped = async (tree: Tree): Promise<never> => {
+    // Search engines learn about the released pages (tracking.md rule 12); a failure here never fails the release.
+    if (s.search?.submit) {
+      const env = { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id, KIT_COMMIT: rec.commit ?? "" };
+      await exec(shell(s.search.submit), { cwd: tree.dir, env, timeoutS: 600 }).catch(() => null);
+    }
+    rec.release = rec.commit?.slice(0, 12) || null;
+    for (const id of rec.issues)
+      queueTransition(ledger, s, rec, id, "released", { commit: rec.commit ?? "", release: rec.release });
+    // The release also ships every earlier fix still `fixed` on Watch (merged by another job, by hand, or by a squash
+    // that lost its `Fixes:` trailer): mark each one whose fix commit is in the released history.
+    if (rec.commit)
+      for (const f of await sweepReleased(s, exec, tree.dir, rec.commit, env, { skip: rec.issues }))
+        queueTransition(ledger, s, rec, f.id, "released", {
+          commit: f.commit,
+          release: rec.release,
+          note: `shipped by release ${rec.release} (run ${runId})`,
+          force: true,
+        });
+    // Host release hooks (release-hooks.ts): things that must follow every release; never fail the release.
+    if (rec.commit)
+      for (const h of await runReleaseHooks(
+        exec,
+        { product: s.product, commit: rec.commit, release: rec.release ?? "", cwd: tree.dir },
+        env,
+      ))
+        if (h.code !== 0) console.error(`release hook ${h.hook} exit ${h.code}: ${h.detail}`);
+    throw new Stop("ok", "released");
+  };
   try {
     if (c.resume) resumed = ledger.getRun(c.resume);
-    lease = await prepare(s, job, ledger, rec, { ...c, resume: !!resumed });
+    const prep = await prepare(s, job, ledger, rec, { ...c, resume: !!resumed });
+    lease = prep.lease;
     await sweepLeftovers(s, exec, (id) => ledger.isRunning(id)).catch(() => {});
     // the change lives on the branch of the run that pushed it: a resume of a failed resume looked only for the
     // resume's own branch, which never existed ("branch ... is gone"); earlier runs of the same PR come next
@@ -640,6 +766,39 @@ async function locked(
       if (!rec.summary) rec.summary = `research answer, confidence ${answer.confidence}`;
       throw new Stop("ok", "answered", `confidence ${answer.confidence}`);
     }
+    if (prep.pending && job.kind !== "followup") {
+      // The base is merged but not released (KIT_RELEASE_PENDING from the precheck): ship it as it is under the
+      // release lock, with no agent session, gate re-run or merge (the base was gated before it was merged).
+      if (!job.deploy)
+        throw new Stop(
+          "failed",
+          "runner_error",
+          "the precheck says KIT_RELEASE_PENDING but the job has no deploy step",
+        );
+      rec.detail = `release of ${s.baseBranch}: ${prep.pending}`;
+      const pre = await timed("preflight", () => releasePreflight(s, exec, tree.dir, job.id));
+      if (!pre.ok) throw new Stop("failed", "preflight_failed", pre.reason);
+      holdIfPaused("the deploy");
+      const unlock = await acquireReleaseLock(s, ...releaseLockMs(job, deadline));
+      if (!unlock)
+        throw new Stop("failed", "deploy_failed", "another release of this product is still going (lock busy)");
+      try {
+        // With the lock held nothing lands on the base: release its newest commit.
+        await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd: tree.dir, timeoutS: 300 });
+        const head = (await exec(["git", "rev-parse", `origin/${s.baseBranch}`], { cwd: tree.dir })).stdout.trim();
+        const moved = head ? await exec(["git", "reset", "--quiet", "--hard", head], { cwd: tree.dir }) : null;
+        if (!head || moved?.code !== 0)
+          throw new Stop("failed", "runner_error", `cannot put the release worktree on origin/${s.baseBranch}`);
+        rec.commit = head;
+        rec.summary ||= `released ${s.baseBranch} at ${head.slice(0, 12)}: ${prep.pending}`;
+        ledger.upsertRun(rec);
+        await tree.handOver();
+        await deployAndVerify(tree, "", false, head, () => {});
+      } finally {
+        unlock();
+      }
+      return await shipped(tree);
+    }
     const issue =
       job.source === "watch-urgent" && watch && !resumed
         ? await watch.claimUrgent(actorOf(s, job.id), c.issue).catch(() => null)
@@ -670,7 +829,7 @@ async function locked(
     } else {
       await agent(
         tree.dir,
-        buildPrompt(s, job, { runId, briefing: brief, deadline, issue, asks, tasks }),
+        buildPrompt(s, job, { runId, briefing: brief, deadline, issue, asks, tasks, flagged: prep.flagged }),
         job.maxTurns,
       );
       Object.assign(rec, readResult(tree.dir));
@@ -738,6 +897,24 @@ async function locked(
     ledger.upsertRun(rec);
     for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
     if (job.merge === "pr") throw new Stop("ok", "pr_open");
+    // a run fed by outsiders' text (support intake): a flagged report or a change to protected paths (CI, hooks,
+    // deploy, secrets, dependencies, agent instructions, auth/payment) waits on its PR for the lead's review
+    const changed = (
+      await exec(["git", "diff", "--name-only", `origin/${s.baseBranch}...HEAD`], { cwd: tree.dir })
+    ).stdout
+      .split("\n")
+      .map((f) => f.trim())
+      .filter(Boolean);
+    const review = reviewReason(changed, job, prep.flagged);
+    if (review) {
+      rec.action =
+        `review PR ${prUrl} (not merged automatically: ${review}); merge it only if the diff does nothing but fix the reported problem`.slice(
+          0,
+          600,
+        );
+      ledger.upsertRun(rec);
+      throw new Stop("ok", "pr_open", `held for review: ${review}`.slice(0, 300));
+    }
 
     const delegated = job.merge === "controller";
     const markFixed = (sha: string) => {
@@ -760,14 +937,8 @@ async function locked(
     // middle made release tools fail on "main advanced" / "not the release commit". The lock is taken before the merge
     // and held through deploy + verify; a job that only merges holds it for the merge. Pushes to the base branch from
     // anywhere else are refused by the kit pre-push hook while it is held (hook-release-freeze.ts).
-    const deployS = typeof job.deploy === "object" && "run" in job.deploy ? (job.deploy.timeoutS ?? 1800) : 1800;
-    const holdMs = (job.deploy ? deployS + (job.verify?.timeoutS ?? 300) + 1200 : 900) * 1000;
     holdIfPaused("the merge");
-    // Wait for a running release as long as this run's own time allows (a Mac app release holds it for an hour).
-    const waitMs = process.env.KIT_AUTOPILOT_RELEASE_WAIT_S
-      ? releaseWaitS() * 1000
-      : Math.max(releaseWaitS() * 1000, Math.min(3 * 3600_000, deadline - Date.now() - 600_000));
-    const unlock = await acquireReleaseLock(s, waitMs, holdMs);
+    const unlock = await acquireReleaseLock(s, ...releaseLockMs(job, deadline));
     if (!unlock)
       throw new Stop(
         "failed",
@@ -814,91 +985,11 @@ async function locked(
       holdIfPaused("the deploy");
       // The agent and the gate ran as the runner: give what they wrote to the repo's owner before its release tool runs.
       await tree.handOver();
-      await timed("deploy", async () => {
-        // The release and poll commands must know what they act on: the run's facts are in their environment.
-        const facts = {
-          KIT_RUN_ID: runId,
-          KIT_PRODUCT: s.product,
-          KIT_JOB: job.id,
-          KIT_PR_URL: prUrl,
-          KIT_COMMIT: rec.commit ?? "",
-          KIT_REPO_DIR: s.repoDir,
-          // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
-          KIT_RELEASE_HOLDER: String(process.pid),
-          ...(delegated ? { KIT_PR_HEAD: work.head } : {}),
-        };
-        if (typeof job.deploy === "object" && "run" in job.deploy) {
-          // The product's own release command replaces the deploy gate.
-          if (delegated) holdIfPaused("the controller handoff");
-          const own = await exec(shell(job.deploy.run), {
-            cwd: tree.dir,
-            env: facts,
-            timeoutS: job.deploy.timeoutS ?? 1800,
-          });
-          output = `${own.stdout}${own.stderr}`;
-          if (own.code !== 0) {
-            refused = delegated;
-            throw new Stop("failed", "deploy_failed", `${job.deploy.run} exit ${own.code}${exitClass(own.code)}`);
-          }
-          // A release the product may only make at a set time (a maintenance window with an advance notice): the
-          // command booked it and says when on a `KIT_DEPLOY_SCHEDULED: <when>` line. That is the run's end, not a
-          // question for the owner: outcome `scheduled`, the PR stays open, its issues stay with it.
-          const later = /^KIT_DEPLOY_SCHEDULED:[ \t]*(\S.*)$/m.exec(own.stdout)?.[1]?.trim();
-          if (later) throw new Stop("ok", "scheduled", later.slice(0, 200));
-          if (delegated) {
-            facts.KIT_COMMIT = await confirmControllerMerge(s, exec, tree.dir, own.stdout, work.head).catch(
-              (e: unknown) => {
-                throw new Stop("failed", "deploy_failed", e instanceof Error ? e.message : String(e));
-              },
-            );
-            markFixed(facts.KIT_COMMIT);
-          }
-        } else {
-          const d = await gate(s, exec, tree.dir, "deploy", typeof job.deploy === "object" ? job.deploy.platforms : []);
-          if (!d.ok) {
-            output = d.failure;
-            throw new Stop("failed", d.needsHuman ? "human_needed" : "deploy_failed", d.reason);
-          }
-        }
-        const v = job.verify;
-        if (v?.run) {
-          const done = await exec(shell(v.run), { cwd: tree.dir, env: facts, timeoutS: v.timeoutS });
-          output = `${done.stdout}${done.stderr}`;
-          if (done.code !== 0) throw new Stop("failed", "verify_failed", `${v.run} exit ${done.code}`);
-        }
-        if (v?.url && !(await healthy(v.url, v.timeoutS, interrupt)))
-          throw new Stop("failed", "verify_failed", `${v.url} did not answer 2xx`);
-      });
+      await deployAndVerify(tree, prUrl, delegated, work.head, markFixed);
     } finally {
       unlock();
     }
-    // Search engines learn about the released pages (tracking.md rule 12); a failure here never fails the release.
-    if (s.search?.submit) {
-      const env = { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id, KIT_COMMIT: rec.commit ?? "" };
-      await exec(shell(s.search.submit), { cwd: tree.dir, env, timeoutS: 600 }).catch(() => null);
-    }
-    rec.release = rec.commit?.slice(0, 12) || null;
-    for (const id of rec.issues)
-      queueTransition(ledger, s, rec, id, "released", { commit: rec.commit ?? "", release: rec.release });
-    // The release also ships every earlier fix still `fixed` on Watch (merged by another job, by hand, or by a squash
-    // that lost its `Fixes:` trailer): mark each one whose fix commit is in the released history.
-    if (rec.commit)
-      for (const f of await sweepReleased(s, exec, tree.dir, rec.commit, env, { skip: rec.issues }))
-        queueTransition(ledger, s, rec, f.id, "released", {
-          commit: f.commit,
-          release: rec.release,
-          note: `shipped by release ${rec.release} (run ${runId})`,
-          force: true,
-        });
-    // Host release hooks (release-hooks.ts): things that must follow every release; never fail the release.
-    if (rec.commit)
-      for (const h of await runReleaseHooks(
-        exec,
-        { product: s.product, commit: rec.commit, release: rec.release ?? "", cwd: tree.dir },
-        env,
-      ))
-        if (h.code !== 0) console.error(`release hook ${h.hook} exit ${h.code}: ${h.detail}`);
-    throw new Stop("ok", "released");
+    return await shipped(tree);
   } catch (e) {
     const error: unknown = interrupt.aborted ? interrupt.reason : e;
     let stop =

@@ -72,7 +72,7 @@ reporting") at the time its data was read, never against now for last good data 
 |---|---|
 | Overview `/` | watch projects, overview and uptime; cashbook month summary; feedback stats; the Autopilot card (job status counts, runs and cost today) |
 | Health `/health` | watch uptime and monitors (job detail `/health/monitors/:p/:slug`); cashbook alerts; buildq overview (hosts); optional Machines (`HUB_MACHINES_PROJECT` `host.*`/`claude.*` metrics) |
-| Product `/p/:id` | watch active users, trend, releases, issues, monitors, `metric` values; cashbook daily and fees; feedback reports; runs |
+| Product `/p/:id` | watch active users, trend (purchases = the ledger's `sale_recorded` when the product has one, else its `purchase_completed`), releases, issues, monitors, `metric` values; cashbook daily and fees; feedback reports; runs. Sales and revenue tiles include today (owner's day, `HUB_TIMEZONE`); users and cost use complete days |
 | Analytics `/p/:id/analytics` | watch active, trend, funnel (core events, friendly names read under their wire names), releases; collector `metric` keys for revenue, orders, refunds, MRR, retention, app vs web and the funnel when no funnel events arrive (`src/analytics-metrics.ts`); where users come from (first-touch source funnel, watch SQL), where buyers come from (`purchase_completed` + the ledger's `sale_recorded`, one row per sale, the product's event wins), app installs by source (`src/analytics-attribution.ts`); cashbook daily for cost per sale and ROAS per source |
 | Analytics, all apps `/analytics` | the same reads for every watch project: one row per product (funnel, revenue, sales, cost per sale) and the fleet's sales by source |
 | Errors `/errors` | watch issues, issue detail, trend, events, work log |

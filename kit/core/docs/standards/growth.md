@@ -30,17 +30,24 @@ The kit ships no posting robot, no social client and no client for any data vend
    numbers; no invented reviews, user counts or results, and no promised dates.
    Why: honest advertising rules, store review, and user trust.
 
-5. Stop rules. A channel that brings no one to an intent step (pricing, sign-up page, store page) in 28 days runs
-   less often; with no sign-up in 56 days it stops. A queue or pipeline nobody reads for 14 days is turned off. A
-   post removed, an account warned or limited: that channel stops at once and the owner hears it once.
+5. Stop rules, decided and applied by the growth job. A channel that brings no one to an intent step (pricing,
+   sign-up page, store page) in 28 days runs less often; with no sign-up in 56 days it stops. A queue or pipeline
+   nobody reads for 14 days is turned off. The `growth` job decides these and any other growth change itself and
+   applies it, without an owner yes: posting caps, holds, pauses and resumes, cadence, channel and content mix,
+   experiments, and spend moved within a budget the spend guard already allows (new or higher spend stays the
+   owner's, rule 10). Every such decision is logged before it is applied (rule 24) and the owner sees it in the
+   digest as information, not as a question. A platform penalty (post removed, account warned, limited, suspended
+   or banned) pauses that channel at once, from any job, logged the same way; the owner hears it once.
    Why: a listening queue grew to hundreds of unread items, and a comment pipeline had almost nothing to answer;
-   borrowed accounts were removed or suspended while their jobs kept running.
-   Check: the channel line in `docs/growth.md` has a status and a review date that is not in the past.
+   borrowed accounts were removed or suspended while their jobs kept running. Waiting for an owner yes on every
+   cadence change slowed growth down; what went wrong instead was a change nobody could see the reason for.
+   Check: the channel line in `docs/growth.md` has a status and a review date that is not in the past; every posting
+   cap, hold, pause or mix change in the posting tool or its config has its entry in `docs/growth-decisions.md`.
 
 6. Borrowed channels are opt-in extension points, off by default. Social posting and community replies run only
    as a `custom` job the owner turned on, calling a posting tool; that tool owns rate limits and duplicate checks.
    The kit adds no client for any network. Recommended defaults for the poster (posting and scheduling backend)
-   and for demo and promo videos are listed in `OPTIONAL-TOOLS.md`; the owner may plug in any other tool instead.
+   and for demo and promo videos are included (`INCLUDED-TOOLS.md`); the owner may plug in any other tool instead.
    Why: anything that writes to someone else's platform can be revoked at any time (tokens, account locks, app
    review); the cost is account risk and agent time, not money.
 
@@ -60,7 +67,8 @@ The kit ships no posting robot, no social client and no client for any data vend
    Why: small per-call fees across many products add up unseen.
    Check: `rg` for the vendor's host or SDK in the repo shows only guarded call sites.
 
-10. The owner approves: speaking as the owner in person; any ad spend, featured slot or paid listing; creating
+10. The owner approves: speaking as the owner in person; new ad spend or a budget raised past its spend guard, a
+    featured slot or paid listing; creating
     accounts (captcha, SMS); mail to anyone who did not ask for it (the kit still sends none, `support.md` rule 8);
     contacting creators or affiliates; price changes. The agent prepares, asks once (`autopilot.md` rule 17).
     Why: these cost money or reputation and cannot be undone by the next run.
@@ -210,3 +218,37 @@ The kit ships no posting robot, no social client and no client for any data vend
     Why: owner decision; Search Console mail kept reporting issues that a check at release time would have caught,
     and each one cost a person's attention after Google had already crawled the broken page.
     Check: `bun test kit/core/autopilot/site-health.test.ts`; live `bun kit/core/autopilot/scripts/site-health.ts`.
+
+24. Growth decisions are logged where every agent reads them. Each product keeps one append-only log,
+    `docs/growth-decisions.md`, on its main branch (the growth job's commits merge like any docs change). Every
+    growth change a job decides or applies (rule 5: a cap, hold, pause or resume, cadence, channel or mix change,
+    experiment, spend moved) gets an entry before it is applied, newest first:
+
+    ```
+    ## g-YYYYMMDD-<slug> (YYYY-MM-DD, <job> <run id>)
+    - action: <the exact change and where: tool, account, config file>
+    - data: <the numbers, their window and source: briefing provider, query, file>
+    - data check: <how the funnel and tracking were proved healthy, or "not needed: <why>">
+    - why: <the reasoning>
+    - expect: <the number it should move, and by how much>
+    - review: <date>; revert if: <condition>
+    ```
+
+    An entry is never edited or deleted. A reversal, replacement or owner override is a new entry with a
+    `reverts: <id>` or `replaces: <id>` line; a job that disagrees adds `counter: <id>` with its evidence. The run's
+    `summary` carries one `growth-decision: <id> <the change>` per entry; the daily digest lists them as information
+    (`reporting.md` rule 8), never as a question.
+    Every job and agent reads the log before it touches growth or posting (a posting tool, caps, schedules, queues,
+    routes, channel config, `PAUSED`), and none silently undoes a logged decision, also when a task asks it to: a
+    job that finds a decision wrong (a data bug, a broken funnel) adds a `counter:` entry, fixes the data when it is
+    a bug, and the growth job decides again on its next run. Only a platform penalty or the owner's word changes it
+    sooner, and that is logged too.
+    Data check: a decision triggered by a 0 or a sudden drop (under half of the previous window) first proves the
+    measurement: the step's events still arrive in recent days from any channel, the funnel's stage names match the
+    product's real event names, and a known conversion (a sale, an install) shows up in it. A failed check makes the
+    fix a bugfix task, not a growth change.
+    Why: a follow-up run cut two channels to 0 posts because the funnel counted no sign-ups, but the funnel's stage
+    names did not match the product's events; the reason lived in one run summary, no later agent could see or
+    challenge it, and the owner restored posting by hand.
+    Check: each posting cap, hold or mix change in the posting tool has an entry; each entry triggered by a 0 or a
+    drop has a `data check` line that names what was checked.
