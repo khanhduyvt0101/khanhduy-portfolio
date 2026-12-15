@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { waitsForOwner } from "./asks.ts";
 import { Ledger, type ReportRow } from "./ledger.ts";
+import { ATTEMPT_CAP, cappedSince, TO_DIGEST } from "./signal.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
 import { realExec, shell, writeAtomic } from "./util.ts";
 
@@ -59,6 +60,8 @@ export const PHRASES: Record<string, string> = {
   advisor_week: "advisor, last 7 days",
   hardware_checks: "hardware checks not run",
   growth_decisions: "growth decided (FYI)",
+  capped: `stopped after ${ATTEMPT_CAP} fix runs, yours to decide`,
+  handed: "not done automatically (FYI)",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -414,6 +417,12 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const hardware = [...new Set(runs.flatMap((r) => hardwareChecks(r.summary)))];
   // growth changes jobs made and logged (caps, holds, mix): the owner sees them, nothing waits for him
   const decided = [...new Set(runs.flatMap((r) => growthDecisions(r.summary)))];
+  // real-signal rule (`autopilot.md` rule 18): issues that reached the fix-run cap, and fixes or asks of jobs that act
+  // on no real signal, which the follow-up job hands here instead of to an agent session
+  const capped = cappedSince(s.stateDir, p, since).map((c) => `${c.id} ${one(c.title, 50)}`);
+  const handed = listed
+    .filter((r) => r.outcome === TO_DIGEST && r.run_id.endsWith(".unsettled") && (r.ended_at ?? 0) > since)
+    .map((r) => `${r.job}: ${one(r.detail.replace(/^not agent work \([^)]*\): /, ""), 80)}`);
   // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
   const streak = releaseStreak(ledger, s, now);
   // the advisor's weekly use (standard `product-decisions.md` rule 8): Monday's digest only, when it was used
@@ -463,7 +472,9 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
           "; ",
         )}`
       : "",
+    capped.length ? `${t(s, "capped")}: ${join3(capped, "; ")}` : "",
     decided.length ? `${t(s, "growth_decisions")}: ${join3(decided, "; ")}` : "",
+    handed.length ? `${t(s, "handed")}: ${join3(handed, "; ")}` : "",
     hardware.length ? `${t(s, "hardware_checks")}: ${join3(hardware, "; ")}` : "",
     over.length
       ? `${t(s, "over_spend")}: ${join3(
@@ -482,6 +493,8 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     !over.length &&
     !hardware.length &&
     !decided.length &&
+    !capped.length &&
+    !handed.length &&
     !advisor &&
     !(streak && streak.latest > since);
   const row = { id: `digest:${p}:${now}`, product: p, job: t(s, "daily"), key, severity, text, created_at: now };

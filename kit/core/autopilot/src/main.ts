@@ -77,7 +77,14 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
                             pr -> pr_open) and \`close\` of the runs it settled; --key makes it idempotent;
                             --ask hands TEXT to the follow-up job as an operator task (agent work, never the owner's)
   release -- <command...>   run a manual release under the product's release lock (the runner's deploy step takes
-                            the same lock; waits up to KIT_AUTOPILOT_RELEASE_WAIT_S, default 1800 s)`;
+                            the same lock; waits up to KIT_AUTOPILOT_RELEASE_WAIT_S, default 1800 s)
+host fleet lanes (autopilot.md rule 19; run from the host's Kit checkout, read --fleet-config, default
+$KIT_FLEET_CONFIG or /etc/kit-host/fleet-host.json):
+  lane run <lane> [--shadow] [--product <p>]  queue the due entries of one lane (care, release, growth, custom,
+                            digest, platform) for the products whose lane is shadow/fleet (fleet/owners.json)
+  dispatch [--dry-run]      start queued fleet work by priority, host leases, breakers and pause flags
+  reap                      settle ended runs, expire stale items, breakers, freshness; writes fleet/status.json
+  fleet status | fleet manifest [--write] [--repo <dir> --product <p>] | fleet diff [--since <ISO>]`;
 
 function parse(argv: string[]) {
   const pos: string[] = [];
@@ -86,7 +93,8 @@ function parse(argv: string[]) {
     const a = argv[i] ?? "";
     if (!a.startsWith("--")) pos.push(a);
     else if (a.includes("=")) flags[a.slice(2, a.indexOf("="))] = a.slice(a.indexOf("=") + 1);
-    else if (["json", "dry-run", "help", "fleet", "prune", "off"].includes(a.slice(2))) flags[a.slice(2)] = "1";
+    else if (["json", "dry-run", "help", "fleet", "prune", "off", "shadow", "write"].includes(a.slice(2)))
+      flags[a.slice(2)] = "1";
     else flags[a.slice(2)] = argv[++i] ?? "";
   }
   return { pos, flags };
@@ -163,6 +171,16 @@ export function schedule(s: Settings): Out {
 async function command(pos: string[], flags: Record<string, string>, rest: string[] = []): Promise<Out> {
   const [cmd, arg] = pos;
   if (!cmd || flags.help) return ok({ usage: USAGE }, USAGE);
+  // host-wide fleet lanes (fleet/cli.ts): they read the host's fleet config, not one product's kit.config
+  if (["lane", "dispatch", "reap", "fleet"].includes(cmd)) {
+    const { fleetCommand } = await import("./fleet/cli.ts");
+    const r = await fleetCommand(
+      pos,
+      flags,
+      (s) => schedule(s).data as { entries: { id: string; cron: string; timeoutS: number }[] },
+    );
+    return r.code === 0 ? ok(r.data, r.human) : { ...fail(r.human, r.code, r.data), human: r.human };
+  }
   const s = await loadSettings(resolve(flags.repo ?? process.cwd()));
   if (cmd === "release") {
     if (!rest.length) return fail("usage: autopilot release -- <command...>");

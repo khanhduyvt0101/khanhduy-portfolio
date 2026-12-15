@@ -1,0 +1,180 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveSettings } from "./src/config.ts";
+import { featurePrecheck } from "./src/feature-precheck.ts";
+import { openTasks, toDigest } from "./src/followup.ts";
+import { Ledger } from "./src/ledger.ts";
+import { urgentIssueOf } from "./src/pipeline.ts";
+import { digest } from "./src/report.ts";
+import { applyCap, fromRealUser, type SignalReport } from "./src/signal.ts";
+import type { RunRecord } from "./src/types.ts";
+import { urgentPrecheck } from "./src/urgent-precheck.ts";
+
+// Owner rule (autopilot.md rule 18): maintenance opens an agent only on a real user's signal; an issue gets at most
+// two agent runs a week; asks of jobs that act on no signal go to the digest, never to an agent session.
+
+let seq = 0;
+const T0 = Date.now() - 3600_000;
+const rec = (over: Partial<RunRecord>): RunRecord => ({
+  run_id: `S${String(++seq).padStart(4, "0")}`,
+  product: "demo",
+  job: "bugfix",
+  kind: "bugfix",
+  host: "h",
+  model: null,
+  status: "ok",
+  outcome: "no_change",
+  detail: "",
+  started_at: T0 + seq * 1000,
+  ended_at: T0 + seq * 1000 + 500,
+  timeout_s: 60,
+  sessions: 1,
+  turns: 1,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  cost_usd: 0,
+  pr_url: null,
+  issues: [],
+  phases: {},
+  summary: "",
+  action: "",
+  ...over,
+});
+
+const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
+
+/** A watch that answers /v1/urgent with `urgent` and /v1/sql with one row per real issue. */
+const fakeWatch = (urgent: string[], real: [number, string, number][]): typeof fetch =>
+  (async (url: string | URL | Request) => {
+    const u = String(url);
+    if (u.includes("/v1/urgent")) return Response.json({ issues: urgent.map((short_id) => ({ short_id })) });
+    if (u.endsWith("/v1/sql")) return Response.json({ rows: real.map(([id, t, n]) => [id, t, null, n]) });
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+
+describe("real-signal gates", () => {
+  test("urgent precheck: only urgent issues that hit a real user, at most 2 agent runs each, then the digest", async () => {
+    const stateDir = tmp("kit-signal-");
+    const w = { url: "http://watch.test", project: "demo", token: "t" };
+    const f = { stateDir, product: "demo" };
+    // urgent, but its errors hit no real user (our own monitor): no session
+    const none = await urgentPrecheck(w, [], fakeWatch(["DEMO-7"], []), [], f);
+    expect(none.code).toBe(1);
+    // a real user hit DEMO-8: the run is told to claim that one, not the unreal DEMO-7
+    const real = await urgentPrecheck(w, [], fakeWatch(["DEMO-7", "DEMO-8"], [[8, "boom", 3]]), [], f);
+    expect([real.code, urgentIssueOf(real.line)]).toEqual([0, "DEMO-8"]);
+    // two agent runs already worked on DEMO-8 this week: no third, listed in the owner's digest
+    const ledger = Ledger.open(stateDir);
+    for (let i = 0; i < 2; i++) ledger.upsertRun(rec({ issues: ["DEMO-8"], started_at: Date.now() - 3600_000 }));
+    const capped = await urgentPrecheck(w, [], fakeWatch(["DEMO-8"], [[8, "boom", 3]]), [], f);
+    expect(capped.code).toBe(1);
+    expect(capped.line).toContain("DEMO-8 after 2 runs");
+    const s = resolveSettings({ autopilot: { product: "demo", stateDir, jobs: ["bugfix"] } }, tmp("kit-sigrepo-"), {});
+    const sent = await digest(ledger, s, { now: Date.now() });
+    expect(sent?.text ?? "").toContain("DEMO-8");
+    // a health URL that fails is a real outage: no issue read needed
+    const down = await urgentPrecheck(
+      w,
+      ["http://health.test"],
+      (async () => new Response("", { status: 503 })) as never,
+      [],
+      f,
+    );
+    expect(down.code).toBe(0);
+    expect(applyCap(stateDir, "demo", [{ id: "DEMO-9", title: "", users: 1, state: null }]).open).toHaveLength(1);
+    ledger.close();
+  });
+
+  test("feature precheck: a real user's idea or the issue book; team, internal and test reports are not", async () => {
+    const r = (over: Partial<SignalReport>): SignalReport => ({
+      id: `fb-${++seq}`,
+      kind: "idea",
+      status: "new",
+      created_at: 0,
+      ...over,
+    });
+    const team = ["d3e2"];
+    expect(fromRealUser(r({ internal: true }), team)).toBe(false);
+    expect(fromRealUser(r({ install_id: "d3e2e121-aaaa" }), team)).toBe(false);
+    expect(fromRealUser(r({ status: "wont_fix" }), team)).toBe(false);
+    expect(fromRealUser(r({ install_id: "57bc" }), team)).toBe(true);
+    const env = { KIT_PRODUCT: "demo", KIT_TEAM_INSTALLS: "d3e2", KIT_HOST_ENV: "/nonexistent" };
+    const reports = (list: SignalReport[]) => async () => ({ reports: list, classify: () => null });
+    const repo = tmp("kit-feat-");
+    const only = (list: SignalReport[]) => featurePrecheck(repo, env, { reports: reports(list) });
+    expect((await only([r({ install_id: "d3e2e121" }), r({ kind: "bug" })])).code).toBe(1);
+    expect((await only([r({ kind: "question", status: "triaged" })])).code).toBe(1); // the support job's
+    expect((await only([r({})])).code).toBe(0);
+    mkdirSync(join(repo, "ops"));
+    writeFileSync(
+      join(repo, "ops", "issues.json"),
+      JSON.stringify([{ id: "F-1", kind: "feature", user_request: true, status: "idea" }]),
+    );
+    expect((await only([])).code).toBe(0);
+  });
+
+  test("follow-up: retries for every job, agent work only for signal jobs, the rest to the digest", () => {
+    const repo = tmp("kit-fu-");
+    const autopilot = {
+      product: "demo",
+      stateDir: join(repo, "state"),
+      followup: true,
+      jobs: ["bugfix" as const, "feature" as const],
+    };
+    const s = resolveSettings({ autopilot }, repo, {});
+    const ledger = Ledger.open(s.stateDir);
+    const growthAsk = rec({ job: "growth", kind: "growth", action: "carry out the funnel fix", handoff: "followup" });
+    const featFail = rec({
+      job: "feature",
+      kind: "feature",
+      status: "failed",
+      outcome: "gate_failed",
+      handoff: "followup",
+    });
+    const featRetry = rec({ job: "feature2", kind: "feature", status: "failed", outcome: "timeout", handoff: "retry" });
+    const bugFail = rec({
+      job: "bugfix",
+      kind: "bugfix",
+      status: "failed",
+      outcome: "deploy_failed",
+      handoff: "followup",
+    });
+    for (const r of [growthAsk, featFail, featRetry, bugFail]) ledger.upsertRun(r);
+    const { tasks, digest: handed } = openTasks(ledger, s);
+    expect(tasks.map((t) => [t.run.job, t.type])).toEqual([
+      ["feature2", "retry"],
+      ["bugfix", "fix"],
+    ]);
+    expect(handed.map((t) => t.run.job).sort()).toEqual(["feature", "growth"]);
+    for (const t of handed) toDigest(ledger, s, t);
+    expect(openTasks(ledger, s).digest).toHaveLength(0);
+    ledger.close();
+  });
+
+  test("a bugfix or feature job gets its real-signal precheck only when the vendored file exists", () => {
+    const repo = tmp("kit-gate-");
+    const jobs = [
+      { id: "feature", kind: "feature" as const },
+      { id: "own", kind: "bugfix" as const, precheck: null },
+    ];
+    const before = resolveSettings(
+      { autopilot: { product: "demo", jobs, followup: false, stateDir: join(repo, "st") } },
+      repo,
+      {},
+    );
+    expect(before.jobs.map((j) => j.precheck)).toEqual([null, null]);
+    mkdirSync(join(repo, "kit", "core", "autopilot", "src"), { recursive: true });
+    for (const f of ["feature-precheck.ts", "bugfix-precheck.ts"])
+      writeFileSync(join(repo, "kit", "core", "autopilot", "src", f), "");
+    const after = resolveSettings(
+      { autopilot: { product: "demo", jobs, followup: false, stateDir: join(repo, "st") } },
+      repo,
+      {},
+    );
+    expect(after.jobs.map((j) => j.precheck)).toEqual(["bun kit/core/autopilot/src/feature-precheck.ts", null]);
+  });
+});

@@ -1076,7 +1076,7 @@ describe("pipeline", () => {
     const word = (action: string) => runResult(record({ status: "ok", outcome: "no_change", action }));
     expect(word("Close the leftover Chrome tab and stop the owner-chrome session.")).toBe("ok");
     expect(word("Trả lời ticket https://discord.com/channels/1/2 rồi đóng tab")).toBe("ok");
-    expect(word("needs: owner(identity) ⛔ Discord đã đăng xuất, anh đăng nhập lại")).toBe("needs_you");
+    expect(word("needs: owner(money) ⛔ Discord Nitro hết hạn, anh gia hạn 9.99 US$")).toBe("needs_you");
     expect(housekeepingOnly({ outcome: "no_change", action: "" })).toBe(false);
   });
 
@@ -1972,7 +1972,7 @@ describe("reporting", () => {
     }
     const [failed, ask, shipped, routine, skipped, bugfix] = [
       record({ job: "feature", kind: "feature", status: "timeout", outcome: "timeout" }),
-      record({ kind: "feature", outcome: "merged", action: "needs: owner(identity) Pass the 2FA to set the key." }),
+      record({ kind: "feature", outcome: "merged", action: "needs: owner(money) Approve the 20 US$ API top-up." }),
       record({ kind: "release", outcome: "released" }),
       record({ outcome: "released" }),
       record({ status: "skipped", outcome: "host_lacks_capability" }),
@@ -2208,13 +2208,15 @@ test("small contracts: trailers, schedules, usage shapes, config errors", () => 
 // The platform template exists only in the kit checkout, not in a product's `kit/core/autopilot` copy.
 const platformPrompt = join(here, "..", "..", "templates", "platform", "autopilot", "prompts", "service-care.md");
 test.skipIf(!existsSync(platformPrompt))(
-  "platform service-care prompt: buildq inbox, watch issues, logs; bugfix reads server logs",
+  "platform service-care prompt: buildq inbox, watch issues, logs; bugfix never sweeps logs for unreported work",
   () => {
     const p = readFileSync(platformPrompt, "utf8");
     expect(p.length).toBeLessThan(6 * 1024);
     for (const step of ["feedback list --new --json", "--fixed-in", "/v1/issues?project=", "error logs", "Fixes: "])
       expect(p).toContain(step);
-    expect(readFileSync(join(here, "prompts", "bugfix.md"), "utf8")).toContain("server logs");
+    // rule 18: a bug run works on real users' bugs only, never on log lines nobody reported
+    expect(readFileSync(join(here, "prompts", "bugfix.md"), "utf8")).not.toContain("server logs");
+    expect(readFileSync(join(here, "prompts", "bugfix.md"), "utf8")).toContain("log lines nobody reported");
   },
 );
 
@@ -2247,7 +2249,8 @@ test("support job: daily intake behind the zero-token precheck; prompts point to
   for (const step of ["1. Intake", "2. Correlate", "3. Triage", "4. Reply", "5. Close", "support-noise.md"])
     expect(p).toContain(step);
   expect(read("bugfix")).toContain("support.md");
-  expect(read("feature")).toContain("re-measure");
+  expect(read("feature")).toContain("no ideas of your own"); // rule 18: requests only
+  expect(read("feature")).not.toContain("idea of your own");
   expect(read("insights")).toContain("product-decisions.md");
   // look at real sessions before changing a flow: replays, capped, skipped silently without recordings
   for (const name of ["feature", "insights"]) {
@@ -2494,10 +2497,12 @@ describe("self-handling: the follow-up job", () => {
   test("retry re-runs the job without a session; the session does operator asks and they are closed", async () => {
     const s = setup({ followup: true });
     script("followup-done");
-    const [legacy, retry, op] = seed(s, [
-      { job: "feature", kind: "feature", outcome: "released", action: "Operator restores the Watch read token" },
+    const [legacy, retry, op, growth] = seed(s, [
+      { job: "support", kind: "support", outcome: "released", action: "Operator restores the Watch read token" },
       { job: "bugfix", status: "failed", outcome: "deploy_failed", detail: "exit 75", handoff: "retry" },
-      { job: "feature", kind: "feature", outcome: "merged", action: "grant read-only DB access", handoff: "followup" },
+      { job: "support", kind: "support", outcome: "merged", action: "grant read-only DB access", handoff: "followup" },
+      // rule 18: an ask of a job that acts on no real signal is the owner's digest, never agent work
+      { job: "growth", kind: "growth", outcome: "merged", action: "carry out the funnel fix", handoff: "followup" },
     ]);
     const reruns: string[] = [];
     const r = await runJob(s, "ops-followup", { env, exec: rerunAs("ok", reruns) });
@@ -2506,8 +2511,10 @@ describe("self-handling: the follow-up job", () => {
     const [call] = calls();
     expect(call?.prompt).toContain("# Job: follow-up");
     expect(call?.prompt).toContain("name that job in `rerun` and count the task as done");
-    expect(call?.prompt).toContain(`- task ${op?.run_id} · job feature (feature) · operator · ask: grant read-only DB`);
+    expect(call?.prompt).toContain(`- task ${op?.run_id} · job support (support) · operator · ask: grant read-only DB`);
     expect(call?.prompt).not.toContain(`task ${retry?.run_id}`); // re-run, never an agent session
+    expect(call?.prompt).not.toContain(`task ${growth?.run_id}`);
+    expect(rowOf(s, `${growth?.run_id}.unsettled`)).toMatchObject({ status: "ok", outcome: "to_digest", cost_usd: 0 });
     // the legacy ask was replaced by the newer asking run of the same job; the newer one is done and closed
     expect(rowOf(s, `${op?.run_id}.closed`)?.summary).toContain("done by ops-followup run");
     expect(rowOf(s, `${retry?.run_id}.closed`)?.summary).toContain(
@@ -2524,7 +2531,7 @@ describe("self-handling: the follow-up job", () => {
     const s = setup({ followup: true });
     script("followup-rerun");
     const [op] = seed(s, [
-      { job: "feature", kind: "feature", outcome: "merged", action: "fix the deploy config", handoff: "followup" },
+      { job: "feature", kind: "bugfix", outcome: "merged", action: "fix the deploy config", handoff: "followup" },
     ]);
     let closedSentBeforeRerun: boolean | null = null;
     const exec: NonNullable<RunOptions["exec"]> = async (cmd, opts) => {
@@ -2653,7 +2660,7 @@ describe("self-handling: the follow-up job", () => {
     const s3 = setup({ followup: true });
     script("followup-left");
     const [ask] = seed(s3, [
-      { job: "triage", kind: "custom", outcome: "released", action: "check X", handoff: "followup" },
+      { job: "triage", kind: "bugfix", outcome: "released", action: "check X", handoff: "followup" },
     ]);
     await run(s3, "ops-followup");
     const handed = rowOf(s3, `${ask?.run_id}.unsettled`);
@@ -2669,7 +2676,7 @@ describe("self-handling: the follow-up job", () => {
     const s2 = setup({ followup: true });
     script("followup-owner");
     const [op] = seed(s2, [
-      { job: "feature", kind: "feature", outcome: "merged", action: "upgrade", handoff: "followup" },
+      { job: "feature", kind: "bugfix", outcome: "merged", action: "upgrade", handoff: "followup" },
     ]);
     const r2 = await run(s2, "ops-followup");
     expect(runResult(r2.record as RunRecord)).toBe("needs_you");

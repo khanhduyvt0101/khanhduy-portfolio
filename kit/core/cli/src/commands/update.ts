@@ -17,6 +17,7 @@ import { findRoot, hasLegacyKind, loadManifest, type Manifest, saveManifest } fr
 import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
 import { compareVersions, isVersion } from "../semver.ts";
+import { kitIncludedToolKeys } from "../tools/keys.ts";
 
 const PENDING = ".kit/update-pending.json";
 
@@ -171,6 +172,7 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
   const license = kitLicense(kit.root);
   const latestReleaseUrl = kitLatestReleaseUrl(kit.root);
   const feedback = kitFeedback(kit.root);
+  const includedToolKeys = kitIncludedToolKeys(kit.root);
   // A release may move the repos made from it to a new update address, unless the owner chose one.
   const upstream = manifest.kit.upstreamChosen ? undefined : kitUpstream(kit.root);
   manifest.kit = {
@@ -182,6 +184,7 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
     ...(license ? { license } : {}),
     ...(latestReleaseUrl ? { latestReleaseUrl } : {}),
     ...(feedback ? { feedback } : {}),
+    ...(includedToolKeys ? { includedToolKeys } : {}),
   };
   saveManifest(root, manifest);
 

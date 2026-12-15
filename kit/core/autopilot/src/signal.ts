@@ -1,0 +1,270 @@
+/**
+ * Real-user signals for the zero-token prechecks of maintenance jobs (`docs/standards/autopilot.md` rule 18): an
+ * agent session opens only when a real user is affected or asked. Shared by `bugfix-precheck.ts`,
+ * `feature-precheck.ts` and `urgent-precheck.ts`.
+ *
+ * - Watch: an unresolved issue with at least one errored distinct id that is a real user (the id has production
+ *   events with `non_user` null) within the window. Server errors with no user id prove nothing about users.
+ * - Feedback: open reports from real users (not internal, not one of the host's team installs, not a test or sales
+ *   mail the support triage closes).
+ * - Attempt cap: an issue that already took `ATTEMPT_CAP` agent runs within `ATTEMPT_WINDOW_MS` gets no further run;
+ *   it is written to `<stateDir>/capped/<product>.json` and the daily digest lists it for the owner instead.
+ */
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { hostSetting } from "./keywords.ts";
+import { writeAtomic } from "./util.ts";
+
+export const SIGNAL_WINDOW_MS = 7 * 86_400_000;
+/** Outcome of the follow-up's marker row of a task handed to the owner's digest instead of an agent session. */
+export const TO_DIGEST = "to_digest";
+export const ATTEMPT_CAP = 2;
+export const ATTEMPT_WINDOW_MS = 7 * 86_400_000;
+
+export type WatchAccess = { url: string | null; project: string; token: string | undefined };
+export type RealIssue = { id: string; title: string; users: number; state: string | null };
+
+/** Work states of an issue somebody is fixing right now (or whose fix waits for its release). */
+const IN_PROGRESS = new Set(["claimed", "investigating", "pr_open", "fixed"]);
+
+/** One read-only SELECT through watch `POST /v1/sql` (the product's own token may read its own project). */
+export async function watchSql(w: WatchAccess, query: string, fetcher: typeof fetch = fetch): Promise<unknown[][]> {
+  const base = w.url?.replace(/\/+$/, "");
+  if (!base || !w.token) throw new Error("watch url or token not set");
+  const res = await fetcher(`${base}/v1/sql`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${w.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ project: w.project, query }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`watch answered ${res.status}`);
+  const body = (await res.json()) as { rows?: unknown[][] };
+  if (!Array.isArray(body.rows)) throw new Error("unexpected answer (no rows)");
+  return body.rows;
+}
+
+/** `ACME-12` -> 12 for the project, else null. */
+export function issueNumber(project: string, shortId: string): number | null {
+  const m = /^([A-Za-z0-9_-]+)-(\d+)$/.exec(shortId.trim());
+  return m && m[1]?.toLowerCase() === project.toLowerCase() ? Number(m[2]) : null;
+}
+
+/**
+ * Unresolved issues of the project with at least one errored real user since `sinceMs`, most users first. `only`
+ * limits the read to these short ids. `active: false` drops issues whose fix is in progress.
+ */
+export async function realIssues(
+  w: WatchAccess,
+  sinceMs: number,
+  { only, active = true, fetcher = fetch }: { only?: string[]; active?: boolean; fetcher?: typeof fetch } = {},
+): Promise<RealIssue[]> {
+  const since = Math.floor(sinceMs);
+  const ids = only?.map((s) => issueNumber(w.project, s)).filter((n): n is number => n !== null);
+  if (only && !ids?.length) return [];
+  const query = `select i.id, i.title, i.work_state, count(distinct e.distinct_id) as users
+ from errors e join issues i on i.id = e.issue_id
+ where i.status = 'unresolved' and e.ts > ${since} and e.distinct_id is not null${ids ? ` and i.id in (${ids.join(",")})` : ""}
+ and e.distinct_id in (select distinct_id from events where ts > ${since} and non_user is null and distinct_id is not null)
+ group by i.id order by users desc limit 50`;
+  const rows = await watchSql(w, query, fetcher);
+  return rows
+    .map((r) => ({
+      id: `${w.project.toUpperCase()}-${r[0]}`,
+      title: String(r[1] ?? ""),
+      state: r[2] == null ? null : String(r[2]),
+      users: Number(r[3] ?? 0),
+    }))
+    .filter((i) => i.users > 0 && (!active || !IN_PROGRESS.has(i.state ?? "")));
+}
+
+/** A claim (`claimed`/`investigating`, no PR) older than this with no new progress is stale: nobody works on it. */
+export const STALE_CLAIM_MS = 6 * 3600_000;
+/** Errors after a claim count only once the claim is this old (its fix run is usually done by then). */
+export const RECUR_GRACE_MS = 2 * 3600_000;
+
+/** Whether a run of the product that worked on `issue` is still going (ledger row without an end, last 6 h). */
+export function runningOn(stateDir: string, product: string, issue: string, now = Date.now()): boolean {
+  const file = join(stateDir, "ledger.db");
+  if (!existsSync(file)) return false;
+  let db: Database;
+  try {
+    db = new Database(file, { readonly: true });
+  } catch {
+    return false;
+  }
+  try {
+    const row = db
+      .query<{ n: number }, [string, number, string]>(
+        "select count(*) as n from runs where product = ? and ended_at is null and started_at > ? and instr(issues, ?) > 0",
+      )
+      .get(product, now - STALE_CLAIM_MS, `"${issue}"`);
+    return (row?.n ?? 0) > 0;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Issues somebody claimed (`claimed`/`investigating`, no PR yet) that still hurt real users and are not really being
+ * worked on: the real-user errors came back AFTER the claim (the claim did not fix it), or the claim is older than
+ * `STALE_CLAIM_MS` (the run that claimed it ended without a PR). The bugfix job must look again (the attempt cap still
+ * applies). The claim time is the newest `issue_work` row of the issue's current state. A watch without that table
+ * answers with an error: the caller treats it as "none" (the plain signal still runs).
+ */
+export async function recurringClaimed(
+  w: WatchAccess,
+  sinceMs: number,
+  { fetcher = fetch, now = Date.now() }: { fetcher?: typeof fetch; now?: number } = {},
+): Promise<RealIssue[]> {
+  const since = Math.floor(sinceMs);
+  const query = `select i.id, i.title, i.work_state, count(distinct e.distinct_id) as users, max(e.ts) as last_error,
+ (select max(w.ts) from issue_work w where w.issue_id = i.id and w.state = i.work_state) as claimed_at
+ from errors e join issues i on i.id = e.issue_id
+ where i.status = 'unresolved' and i.work_state in ('claimed', 'investigating') and e.ts > ${since}
+ and e.distinct_id is not null
+ and e.distinct_id in (select distinct_id from events where ts > ${since} and non_user is null and distinct_id is not null)
+ group by i.id order by users desc limit 20`;
+  const rows = await watchSql(w, query, fetcher);
+  return rows
+    .filter((r) => {
+      const last = Number(r[4] ?? 0);
+      const claimed = Number(r[5] ?? 0);
+      // no claim row = unknown claim time: leave it alone; a fresh claim gets RECUR_GRACE_MS to work before
+      // returning errors count (a live bug keeps erroring while its fix is being made)
+      if (!claimed) return false;
+      return (last > claimed && claimed < now - RECUR_GRACE_MS) || claimed < now - STALE_CLAIM_MS;
+    })
+    .map((r) => ({
+      id: `${w.project.toUpperCase()}-${r[0]}`,
+      title: String(r[1] ?? ""),
+      state: r[2] == null ? null : String(r[2]),
+      users: Number(r[3] ?? 0),
+    }))
+    .filter((i) => i.users > 0);
+}
+
+/** The host's team installs (`KIT_TEAM_INSTALLS`, comma-separated install id prefixes): their reports are ours. */
+export function teamInstalls(env: Record<string, string | undefined> = process.env): string[] {
+  return (hostSetting("KIT_TEAM_INSTALLS", env) ?? "")
+    .split(/[\s,]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** The fields of a Feedback report the signal reads (the feedback module's `TriageReport` plus its install id). */
+export type SignalReport = {
+  id: string;
+  kind: string;
+  status: string;
+  internal?: boolean;
+  deleted?: boolean;
+  created_at: number;
+  bug_id?: string | null;
+  install_id?: string | null;
+};
+
+/** An open report a real user sent: not internal, not deleted, not from a team install, not a test or sales mail. */
+export function fromRealUser<R extends SignalReport>(
+  r: R,
+  team: string[],
+  classify: (r: R) => unknown = () => null,
+): boolean {
+  if (r.internal || r.deleted) return false;
+  if (r.status !== "new" && r.status !== "triaged") return false;
+  const install = (r.install_id ?? "").toLowerCase();
+  if (install && team.some((t) => install.startsWith(t))) return false;
+  return classify(r) === null;
+}
+
+/** Agent runs of the product that worked on `issue` since `sinceMs` (ledger `issues`, sessions > 0). */
+export function attempts(stateDir: string, product: string, issue: string, sinceMs: number): number {
+  const file = join(stateDir, "ledger.db");
+  if (!existsSync(file)) return 0;
+  let db: Database;
+  try {
+    db = new Database(file, { readonly: true });
+  } catch {
+    return 0; // a runner user that cannot read the machine's ledger counts no attempts (the cap is best effort)
+  }
+  try {
+    const rows = db
+      .query<{ issues: string }, [string, number, string]>(
+        "select issues from runs where product = ? and started_at > ? and sessions > 0 and run_id not like '%.%' and instr(issues, ?) > 0",
+      )
+      .all(product, sinceMs, `"${issue}"`);
+    return rows.filter((r) => {
+      try {
+        return (JSON.parse(r.issues) as string[]).includes(issue);
+      } catch {
+        return false;
+      }
+    }).length;
+  } finally {
+    db.close();
+  }
+}
+
+export type Capped = { id: string; title: string; attempts: number; at: number };
+
+const cappedFile = (stateDir: string, product: string) => join(stateDir, "capped", `${product}.json`);
+
+export function readCapped(stateDir: string, product: string): Record<string, Capped> {
+  try {
+    return JSON.parse(readFileSync(cappedFile(stateDir, product), "utf8")) as Record<string, Capped>;
+  } catch {
+    return {};
+  }
+}
+
+/** Notes an issue that reached the attempt cap (once per window; the digest lists it once). */
+export function noteCapped(stateDir: string, product: string, c: Omit<Capped, "at">, now = Date.now()): boolean {
+  const all = readCapped(stateDir, product);
+  const prev = all[c.id];
+  if (prev && now - prev.at < ATTEMPT_WINDOW_MS) return false;
+  for (const [id, x] of Object.entries(all)) if (now - x.at > 4 * ATTEMPT_WINDOW_MS) delete all[id];
+  all[c.id] = { ...c, at: now };
+  mkdirSync(join(stateDir, "capped"), { recursive: true });
+  writeAtomic(cappedFile(stateDir, product), `${JSON.stringify(all, null, 2)}\n`);
+  return true;
+}
+
+/** Issues capped since `sinceMs` (for the digest). */
+export function cappedSince(stateDir: string, product: string, sinceMs: number): Capped[] {
+  return Object.values(readCapped(stateDir, product)).filter((c) => c.at > sinceMs);
+}
+
+/** Splits issues into those that may get a run and those at the cap (noting the capped ones). */
+export function applyCap(
+  stateDir: string,
+  product: string,
+  issues: RealIssue[],
+  now = Date.now(),
+): { open: RealIssue[]; capped: (RealIssue & { attempts: number })[] } {
+  const open: RealIssue[] = [];
+  const capped: (RealIssue & { attempts: number })[] = [];
+  for (const i of issues) {
+    const n = attempts(stateDir, product, i.id, now - ATTEMPT_WINDOW_MS);
+    if (n >= ATTEMPT_CAP) {
+      capped.push({ ...i, attempts: n });
+      noteCapped(stateDir, product, { id: i.id, title: i.title, attempts: n }, now);
+    } else open.push(i);
+  }
+  return { open, capped };
+}
+
+/** Open reports of the app and the support triage's classifier, or why they cannot be read (null = no source). */
+export async function openReports(
+  env: Record<string, string | undefined>,
+  app: string,
+): Promise<{ reports: SignalReport[]; classify: (r: SignalReport) => unknown } | null> {
+  // the feedback module sits next to this one in the vendored kit; a product may leave it out
+  const dir = join(import.meta.dir, "..", "..", "feedback", "src", "report");
+  if (!existsSync(join(dir, "support-precheck.ts"))) return null;
+  const { adminFrom } = await import(join(dir, "support-precheck.ts"));
+  const { classifyReport } = await import(join(dir, "triage.ts"));
+  const admin = adminFrom(env);
+  if (typeof admin === "string") return null;
+  const reports = (await admin.list(app)) as SignalReport[];
+  return { reports, classify: classifyReport as (r: SignalReport) => unknown };
+}

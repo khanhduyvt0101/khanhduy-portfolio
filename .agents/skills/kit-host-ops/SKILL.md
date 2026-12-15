@@ -22,6 +22,9 @@ release.
    `install.sh --check` clean.
 2. Host runner: `infra/host-runner/<host>.json` from the example (one entry per product), `install.sh --config ...`,
    `kit-fleet plan --all`, show the owner, `kit-fleet install --all`, enable each `kit-listen-<product>` once.
+   Fleet lanes (many products on one host): `lanes` in the host config, `kit-fleet lanes install`, then per product
+   `kit-fleet migrate <p> --shadow`, and `--cutover` once `autopilot fleet diff` is clean (old jobs paused 7 days,
+   then `purge-old` deletes them; `--rollback` before that). Restart the agent host only via `kit-gateway-guard`.
 3. Report router: one host command every product names as its `command` sink (`kit-reporting`). It reads the message
    on stdin and `KIT_REPORT_PRODUCT`, `KIT_REPORT_JOB`, `KIT_REPORT_SEVERITY`; it sends at once only what the owner
    wants at once and queues the rest for the owner's summary. Its source lives in the platform repo `infra/`.

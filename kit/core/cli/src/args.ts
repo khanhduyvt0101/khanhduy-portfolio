@@ -155,12 +155,15 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     name: "tools",
-    usage:
-      "kit tools list | add <name> [--key <licence>] [--agent claude|codex|all|none] [--no-service] | doctor [name]",
+    usage: "kit tools list | add <name> [--key-stdin] [--agent claude|codex|all|none] [--no-service] | doctor [name]",
     summary:
-      "The included marketing tools (docs/INCLUDED-TOOLS.md): install the official signed build, activate the licence (--key or the tool's env var, never printed), register its MCP server for the agent; doctor: pass/fail per check with a fix. Safe to re-run",
+      "The included marketing tools (docs/INCLUDED-TOOLS.md): install the official signed build, activate the licence (the key included with the kit licence, the tool's env var or --key-stdin; never printed), register its MCP server for the agent; doctor: pass/fail per check with a fix. Safe to re-run",
     options: [
-      opt("--key", "add: licence key (prefer the tool's environment variable; never printed)"),
+      flag("--key-stdin", "add: read the tool's licence key from stdin (never on the command line)"),
+      opt(
+        "--key",
+        "add: licence key on the command line (other processes can see it: prefer --key-stdin or the env var)",
+      ),
       opt("--agent", "add: register the MCP server for claude, codex, all or none (default: the agent in use)"),
       flag("--no-service", "add: install no background service (systemd/launchd); you keep the server running"),
     ],

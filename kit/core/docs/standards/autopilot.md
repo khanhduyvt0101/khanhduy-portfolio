@@ -194,4 +194,32 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Check: `bun test kit/core/autopilot/self-handling.test.ts`; `autopilot run ops-followup --dry-run --json` lists
     the open tasks.
 
+18. Maintenance runs only on a real signal: a real user's report or request, a watch issue whose errors hit a real
+    user (an errored distinct id with production events that are not `non_user`), or a failing health URL. A
+    `bugfix` or `feature` job without its own precheck gets a zero-token one (`bugfix-precheck.ts`,
+    `feature-precheck.ts`; `precheck: null` turns it off); the urgent precheck keeps only urgent issues that hit a
+    real user (`--all-issues` for jobs that keep our own machines running). Reports from internal installs and the
+    host's team installs (`KIT_TEAM_INSTALLS`) do not count. A feature job builds requests only, never ideas of its
+    own; a bug job never sweeps logs for work nobody reported. An issue that took 2 agent runs in 7 days gets no
+    third: the daily digest lists it for the owner. The follow-up job re-runs (`retry`) any job, but gives an agent
+    session only to failures and asks of signal jobs (kinds `bugfix`, `support`, `release`); those of other jobs go
+    to the digest.
+    Why: owner rule: tokens go to finding users; 89 % of maintenance tokens were spent on own ideas, log sweeps and
+    autopilots working on each other's asks, and one issue with 3 affected users took 33 runs.
+    Check: `bun test kit/core/autopilot/signal.test.ts`; `autopilot run feature --dry-run --json` names the precheck.
+19. A host with many products schedules by fleet lanes, not one scheduler job per product job: six lanes (`care`,
+    `release`, `growth`, `custom`, `digest`, `platform`) queue the entries whose own cron fired (zero tokens), ONE
+    `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support, one writing run
+    per product), and a separate `reap` settles runs, opens breakers per (product, job, failure class; infra never
+    counts, a release on its first `deploy_failed`) and checks per-product freshness. Ownership is per (product,
+    lane): `legacy` | `shadow` | `fleet` (`<state>/fleet/owners.json`), re-checked at claim time; kit.config
+    `autopilot.fleet` opts out. An agent host that shuts down under a session (exit 130) is `interrupted`: retried,
+    never a failure. A claimed issue that still hurts real users after the claim, or whose claim went stale, is a
+    signal again. Every run counts at dispatch whoever started it (urgent listener, review watcher, a person): its
+    unit, trigger pid or job lock holds a lease and the product's writer slot. The status reaches the Hub as one
+    `autopilot.fleet` Watch event (on change, else every 15 min) with the scheduler's real job count.
+    Why: ~180 scheduler jobs raced for 6 leases (83 busy skips in 14 days), each read Watch on its own, and every job
+    added a monitor; one admission point fixes the races and keeps every product's history in the same ledger.
+    Check: `bun test kit/core/autopilot/fleet.test.ts`; `autopilot fleet diff` is clean before a lane leaves shadow.
+
 One model account works. Heavy use: skill `kit-agent-host`.

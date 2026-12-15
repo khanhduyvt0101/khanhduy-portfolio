@@ -4,9 +4,22 @@
  * and the MCP registration for the agents the kit knows (Claude Code, Codex). No tool names here: those live in
  * the catalogue (tools/catalog.ts).
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 export interface RunResult {
   code: number;
@@ -18,6 +31,8 @@ export interface RunOptions {
   cwd?: string;
   /** Show the child's output to the person running the command (never with --json). */
   inherit?: boolean;
+  /** Variables only this child gets (e.g. one tool's licence key), on top of the stripped environment. */
+  env?: Record<string, string>;
 }
 
 export interface ToolDeps {
@@ -29,9 +44,11 @@ export interface ToolDeps {
   /** Where macOS apps are installed (/Applications). */
   appsDir: string;
   run(argv: string[], options?: RunOptions): Promise<RunResult>;
-  fetch(url: string): Promise<Response>;
+  fetch(url: string, init?: RequestInit): Promise<Response>;
   /** A new private temp directory; the caller removes it. */
   tmp(): string;
+  /** All of stdin (`--key-stdin`). */
+  readStdin(): Promise<string>;
 }
 
 export type StepStatus = "done" | "skipped" | "failed" | "human";
@@ -49,12 +66,28 @@ export interface Check {
   fix?: string;
 }
 
-/** Spawns without a shell; never throws. Output is stdout + stderr, trimmed. */
+/** A licence key in the environment: the kit's own (`KIT_LICENSE_KEY`) and every tool's (`*_LICENSE_KEY`). */
+const isLicenceVar = (name: string) => /_LICENSE_KEY$/i.test(name);
+
+/**
+ * The environment a child process gets: this one without any licence key, plus `extra` (a key only the child that
+ * needs it receives). Installers, helpers and MCP servers never inherit the kit licence key or a tool key.
+ */
+export function childEnv(
+  env: Record<string, string | undefined> = process.env,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) if (value !== undefined && !isLicenceVar(name)) out[name] = value;
+  return { ...out, ...extra };
+}
+
+/** Spawns without a shell; never throws. Output is stdout + stderr, trimmed. Licence keys are stripped (childEnv). */
 export async function spawnRun(argv: string[], options: RunOptions = {}, env?: Record<string, string | undefined>) {
   try {
     const child = Bun.spawn(argv, {
       cwd: options.cwd,
-      env: env as Record<string, string>,
+      env: childEnv(env, options.env),
       stdin: options.input === undefined ? "ignore" : "pipe",
       stdout: options.inherit ? "inherit" : "pipe",
       stderr: options.inherit ? "inherit" : "pipe",
@@ -85,8 +118,9 @@ export function realDeps(cwd: string): ToolDeps {
     cwd,
     appsDir: "/Applications",
     run: (argv, options) => spawnRun(argv, options, env),
-    fetch: (url) => fetch(url, { redirect: "follow" }),
+    fetch: (url, init) => fetch(url, { redirect: "follow", ...init }),
     tmp: () => mkdtempSync(join(tmpdir(), "kit-tools-")),
+    readStdin: () => Bun.stdin.text(),
   };
 }
 
@@ -126,7 +160,7 @@ export async function mcpRequest(
     stdin: "pipe",
     stdout: "pipe",
     stderr: "ignore",
-    env: env as Record<string, string>,
+    env: childEnv(env),
   });
   const send = (msg: Record<string, unknown>) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
   const timer = setTimeout(() => child.kill(), timeoutMs);
@@ -219,7 +253,8 @@ export function agentsFor(deps: ToolDeps, choice?: string): Agent[] {
 export const codexConfig = (deps: ToolDeps) => join(deps.env.CODEX_HOME || join(deps.home, ".codex"), "config.toml");
 
 const tomlString = (s: string) => JSON.stringify(s);
-const sectionRe = (name: string) => new RegExp(`^\\[mcp_servers\\.(?:${name}|"${name}")\\]\\s*$`, "m");
+/** A bare TOML key when it can be one, else a quoted one. */
+const tomlKey = (s: string) => (/^[A-Za-z0-9_-]+$/.test(s) ? s : tomlString(s));
 
 export interface McpServer {
   /** Names the agent may already know it by; the first is the one the kit writes. */
@@ -230,13 +265,24 @@ export interface McpServer {
   scope: "project" | "user";
 }
 
+/** The Codex config parsed as TOML: `{}` when there is no file, null when it does not parse. */
+function codexServers(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = Bun.TOML.parse(text) as { mcp_servers?: unknown };
+    const servers = parsed.mcp_servers;
+    return typeof servers === "object" && servers !== null ? (servers as Record<string, unknown>) : {};
+  } catch {
+    return null;
+  }
+}
+
 /** Is the server registered for this agent (under any of its names)? */
 export async function mcpRegistered(deps: ToolDeps, agent: Agent, server: McpServer): Promise<boolean> {
   if (agent === "codex") {
     const file = codexConfig(deps);
     if (!existsSync(file)) return false;
-    const text = readFileSync(file, "utf8");
-    return server.names.some((n) => sectionRe(n).test(text));
+    const servers = codexServers(readFileSync(file, "utf8"));
+    return !!servers && server.names.some((n) => n in servers);
   }
   const claude = which(deps, "claude");
   if (!claude) return false;
@@ -247,20 +293,86 @@ export async function mcpRegistered(deps: ToolDeps, agent: Agent, server: McpSer
   return false;
 }
 
+/** A lock older than this was left by a writer that died: it is taken over. */
+const STALE_LOCK_MS = 60_000;
+
+/** Holds `<file>.kit-lock` (created exclusively) while `fn` runs; waits up to ~5 s for another writer. */
+async function withLock<T>(file: string, fn: () => T): Promise<T> {
+  const lock = `${file}.kit-lock`;
+  for (let i = 0; ; i++) {
+    try {
+      closeSync(openSync(lock, "wx"));
+      break;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) {
+          rmSync(lock, { force: true });
+          continue;
+        }
+      } catch {}
+      if (i >= 50) throw error;
+      await Bun.sleep(100);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+/**
+ * Adds `[mcp_servers.<name>]` to the Codex config: parses it as TOML first (a config that does not parse is left
+ * alone), appends the table so every other line stays as it was, checks the result parses with the new entry, and
+ * replaces the file atomically (temp file + rename, same mode) under a lock, re-reading it inside the lock.
+ */
+function addCodexServer(file: string, name: string, server: McpServer): Step {
+  const id = "mcp-codex";
+  const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const servers = codexServers(before);
+  if (!servers)
+    return { id, status: "failed", detail: `codex: ${file} is not valid TOML; fix it, then run this again` };
+  if (server.names.some((n) => n in servers))
+    return { id, status: "skipped", detail: `codex: MCP server ${name} is already registered` };
+  const block = `[mcp_servers.${tomlKey(name)}]\ncommand = ${tomlString(server.command)}\nargs = [${server.args.map(tomlString).join(", ")}]\n`;
+  const after = `${before}${before && !before.endsWith("\n") ? "\n" : ""}${before ? "\n" : ""}${block}`;
+  const check = codexServers(after);
+  if (!check || !(name in check))
+    return {
+      id,
+      status: "failed",
+      detail: `codex: ${file} defines mcp_servers in a form a new table cannot extend; add [mcp_servers.${name}] (command ${server.command}) by hand`,
+    };
+  // Replace the real file (a dotfiles symlink stays a symlink), with its mode kept whatever the umask.
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
+  const tmp = join(dirname(target), `.${basename(target)}.kit-${process.pid}-${Date.now()}`);
+  try {
+    writeFileSync(tmp, after, { mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return { id, status: "done", detail: `codex: added [mcp_servers.${name}] to ${file}` };
+}
+
 /** Registers the server for the agent unless it is there already. */
 export async function registerMcp(deps: ToolDeps, agent: Agent, server: McpServer): Promise<Step> {
   const id = `mcp-${agent}`;
   const name = server.names[0] ?? "";
-  if (await mcpRegistered(deps, agent, server))
-    return { id, status: "skipped", detail: `${agent}: MCP server ${name} is already registered` };
   if (agent === "codex") {
     const file = codexConfig(deps);
     mkdirSync(dirname(file), { recursive: true });
-    const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-    const block = `[mcp_servers.${name}]\ncommand = ${tomlString(server.command)}\nargs = [${server.args.map(tomlString).join(", ")}]\n`;
-    writeFileSync(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${before ? "\n" : ""}${block}`);
-    return { id, status: "done", detail: `codex: added [mcp_servers.${name}] to ${file}` };
+    try {
+      return await withLock(file, () => addCodexServer(file, name, server));
+    } catch (error) {
+      return { id, status: "failed", detail: `codex: could not update ${file}: ${(error as Error).message}` };
+    }
   }
+  if (await mcpRegistered(deps, agent, server))
+    return { id, status: "skipped", detail: `${agent}: MCP server ${name} is already registered` };
   const claude = which(deps, "claude");
   if (!claude) return { id, status: "failed", detail: "claude: the claude command is not on PATH" };
   const argv = [claude, "mcp", "add", "--scope", server.scope, name, "--", server.command, ...server.args];

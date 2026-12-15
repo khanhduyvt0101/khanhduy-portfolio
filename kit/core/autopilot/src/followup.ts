@@ -4,6 +4,7 @@ import { kit } from "./kit.ts";
 import type { Ledger } from "./ledger.ts";
 import { WORDS } from "./locale.ts";
 import { closeDecision, queueRunEvent } from "./outbox.ts";
+import { TO_DIGEST } from "./signal.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
 import { shell } from "./util.ts";
 
@@ -17,6 +18,15 @@ import { shell } from "./util.ts";
  * task too unless it is owner-tagged: that is how open asks are re-classified once the host turns the job on.
  */
 export type TaskType = "retry" | "fix" | "operator";
+
+/**
+ * Job kinds that act on a real signal (`autopilot.md` rule 18): a user's bug, report or outage, and the release that
+ * ships its fix. Only their failures and asks get an agent session from the follow-up job (one attempt). A `fix` or
+ * `operator` task of any other job (feature, growth, insights, blog, custom jobs) is no agent work: it goes to the
+ * owner's daily digest (`toDigest`). `retry` tasks (a plain re-run, no session) stay for every job, and so does
+ * the fix of a red base branch (it blocks every job's merge). `adhoc` = work a person handed over (`record --ask`).
+ */
+export const SIGNAL_KINDS: ReadonlySet<string> = new Set(["bugfix", "support", "release", "adhoc"]);
 export interface Task {
   run: RunRecord;
   type: TaskType;
@@ -41,10 +51,10 @@ export function openTasks(
   s: Settings,
   now = Date.now(),
   sinceMs = now - 7 * DAY,
-): { tasks: Task[]; superseded: RunRecord[] } {
+): { tasks: Task[]; superseded: RunRecord[]; digest: Task[] } {
   const runs = ledger.listRuns(sinceMs, 3000, s.product); // newest first
   const ids = new Set(runs.map((r) => r.run_id));
-  const tasks: Task[] = [];
+  const all: Task[] = [];
   const superseded: RunRecord[] = [];
   const settledRun = (id: string) => ids.has(`${id}.closed`) || ids.has(`${id}.unsettled`);
   // red base commits a follow-up already took (one fix of the base per red commit, whichever job was parked on it)
@@ -67,22 +77,63 @@ export function openTasks(
       const sha = redSha(r.detail) ?? r.run_id;
       if (!newestParked || later.length || redTaken.has(sha)) continue;
       redTaken.add(sha);
-      tasks.push({ run: r, type: "fix" });
+      all.push({ run: r, type: "fix" });
       continue;
     }
     if (r.handoff === "retry" || r.handoff === "followup") {
-      if (r.status === "ok") tasks.push({ run: r, type: "operator" });
+      if (r.status === "ok") all.push({ run: r, type: "operator" });
       // a newer run of the job already tried again: this failure is history (the newer one speaks for the job)
       else if (later.length) superseded.push(r);
-      else tasks.push({ run: r, type: r.handoff === "retry" ? "retry" : "fix" });
+      else all.push({ run: r, type: r.handoff === "retry" ? "retry" : "fix" });
     } else if ((!r.handoff || r.handoff === NEXT_RUN) && legacyWaits(r) && askOf(r) !== "owner") {
       // also an ask handed to the job's next run while the follow-up job was off (`next_run`)
       // only the job's newest decision is waiting on the hub (a later ok or asking run replaced it)
       if (later.some((x) => x.status === "ok" || legacyWaits(x))) continue;
-      tasks.push({ run: r, type: "operator" });
+      all.push({ run: r, type: "operator" });
     }
   }
-  return { tasks: tasks.reverse(), superseded }; // oldest first
+  all.reverse(); // oldest first
+  const agentWork = (t: Task) => t.type === "retry" || isParkedRed(t.run) || SIGNAL_KINDS.has(t.run.kind);
+  return { tasks: all.filter(agentWork), superseded, digest: all.filter((t) => !agentWork(t)) };
+}
+
+/**
+ * A task of a job that does not act on a real signal: no agent session. One `<run_id>.unsettled` row (zero cost)
+ * takes it off the work list; the product's daily digest lists it once (`report.ts` `digestAsks`). A failed run
+ * keeps its failure (`failed`), an ask stays `ok` with the ask in `detail`. Idempotent.
+ */
+export function toDigest(ledger: Ledger, s: Settings, task: Task, now = Date.now()): RunRecord {
+  const r = task.run;
+  const id = `${r.run_id}.unsettled`;
+  const existing = ledger.getRun(id);
+  if (existing) return existing;
+  const what = task.type === "operator" ? r.action || r.detail : r.detail || `${r.status}/${r.outcome}`;
+  const row: RunRecord = {
+    ...r,
+    run_id: id,
+    host: s.host,
+    model: null,
+    status: task.type === "operator" ? "ok" : "failed",
+    outcome: TO_DIGEST,
+    detail: `not agent work (${r.kind} is not a signal job): ${what}`.slice(0, 500),
+    started_at: now,
+    ended_at: now,
+    timeout_s: 0,
+    sessions: 0,
+    turns: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    cost_usd: 0,
+    phases: {},
+    summary: (r.summary || what).slice(0, 300),
+    action: "",
+    handoff: "",
+  };
+  ledger.upsertRun(row);
+  queueRunEvent(ledger, s, row);
+  return row;
 }
 
 /**

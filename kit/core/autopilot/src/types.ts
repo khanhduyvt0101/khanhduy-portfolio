@@ -40,6 +40,11 @@ export interface JobConfig {
   id: string;
   kind: JobKind;
   /**
+   * Fleet lane that schedules this job on a host with fleet lanes (`autopilot.md` rule 19): `care`, `release`,
+   * `growth`, `custom`, `digest` or `platform`. Default: from the kind (`fleet/lanes.ts laneOf`).
+   */
+  lane?: string;
+  /**
    * UTC. `daily HH:MM` | `weekly <mon..sun> HH:MM` | `hourly :MM` | `every <N>m` (N divides 60) | a 5-field cron
    * expression.
    */
@@ -66,9 +71,10 @@ export interface JobConfig {
   protectedPaths?: string[];
   /**
    * Zero-token check before anything else: one command in the repo. A non-zero exit means "nothing to do": no
-   * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run.
+   * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run, except kinds `bugfix` and
+   * `feature`, which default to their real-signal precheck (`config.ts` SIGNAL_PRECHECKS); `null` = always run.
    */
-  precheck?: string;
+  precheck?: string | null;
   /**
    * After the merge: `true` runs `kit gate deploy --strict`; `{ platforms }` adds `--platform a,b` (the packs this job
    * releases, so another pack's missing host capability does not block it); `{ run }` runs the product's own release
@@ -152,6 +158,11 @@ export interface ReportConfig {
 export interface AutopilotConfig {
   /** Fleet id. Defaults to the product id of `.kit/manifest.json`. */
   product?: string;
+  /**
+   * Fleet lanes opt-out (`autopilot.md` rule 19): `off: true` keeps every job on the product's own scheduler jobs,
+   * `lanes: { growth: false }` only that lane. Read by the host's lanes at every tick and claim.
+   */
+  fleet?: { off?: boolean; lanes?: Partial<Record<string, boolean>> };
   jobs?: (JobConfig | JobKind)[];
   /**
    * The agent driver: one shell command that runs ONE non-interactive agent session in the current directory and
@@ -293,8 +304,12 @@ export function defineAutopilot(config: AutopilotConfig): AutopilotConfig {
 
 /** Everything resolved, no optionals: what the pipeline works with. */
 export interface Job
-  extends Required<Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch">> {
+  extends Required<
+    Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch" | "lane">
+  > {
   schedule: string | null;
+  /** Fleet lane from kit.config (`JobConfig.lane`), else unset (the kind decides). */
+  lane?: string;
   /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
   watch: { project: string; keyEnv: string } | null;
   precheck: string | null;
@@ -308,6 +323,8 @@ export interface Job
 
 export interface Settings {
   product: string;
+  /** Fleet lanes opt-out from kit.config (`AutopilotConfig.fleet`). */
+  fleet?: { off?: boolean; lanes?: Partial<Record<string, boolean>> };
   repoDir: string;
   /** Directory of this module (`kit/core/autopilot` in a product). */
   moduleDir: string;

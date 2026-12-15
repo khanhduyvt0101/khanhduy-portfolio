@@ -13,6 +13,7 @@ import { syncManaged } from "../managed.ts";
 import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
 import { copyTemplate, tokensFor } from "../tokens.ts";
+import { kitIncludedToolKeys } from "../tools/keys.ts";
 
 /** Where updates come from: `--upstream`, else kit.json `upstream`, else the kit checkout's origin, else the checkout. */
 export function upstreamOf(ctx: Ctx, kit: Kit): string {
@@ -57,6 +58,7 @@ export function newManifest(ctx: Ctx, kit: Kit, product: ProductInfo, kind: "pro
   const license = kitLicense(kit.root);
   const latestReleaseUrl = kitLatestReleaseUrl(kit.root);
   const feedback = kitFeedback(kit.root);
+  const includedToolKeys = kitIncludedToolKeys(kit.root);
   return {
     schema: 1,
     kind,
@@ -70,6 +72,7 @@ export function newManifest(ctx: Ctx, kit: Kit, product: ProductInfo, kind: "pro
       ...(license ? { license } : {}),
       ...(latestReleaseUrl ? { latestReleaseUrl } : {}),
       ...(feedback ? { feedback } : {}),
+      ...(includedToolKeys ? { includedToolKeys } : {}),
     },
     product,
     modules: {},

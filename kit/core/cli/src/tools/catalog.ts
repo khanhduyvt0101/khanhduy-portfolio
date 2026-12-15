@@ -1,10 +1,12 @@
 /**
  * The tools `kit tools` installs: the two marketing tools made by the kit's authors (docs/INCLUDED-TOOLS.md).
  * Every step installs the tool's own signed build from its official download, never source. Licence keys come from
- * `--key` or the tool's environment variable and never reach output, logs or a file.
+ * `--key-stdin`/`--key`, the tool's environment variable or the kit licence server (tools/keys.ts) and never reach output, logs,
+ * a file, another process's command line or a child's environment (lib.ts childEnv).
  */
 import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { KeyLookup } from "./keys.ts";
 import {
   type Check,
   type McpServer,
@@ -20,7 +22,8 @@ import {
 } from "./lib.ts";
 
 export interface AddOptions {
-  key?: string;
+  /** The licence key, looked up only when the tool is not licensed yet (`--key`, env, or the kit licence server). */
+  key: () => Promise<KeyLookup>;
   /** Install no background service (systemd / launchd). */
   noService: boolean;
   agents: ("claude" | "codex")[];
@@ -43,10 +46,14 @@ export interface Tool {
   doctor(deps: ToolDeps): Promise<Check[]>;
 }
 
-// --- Indie Marketer: social posting server (Linux; macOS with launchd once its installer has it) ----------------
+// --- Indie Marketer: social posting server (Linux; macOS with a launchd LaunchAgent) ------------------------------
 
 const IM_BIN = "indiemarketer-server";
 const IM_INSTALLER = "https://indiemarketer.app/install.sh";
+/** The installer's sha256, published next to it; without it nothing is run (fail closed). */
+const IM_INSTALLER_SHA = `${IM_INSTALLER}.sha256`;
+const IM_UNIT = "indiemarketer-server";
+const IM_LABEL = "app.indiemarketer.server";
 const imBin = (deps: ToolDeps) => which(deps, IM_BIN, [join(deps.home, ".local", "bin")]);
 const imServer = (bin: string): McpServer => ({
   names: ["indiemarketer", "indie-marketer"],
@@ -67,6 +74,52 @@ const imLicensed = (status: unknown) => {
   return s?.state === "licensed" || s?.state === "updates_expired";
 };
 
+/** Can this machine run the server as a background service, and is it running as one? */
+interface ServicePlan {
+  /** The installer option that sets the service up. */
+  flag: "--systemd" | "--launchd";
+  ok: boolean;
+  why?: string;
+  active(): Promise<boolean>;
+}
+
+async function imServicePlan(deps: ToolDeps): Promise<ServicePlan> {
+  const uid = (await deps.run(["id", "-u"], { timeoutMs: 10_000 })).out.trim();
+  if (deps.platform === "darwin") {
+    const plan = {
+      flag: "--launchd" as const,
+      // Loaded is not running: a crashed agent waiting for its restart is still printed, without `state = running`.
+      active: async () => {
+        const got = await deps.run(["launchctl", "print", `gui/${uid}/${IM_LABEL}`], { timeoutMs: 10_000 });
+        return got.code === 0 && /^\s*state = running\s*$/m.test(got.out);
+      },
+    };
+    if (uid === "0") return { ...plan, ok: false, why: "a LaunchAgent is for a normal user, not root" };
+    const gui = await deps.run(["launchctl", "print", `gui/${uid}`], { timeoutMs: 10_000 });
+    return gui.code === 0
+      ? { ...plan, ok: true }
+      : { ...plan, ok: false, why: "no launchd login session (gui domain)" };
+  }
+  const scope = uid === "0" ? [] : ["--user"];
+  const plan = {
+    flag: "--systemd" as const,
+    active: async () =>
+      (await deps.run(["systemctl", ...scope, "is-active", "--quiet", IM_UNIT], { timeoutMs: 10_000 })).code === 0,
+  };
+  if (!which(deps, "systemctl")) return { ...plan, ok: false, why: "this machine has no systemd" };
+  const probe = await deps.run(["systemctl", ...scope, "show-environment"], { timeoutMs: 10_000 });
+  return probe.code === 0
+    ? { ...plan, ok: true }
+    : {
+        ...plan,
+        ok: false,
+        why: `no systemd ${scope.length ? "user " : ""}manager answers (usual in containers and in WSL without systemd)`,
+      };
+}
+
+const foreground = (bin: string) =>
+  `keep \`${bin} serve\` running yourself (e.g. in tmux), or turn on systemd (WSL: [boot] systemd=true in /etc/wsl.conf, then wsl --shutdown) and run kit tools add indiemarketer again to set up the service`;
+
 const indieMarketer: Tool = {
   name: "indiemarketer",
   title: "Indie Marketer",
@@ -85,12 +138,17 @@ const indieMarketer: Tool = {
   installed: (deps) => imBin(deps) !== null,
   async add(deps, options) {
     const steps: Step[] = [];
+    // The service is its own step: probed first, set up on any run where it is missing (also after --no-service).
+    const plan = options.noService ? null : await imServicePlan(deps);
+    const flags = plan?.ok ? [plan.flag] : [];
     let bin = imBin(deps);
+    let viaInstaller = false;
     if (bin) steps.push({ id: "install", status: "skipped", detail: `${IM_BIN} is installed (${bin})` });
     else {
-      const install = await imInstall(deps, options);
+      const install = await imInstall(deps, flags, options.inherit);
       steps.push(install);
       if (install.status === "failed") return steps;
+      viaInstaller = true;
       bin = imBin(deps);
       if (!bin)
         return [...steps, { id: "install", status: "failed", detail: `installer ran but ${IM_BIN} is not found` }];
@@ -102,6 +160,7 @@ const indieMarketer: Tool = {
         : { id: "init", status: "failed", detail: `${IM_BIN} init failed: ${init.out.slice(-300)}` },
     );
     if (init.code !== 0) return steps;
+    steps.push(await imService(deps, bin, plan, viaInstaller, options.inherit));
     steps.push(await imActivate(deps, bin, options.key));
     for (const agent of options.agents) steps.push(await registerMcp(deps, agent, imServer(bin)));
     if (!options.agents.length)
@@ -139,7 +198,7 @@ const indieMarketer: Tool = {
             id: "server",
             status: "fail",
             detail: "the server is not running or its scheduler is behind",
-            fix: `start it: re-run kit tools add indiemarketer without --no-service, or keep \`${IM_BIN} serve\` running`,
+            fix: `run kit tools add indiemarketer (without --no-service) to set up the background service where this machine has one, or keep \`${IM_BIN} serve\` running`,
           },
     );
     try {
@@ -147,12 +206,17 @@ const indieMarketer: Tool = {
       const s = status as { state?: string; plan?: string; summary?: string };
       checks.push(
         imLicensed(status)
-          ? { id: "licence", status: "pass", detail: `licence active (${s.plan ?? s.state})` }
+          ? {
+              id: "licence",
+              status: "pass",
+              // The server's own line names where the licence comes from ("Licensed (AutopilotKit). ...").
+              detail: s.summary ? `licence active: ${s.summary}` : `licence active (${s.plan ?? s.state})`,
+            }
           : {
               id: "licence",
               status: "fail",
               detail: `licence not active (${s.state ?? "unknown"}): ${s.summary ?? ""}`.trim(),
-              fix: "kit tools add indiemarketer with INDIEMARKETER_LICENSE_KEY set (the key from the purchase)",
+              fix: "kit tools add indiemarketer (fetches the key included with the kit licence; or set INDIEMARKETER_LICENSE_KEY)",
             },
       );
     } catch (error) {
@@ -193,28 +257,39 @@ const indieMarketer: Tool = {
   },
 };
 
-async function imInstall(deps: ToolDeps, options: AddOptions): Promise<Step> {
-  const service = options.noService ? [] : deps.platform === "darwin" ? ["--launchd"] : ["--systemd"];
+/** The installer's text, only when its sha256 matches the one published next to it. */
+async function imVerifiedInstaller(deps: ToolDeps): Promise<{ script: Uint8Array } | { why: string }> {
+  const sums = await deps.fetch(IM_INSTALLER_SHA);
+  if (!sums.ok)
+    return {
+      why: `the installer's checksum (${IM_INSTALLER_SHA}) is not published (HTTP ${sums.status}), so the installer was not run. Try again later, or install by hand from https://indiemarketer.app/download`,
+    };
+  const expected = /\b[0-9a-f]{64}\b/i.exec(await sums.text())?.[0]?.toLowerCase();
+  if (!expected) return { why: `${IM_INSTALLER_SHA} holds no sha256; the installer was not run` };
+  const res = await deps.fetch(IM_INSTALLER);
+  if (!res.ok) return { why: `download of ${IM_INSTALLER} answered ${res.status}` };
+  const script = new Uint8Array(await res.arrayBuffer());
+  const got = new Bun.CryptoHasher("sha256").update(script).digest("hex");
+  if (got !== expected)
+    return {
+      why: `the installer does not match its published sha256 (expected ${expected}, got ${got}); it was not run`,
+    };
+  return { script };
+}
+
+async function imInstall(deps: ToolDeps, flags: string[], inherit: boolean, extra: string[] = []): Promise<Step> {
   const dir = deps.tmp();
   try {
-    const res = await deps.fetch(IM_INSTALLER);
-    if (!res.ok)
-      return { id: "install", status: "failed", detail: `download of ${IM_INSTALLER} answered ${res.status}` };
-    const script = await res.text();
-    if (deps.platform === "darwin" && !script.includes("--launchd"))
-      return {
-        id: "install",
-        status: "failed",
-        detail: `the official installer (${IM_INSTALLER}) does not support macOS yet (no --launchd option). Install the Mac app from https://indiemarketer.app/download, or run this again once the installer has macOS support`,
-      };
+    const verified = await imVerifiedInstaller(deps);
+    if ("why" in verified) return { id: "install", status: "failed", detail: verified.why };
     const file = join(dir, "install.sh");
-    writeFileSync(file, script, { mode: 0o700 });
-    const got = await deps.run(["sh", file, ...service], { timeoutMs: 600_000, inherit: options.inherit });
+    writeFileSync(file, verified.script, { mode: 0o700 });
+    const got = await deps.run(["sh", file, ...flags, ...extra], { timeoutMs: 600_000, inherit });
     return got.code === 0
       ? {
           id: "install",
           status: "done",
-          detail: `installed with the official installer${service.length ? ` (${service[0]})` : ""}`,
+          detail: `installed with the official installer (sha256 checked)${flags.length ? ` (${flags[0]})` : ""}`,
         }
       : { id: "install", status: "failed", detail: `installer failed (exit ${got.code}): ${got.out.slice(-400)}` };
   } catch (error) {
@@ -224,23 +299,76 @@ async function imInstall(deps: ToolDeps, options: AddOptions): Promise<Step> {
   }
 }
 
-async function imActivate(deps: ToolDeps, bin: string, key?: string): Promise<Step> {
+/** The background service: kept when it runs, set up (the verified installer with its service option) when not. */
+async function imService(
+  deps: ToolDeps,
+  bin: string,
+  plan: ServicePlan | null,
+  viaInstaller: boolean,
+  inherit: boolean,
+): Promise<Step> {
+  if (!plan) return { id: "service", status: "skipped", detail: `--no-service: ${foreground(bin)}` };
+  if (!plan.ok)
+    return { id: "service", status: "human", detail: `no background service here (${plan.why}): ${foreground(bin)}` };
+  if (await plan.active())
+    return { id: "service", status: viaInstaller ? "done" : "skipped", detail: "background service is running" };
+  if (viaInstaller)
+    return {
+      id: "service",
+      status: "failed",
+      detail: `the installer ran with ${plan.flag} but the service is not running`,
+    };
+  // Installed earlier without the service (--no-service, or a failed service setup): set it up now, in place.
+  const repair = await imInstall(deps, [plan.flag], inherit, ["--dir", dirname(bin)]);
+  if (repair.status === "failed") return { ...repair, id: "service" };
+  return (await plan.active())
+    ? { id: "service", status: "done", detail: `background service set up (${plan.flag})` }
+    : { id: "service", status: "failed", detail: `the installer ran with ${plan.flag} but the service is not running` };
+}
+
+/**
+ * How this server build takes a licence key: stdin or its environment variable (never seen by other processes). The
+ * argument (old builds) only when the help ran and names `activate` without either; unknown when the help did not run.
+ */
+async function imKeyInput(deps: ToolDeps, bin: string): Promise<"stdin" | "env" | "argv" | "unknown"> {
+  const kind = (text: string) =>
+    text.includes("--key-stdin") ? "stdin" : text.includes("INDIEMARKETER_LICENSE_KEY") ? "env" : null;
+  const top = await deps.run([bin, "--help"], { timeoutMs: 20_000 });
+  const fromTop = kind(top.out);
+  if (fromTop) return fromTop;
+  const sub = await deps.run([bin, "activate", "--help"], { timeoutMs: 20_000 });
+  const fromSub = kind(sub.out);
+  if (fromSub) return fromSub;
+  return top.code !== 127 && /\bactivate\b/.test(top.out) ? "argv" : "unknown";
+}
+
+async function imActivate(deps: ToolDeps, bin: string, lookup: AddOptions["key"]): Promise<Step> {
   try {
     if (imLicensed(await imJson(deps, bin, ["license"])))
       return { id: "licence", status: "skipped", detail: "licence already active" };
   } catch {
     // Unreadable before activation (e.g. the server is still starting): try the key anyway.
   }
-  if (!key)
+  const found = await lookup();
+  if (found.key === undefined) return { id: "licence", status: "human", detail: found.why };
+  const key = found.key;
+  const mode = await imKeyInput(deps, bin);
+  if (mode === "unknown")
     return {
       id: "licence",
       status: "human",
-      detail:
-        "no licence key: set INDIEMARKETER_LICENSE_KEY (from the purchase) and run this again; the free posts work meanwhile",
+      detail: `could not tell how ${bin} takes a licence key (its --help did not answer), so no key was passed: ask the user to run \`${bin} activate --key-stdin\` and paste the key, then kit tools doctor indiemarketer`,
     };
-  const got = await deps.run([bin, "activate", key], { timeoutMs: 60_000 });
+  const got =
+    mode === "stdin"
+      ? await deps.run([bin, "activate", "--key-stdin"], { input: `${key}\n`, timeoutMs: 60_000 })
+      : mode === "env"
+        ? await deps.run([bin, "activate"], { env: { INDIEMARKETER_LICENSE_KEY: key }, timeoutMs: 60_000 })
+        : // An older server reads the key only as an argument; the next update takes it on stdin.
+          await deps.run([bin, "activate", key], { timeoutMs: 60_000 });
+  const older = mode === "argv" ? " (an older server build: update it to keep the key off the command line)" : "";
   return got.code === 0
-    ? { id: "licence", status: "done", detail: "licence activated on this machine (one device)" }
+    ? { id: "licence", status: "done", detail: `licence activated on this machine (one device)${older}` }
     : { id: "licence", status: "failed", detail: `activation failed: ${scrub(got.out, key).slice(-300)}` };
 }
 
@@ -248,6 +376,9 @@ async function imActivate(deps: ToolDeps, bin: string, key?: string): Promise<St
 
 const ST_LATEST = "https://api.showtake.app/download/latest.json?src=kit";
 const ST_HOST = "downloads.showtake.app";
+/** Who signs the app: the Developer ID team and the bundle identifier; anything else is not copied. */
+const ST_TEAM = "6US4UJUN65";
+const ST_BUNDLE = "app.showtake.ShowTake";
 const stApp = (deps: ToolDeps) => join(deps.appsDir, "ShowTake.app");
 const stMcp = (deps: ToolDeps) => join(stApp(deps), "Contents", "MacOS", "showtake-mcp");
 const stServer = (deps: ToolDeps): McpServer => ({
@@ -333,7 +464,7 @@ const showTake: Tool = {
               id: "licence",
               status: "fail",
               detail: `not Pro (plan ${status?.plan ?? "unknown"}, state ${status?.state ?? "unknown"})`,
-              fix: "kit tools add showtake with SHOWTAKE_LICENSE_KEY set, or paste the key in ShowTake > Settings > License",
+              fix: "kit tools add showtake (fetches the key included with the kit licence; or set SHOWTAKE_LICENSE_KEY), or paste the key in ShowTake > Settings > License",
             },
       );
     } catch (error) {
@@ -373,15 +504,23 @@ async function stInstall(deps: ToolDeps): Promise<Step> {
     if (attach.code !== 0) return fail(`hdiutil attach failed: ${attach.out.slice(-300)}`);
     attached = true;
     const app = join(mnt, "ShowTake.app");
-    const gate = await deps.run(["spctl", "-a", "-vv", app], { timeoutMs: 60_000 });
-    if (!/accepted/.test(gate.out) || !/Notarized Developer ID/.test(gate.out))
-      return fail(`Gatekeeper did not accept the app as notarized: ${gate.out.slice(0, 300)}; nothing installed`);
+    const gate = await deps.run(["spctl", "-a", "-vv", "-t", "exec", app], { timeoutMs: 60_000 });
+    if (gate.code !== 0 || !/: accepted/.test(gate.out) || !/source=Notarized Developer ID/.test(gate.out))
+      return fail(
+        `Gatekeeper did not accept the app as notarized (exit ${gate.code}): ${gate.out.slice(0, 300)}; nothing installed`,
+      );
+    const sig = await deps.run(["codesign", "-dv", "--verbose=2", app], { timeoutMs: 60_000 });
+    const field = (name: string) => new RegExp(`^${name}=(.+)$`, "m").exec(sig.out)?.[1]?.trim();
+    if (sig.code !== 0 || field("TeamIdentifier") !== ST_TEAM || field("Identifier") !== ST_BUNDLE)
+      return fail(
+        `the app is not ${ST_BUNDLE} signed by team ${ST_TEAM} (team ${field("TeamIdentifier") ?? "none"}, identifier ${field("Identifier") ?? "none"}); nothing installed`,
+      );
     const copy = await deps.run(["ditto", app, stApp(deps)], { timeoutMs: 300_000 });
     if (copy.code !== 0) return fail(`copy to ${deps.appsDir} failed: ${copy.out.slice(-300)}`);
     return {
       id: "install",
       status: "done",
-      detail: `installed ShowTake ${latest.version ?? ""} (checksum and notarization checked)`,
+      detail: `installed ShowTake ${latest.version ?? ""} (checksum, notarization and signer checked)`,
     };
   } catch (error) {
     return fail(`install failed: ${(error as Error).message}`);
@@ -391,7 +530,7 @@ async function stInstall(deps: ToolDeps): Promise<Step> {
   }
 }
 
-async function stActivate(deps: ToolDeps, key?: string): Promise<Step> {
+async function stActivate(deps: ToolDeps, lookup: AddOptions["key"]): Promise<Step> {
   const argv = [stMcp(deps)];
   try {
     if (isPro(await mcpTool(argv, "license_status", {}, deps.env)))
@@ -399,13 +538,9 @@ async function stActivate(deps: ToolDeps, key?: string): Promise<Step> {
   } catch {
     // The app may still be starting; activation below reports its own error.
   }
-  if (!key)
-    return {
-      id: "licence",
-      status: "human",
-      detail:
-        "no licence key: set SHOWTAKE_LICENSE_KEY (from the purchase) and run this again; the Free plan works meanwhile",
-    };
+  const found = await lookup();
+  if (found.key === undefined) return { id: "licence", status: "human", detail: found.why };
+  const key = found.key;
   const inApp: Step = {
     id: "licence",
     status: "human",
@@ -416,7 +551,7 @@ async function stActivate(deps: ToolDeps, key?: string): Promise<Step> {
     const names = await mcpToolNames(argv, deps.env);
     const tool = ST_ACTIVATE_TOOLS.find((t) => names.includes(t));
     if (!tool) return inApp;
-    const result = await mcpTool(argv, tool, { license_key: key, key }, deps.env);
+    const result = await mcpTool(argv, tool, { key }, deps.env);
     return isPro(result) || isPro((result as { status?: unknown })?.status)
       ? { id: "licence", status: "done", detail: "licence activated on this Mac (Pro)" }
       : { id: "licence", status: "done", detail: "activation sent; kit tools doctor showtake confirms Pro" };

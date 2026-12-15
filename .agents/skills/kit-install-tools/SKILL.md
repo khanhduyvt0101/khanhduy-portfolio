@@ -12,9 +12,15 @@ owner through the steps only a person can do. Offer it; never install without th
 ## Rules
 
 - Pass `--json` to every `kit tools` command; read `status`, `data.steps`, `data.human` and `next`.
-- Licence keys: from the purchase (the owner gives them, or they sit in the secret store). Give a key to the kit
-  through `INDIEMARKETER_LICENSE_KEY` / `SHOWTAKE_LICENSE_KEY` set by the secret store's run command, never on a
-  command line you show, never in a file, chat message or log. No key: the free tiers work; say so.
+- Licence keys: when the kit copy has a key server (docs/INCLUDED-TOOLS.md, Licence keys), `add` fetches the key
+  that came with the kit licence by itself: just make sure `KIT_LICENSE_KEY` is set. Otherwise the keys are in the
+  purchase email (or the mail saying the tools are now included) and on the download page. The owner puts them in
+  the secret store or sets them in their own terminal; `add` reads `INDIEMARKETER_LICENSE_KEY` /
+  `SHOWTAKE_LICENSE_KEY` from the secret store's run command, or `--key-stdin`. Never ask the owner to paste a key
+  into chat, never put one on a command line, in a file or a log. No key: the free tiers work; say so. A key "still
+  being issued": try again in an hour.
+- When `add` says the key server is not the kit licence server, do not work around it: ask the owner to set the
+  tool's key variable instead (or, for their own key server, to add its origin to `~/.config/kit/tools.json` themselves).
 - Developer-app secrets and passwords of social networks are typed by the owner, in the owner's own terminal or
   browser. You never see or type them.
 - Every command is safe to re-run. After any human step, run `kit tools doctor <name> --json` again.
@@ -24,12 +30,21 @@ owner through the steps only a person can do. Offer it; never install without th
 ## Steps
 
 1. `bun run kit tools list --json`: which tool runs on this machine and is installed. Ask the owner which ones they
-   want. ShowTake runs only on macOS 26+; Indie Marketer on Linux, macOS, or Windows through WSL2.
+   want, with what each needs:
+   - Indie Marketer (Linux, macOS, or Windows through WSL2): ask which networks they want to post to (X, Instagram,
+     Facebook Pages, Threads, TikTok; no LinkedIn or Reddit) and say before installing: X charges per post through
+     its API; TikTok posts stay private until TikTok audits their app; every network needs a developer app of their
+     own, and connecting one is the slow part.
+   - ShowTake (macOS 26 or later only): films iOS apps in the Simulator and Mac apps, not web apps.
 2. Indie Marketer: `bun run kit tools add indiemarketer --json` (`--no-service` only when the owner keeps the server
    running themselves; `--agent claude|codex|all` when the agent in use is not detected).
-   - `status: error`: read `reason` (on macOS before the official installer supports it: a clear message; offer the
-     tool's Mac app instead, or wait). Windows: help the owner set up WSL2, then run it inside WSL.
-   - `data.human` lists what is left: connect accounts with `references/connect-accounts.md`, one network at a time.
+   - `status: error`: read `reason` (e.g. the installer's checksum is not published yet: nothing was run; try again
+     later). Windows: help the owner set up WSL2, then run it inside WSL.
+   - Step `service` `human`: this machine has no service manager that answers (containers, WSL without systemd):
+     the owner keeps `indiemarketer-server serve` running (e.g. in tmux), or turns systemd on and you run `add` again,
+     which sets the service up.
+   - `data.human` lists what is left: connect accounts with `references/connect-accounts.md`, one network at a time,
+     only the networks the owner chose.
 3. ShowTake: `bun run kit tools add showtake --json`. Then ask the owner to turn on ShowTake in System Settings >
    Privacy & Security > Screen Recording and > Accessibility (only for filming Mac apps; iOS apps in the Simulator
    need neither). If `data.human` says the key must be pasted in the app, tell the owner: ShowTake > Settings >

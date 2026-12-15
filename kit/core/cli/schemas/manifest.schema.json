@@ -48,6 +48,15 @@
           },
           "additionalProperties": false
         },
+        "includedToolKeys": {
+          "description": "Copied from the kit's kit.json when it names a server for included tool keys; absent otherwise (kit tools add needs --key or the tool's environment variable).",
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "url": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": false
+        },
         "latestReleaseUrl": {
           "description": "Copied from the kit's kit.json when it names one; absent otherwise (no update check).",
           "type": "string",

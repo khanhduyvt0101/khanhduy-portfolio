@@ -59,6 +59,9 @@ describe("classify an ask", () => {
     expect(ownerTag("needs: owner(Legal) accept the new DPA")).toBe("legal");
     expect(ownerTag("needs: owner(destructive) drop table events_2024")).toBe("destructive");
     expect(ownerTag("needs: owner(device) enable Accessibility for /usr/local/bin/buildq")).toBe("device");
+    // owner 2026-12-15: only extra spend waits for the owner; other tags (and outreach approvals) are agent work
+    expect(askOf({ outcome: "no_change", action: "needs: owner(identity) duyệt bản nháp outreach" })).toBe("operator");
+    expect(askOf({ outcome: "no_change", action: "needs: owner(money) raise the plan to 25 US$" })).toBe("owner");
     expect(ownerTag("needs: owner(convenience) restore the read token")).toBeNull();
     expect(ownerTag("Operator: grant read-only prod-postgres MCP to Kit")).toBeNull();
     const at = (action: string, outcome = "released") => askOf({ outcome, action });
@@ -109,7 +112,9 @@ describe("handoff of a finished run", () => {
     // asks
     expect(handoffOf(rec({ outcome: "released", action: "restore WATCH_READ_TOKEN" }), ok)).toBe("followup");
     expect(handoffOf(rec({ outcome: "released", action: "needs: owner(money) top up" }), ok)).toBe("");
-    expect(handoffOf(rec({ status: "failed", outcome: "x", action: "needs: owner(identity) 2FA" }), ok)).toBe("");
+    expect(handoffOf(rec({ status: "failed", outcome: "x", action: "needs: owner(money) top up 20 US$" }), ok)).toBe(
+      "",
+    );
     // the follow-up job's own runs, skipped runs and plain successes are never handed off
     expect(handoffOf(rec({ kind: "followup", status: "failed", outcome: "gate_failed" }), ok)).toBe("");
     expect(handoffOf(rec({ status: "skipped", outcome: "busy" }), ok)).toBe("");
@@ -119,9 +124,13 @@ describe("handoff of a finished run", () => {
   test("hub word and chat severity: only an owner-tagged ask is needs you, with or without self-handling", () => {
     const op = rec({ outcome: "released", action: "restore the token", handoff: "followup" });
     expect([runResult(op), classify(op)]).toEqual(["ok", null]);
-    const owner = rec({ outcome: "released", action: "needs: owner(legal) sign the DPA" });
+    const owner = rec({ outcome: "released", action: "needs: owner(money) raise the plan to 25 US$" });
     expect([runResult(owner), classify(owner)]).toEqual(["needs_you", "needs you"]);
-    const failedOwner = rec({ status: "failed", outcome: "deploy_failed", action: "needs: owner(identity) 2FA" });
+    const failedOwner = rec({
+      status: "failed",
+      outcome: "deploy_failed",
+      action: "needs: owner(money) top up 20 US$",
+    });
     expect([runResult(failedOwner), classify(failedOwner)]).toEqual(["needs_you", "needs you"]);
     for (const handoff of ["retry", "followup"]) {
       const hidden = rec({ status: "failed", outcome: "deploy_failed", handoff });
@@ -180,7 +189,7 @@ describe("handoff of a finished run", () => {
       // self-handling off: the untagged ask is the job's next run's (`openAsk`), not a wait for the owner
       expect([plain.handoff ?? "", runResult(plain)]).toEqual(["next_run", "ok"]);
       expect(openAsk(l2, "demo", plain.job, 0)?.run_id).toBe(plain.run_id);
-      const tagged = rec({ outcome: "released", action: "needs: owner(identity) pass the store 2FA" });
+      const tagged = rec({ outcome: "released", action: "needs: owner(money) pay the 25 US$ store fee" });
       finishRun(l2, off, tagged);
       expect([
         tagged.handoff ?? "",
@@ -199,7 +208,8 @@ describe("follow-up work list", () => {
     const s = settings();
     const ledger = Ledger.open(s.stateDir);
     try {
-      const legacy = rec({ job: "insights", kind: "insights", action: "Operator restores the Watch read token" });
+      // rule 18: only signal jobs (bugfix, support, release, a person's adhoc hand-off) get agent tasks
+      const legacy = rec({ job: "insights", kind: "support", action: "Operator restores the Watch read token" });
       const legacyOwner = rec({ job: "support", kind: "support", action: "needs: owner(money) refund R-1?" });
       const retry = rec({
         job: "release",
@@ -208,8 +218,14 @@ describe("follow-up work list", () => {
         outcome: "deploy_failed",
         handoff: "retry",
       });
-      const fix = rec({ job: "blog", kind: "blog", status: "failed", outcome: "deploy_failed", handoff: "followup" });
-      const op = rec({ job: "triage", kind: "custom", outcome: "released", action: "grant MCP", handoff: "followup" });
+      const fix = rec({
+        job: "blog",
+        kind: "release",
+        status: "failed",
+        outcome: "deploy_failed",
+        handoff: "followup",
+      });
+      const op = rec({ job: "triage", kind: "bugfix", outcome: "released", action: "grant MCP", handoff: "followup" });
       const old = rec({ job: "web", kind: "custom", status: "failed", outcome: "gate_failed", handoff: "followup" });
       const newer = rec({ job: "web", kind: "custom", status: "ok", outcome: "merged" });
       const closed = rec({ job: "x", kind: "custom", outcome: "released", action: "do y", handoff: "followup" });
