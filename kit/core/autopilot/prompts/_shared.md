@@ -40,8 +40,8 @@
   refunds or credits), identity (a check only the owner himself passes: his passkey, his phone's or Mac's
   biometric/"Verify it's you" prompt, his personal account, ID documents, a captcha no team browser passes),
   legal (signing or accepting terms, a legal reply), destructive (an irreversible deletion or migration of
-  production data), device (his hands on a machine: a macOS privacy permission switch in System Settings, a
-  cable, a tap on a phone screen). Everything an agent can obtain is NOT an owner step, however it is phrased:
+  production data), device (his hands on a machine: a cable, a tap on a phone screen; a macOS privacy switch,
+  even behind a password sheet, is the follow-up job's first, his only when Touch ID or a passkey is asked). Everything an agent can obtain is NOT an owner step, however it is phrased:
   a password, 2FA/TOTP, SMS or email code or a fresh login of a TEAM account when the host documents where its
   credentials live (password manager, company phone, team mailbox: read the host's company notes before deciding),
   a scoped token or key created in a team account's console, a permission or grant in a team console, config,

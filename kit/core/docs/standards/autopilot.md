@@ -158,7 +158,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     biometric/"Verify it's you" prompt, his personal account, ID documents; never a team account's password,
     2FA/TOTP, SMS or email code the host's documented vault, company phone or team mailbox provides, never a form a
     signed-in team session can submit), legal, irreversible destructive and device steps (his hands on a machine:
-    a macOS privacy permission switch, a cable, a phone tap), tagged `needs: owner(<category>)` by the agent. A
+    a cable, a phone tap; a macOS privacy switch is the follow-up job's: it clicks it from a screenshot and hands a
+    login-password sheet to the agent on that Mac, the owner's only when that agent cannot or Touch ID is asked), tagged `needs: owner(<category>)` by the agent. A
     scoped token or key an agent can create in a team console, a console permission, config or a retry is always
     the agent's (the follow-up job's when the run cannot reach it), never an owner step. A job prompt that tells the run to release or deploy
     something itself overrides the shared "never deploy" line for that step. With

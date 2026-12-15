@@ -15,7 +15,8 @@ import { KitError } from "./result.ts";
  * - `POST <url>` JSON `{ id, kind, title, body, attachments: { doctor? }, client, created_at }`; `id` is a UUID the
  *   client keeps across retries (the server treats a repeat as the same item). Answers: 200/201 `{ id, status }`,
  *   400 invalid, 401/403 refused (no key, invalid or revoked), 413 too large, 429 or 5xx = try later.
- * - `GET <url>` -> `{ items: [{ id, kind, title, status, created_at, updated_at? }] }`, the caller's items only.
+ * - `GET <url>` -> `{ items: [{ id, kind, title, status, created_at, updated_at?, note? }] }`, the caller's items only.
+ *   `note` is explicitly public text, never an internal event or status history.
  * - `auth: "license"`: the licence key from env `KIT_LICENSE_KEY` in header `x-license-key`. It is never printed,
  *   written to the outbox or put in the body.
  */
@@ -267,6 +268,7 @@ export interface ServerItem {
   status?: string;
   created_at?: string;
   updated_at?: string;
+  note?: string;
 }
 
 /** The server's list of this licence's items, or null when the endpoint has no list (or is unreachable). */
@@ -284,7 +286,24 @@ export async function serverList(config: FeedbackConfig, env: NodeJS.ProcessEnv)
     }
     if (!response.ok) return null;
     const body = (await response.json()) as { items?: unknown };
-    return Array.isArray(body.items) ? (body.items as ServerItem[]) : null;
+    if (!Array.isArray(body.items)) return null;
+    return (body.items as unknown[]).flatMap((raw): ServerItem[] => {
+      if (typeof raw !== "object" || raw === null) return [];
+      const { id, kind, title, status, created_at, updated_at, note } = raw as Record<string, unknown>;
+      if (typeof id !== "string") return [];
+      const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+      return [
+        {
+          id,
+          kind: text(kind),
+          title: text(title),
+          status: text(status),
+          created_at: text(created_at),
+          updated_at: text(updated_at),
+          note: text(note),
+        },
+      ];
+    });
   } catch (error) {
     if (error instanceof KitError) throw error;
     return null;

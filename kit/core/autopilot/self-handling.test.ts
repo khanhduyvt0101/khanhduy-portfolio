@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readFollowup, readResult } from "./src/agent.ts";
@@ -389,4 +389,18 @@ describe("several hand-offs to one job", () => {
       ledger.close();
     }
   });
+});
+
+test("a macOS privacy switch the host can click is the follow-up job's; password sheets go to the Mac's own agent", () => {
+  const read = (name: string) =>
+    readFileSync(join(dirname(new URL(import.meta.url).pathname), "prompts", `${name}.md`), "utf8").replace(
+      /\s+/g,
+      " ",
+    );
+  const followup = read("followup");
+  for (const rule of ["do it first", "add the app by its path", "prove it with the check that needed it"])
+    expect(followup).toContain(rule);
+  expect(followup).toContain("never type it yourself: hand the exact task to the agent the host documents on that Mac");
+  expect(followup).toContain("only when that agent reports it cannot");
+  expect(read("_shared")).toContain("even behind a password sheet, is the follow-up job's first");
 });
