@@ -10,6 +10,7 @@ export type JobKind =
   | "insights"
   | "growth"
   | "keywords"
+  | "security"
   | "support"
   | "support-research"
   | "kit-update"
@@ -24,6 +25,7 @@ export const JOB_KINDS: readonly JobKind[] = [
   "insights",
   "growth",
   "keywords",
+  "security",
   "support",
   "support-research",
   "kit-update",
@@ -69,6 +71,19 @@ export interface JobConfig {
    * `untrusted.ts` for jobs fed by outsiders' text (kind `support`), none otherwise; `[]` turns it off.
    */
   protectedPaths?: string[];
+  /**
+   * Input channels this job reads (`trust/table.ts` CHANNELS; standard `security.md`). Default: its kind's list. The
+   * run's trust is the lowest of them; untrusted runs get the contained profile (protected paths, merge rules).
+   */
+  inputs?: string[];
+  /** A stricter capability profile than the trust of its inputs gives (`reader`); never a looser one. */
+  profile?: "contained" | "reader";
+  /**
+   * What a boxed session of this job may reach besides the model (standard `security.md` rule 15): `hosts` = host
+   * name globs on 443 through the runner's egress endpoint (`*` = any public name; TLS end to end, no credential).
+   * Default: the kind's (`growth`, `blog`: `["*"]`), else none.
+   */
+  sandbox?: { hosts?: string[] };
   /**
    * Zero-token check before anything else: one command in the repo. A non-zero exit means "nothing to do": no
    * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run, except kinds `bugfix` and
@@ -181,8 +196,29 @@ export interface AutopilotConfig {
    * fresh `.autopilot/result.json` counts as an ended turn and gets ONE retry session (default 600,
    * `$KIT_AGENT_LOST_QUIET_S`).
    */
+  /** Decision layer (standard `security.md`): canary values and the automatic second check of untrusted changes. */
+  security?: {
+    /** Files whose non-empty lines are canary values (also host `KIT_CANARY_FILES`, colon-separated). */
+    canaryFiles?: string[];
+    /**
+     * Second check of an untrusted run's diff before it merges: `{diff_file}` `{run_id}` `{trust}`; exit 0 = ok,
+     * anything else (3 = suspicious, an error, a timeout) holds the PR. Unset = none (also host `KIT_SECOND_CHECK`).
+     */
+    secondCheck?: string | null;
+    /**
+     * Variable names (besides `trust/env.ts` TREE_ENV) a command in an untrusted run's worktree may see: its gate,
+     * git hooks and installs run code the session wrote, so they never get the runner's whole environment.
+     */
+    treeEnv?: string[];
+  };
   agent?: {
     command: string;
+    /**
+     * The agent host of sessions that run in the OS sandbox (reader profile; standard `security.md` rule 10): a driver
+     * command that runs its tools in its own process (the Kit's Claude Code or Codex driver), never a host whose tools
+     * run elsewhere. Default: host `KIT_AGENT_CONTAINED`. Unset = such a session ends `skipped/no_contained_host`.
+     */
+    contained?: string;
     env?: Record<string, string>;
     profile?: string;
     toolsets?: string[];
@@ -305,9 +341,18 @@ export function defineAutopilot(config: AutopilotConfig): AutopilotConfig {
 /** Everything resolved, no optionals: what the pipeline works with. */
 export interface Job
   extends Required<
-    Omit<JobConfig, "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch" | "lane">
+    Omit<
+      JobConfig,
+      "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch" | "lane" | "inputs" | "profile"
+    >
   > {
   schedule: string | null;
+  /** Input channels from kit.config (`JobConfig.inputs`), else unset (the kind's list, `trust/table.ts`). */
+  inputs?: string[];
+  /** A stricter profile from kit.config, else unset (the trust decides). */
+  profile?: "contained" | "reader";
+  /** What a boxed session may reach besides the model (`JobConfig.sandbox`, kind default). */
+  sandbox: { hosts: string[] };
   /** Fleet lane from kit.config (`JobConfig.lane`), else unset (the kind decides). */
   lane?: string;
   /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
@@ -331,6 +376,8 @@ export interface Settings {
   jobs: Job[];
   agent: {
     command: string | null;
+    /** Enforcing agent host of sandboxed sessions (`agent.contained`, host `KIT_AGENT_CONTAINED`; `security.md` rule 10). */
+    contained: string | null;
     env: Record<string, string>;
     profile: string | null;
     toolsets: string[];
@@ -374,6 +421,8 @@ export interface Settings {
   search: { schedule: string | null; command: string; submit: string | null } | null;
   /** Blog image command (`AutopilotConfig.blog.imageCommand`), or null for none. */
   blogImageCommand: string | null;
+  /** Decision layer (standard `security.md`): canary files (config + host `KIT_CANARY_FILES`) and the second check. */
+  security: { canaryFiles: string[]; secondCheck: string | null; treeEnv: string[] };
   /** The host's second-opinion advisor (`advisor.ts`), or null for none. */
   advisor: Advisor | null;
 }
@@ -420,6 +469,12 @@ export interface RunRecord {
    * `left` (a follow-up run that could not finish something: shown as failed), "" nothing.
    */
   handoff?: string;
+  /**
+   * Trust of what the run read (`trust/table.ts`: operator | internal | untrusted | hostile), decided by the runner
+   * when the run starts, never by the agent. Asks of the run carry it to the follow-up job (lineage). "" = an older
+   * row: the kind's trust (`adhoc` = a person = operator).
+   */
+  trust?: string;
   /** Follow-up runs only: the task run ids it settled and the jobs to re-run after it (result.json `done`/`rerun`). */
   followup?: { done: string[] | null; rerun: string[] };
 }
@@ -430,5 +485,14 @@ export const EXIT = { ok: 0, error: 1, login: 2, human: 3, confirm: 4, checks: 5
 /** Runs a command and returns its result. Injected so tests can replace commands. */
 export type Exec = (
   cmd: string[],
-  opts?: { cwd?: string; env?: Record<string, string>; timeoutS?: number; stdin?: string },
+  opts?: {
+    cwd?: string;
+    env?: Record<string, string>;
+    timeoutS?: number;
+    stdin?: string;
+    /** `env` is the whole environment of the command, nothing of the runner's own is added (`trust/env.ts`). */
+    cleanEnv?: boolean;
+    /** Kill what the command left running in its process group when it exits (an agent session's background jobs). */
+    reap?: boolean;
+  },
 ) => Promise<{ code: number; stdout: string; stderr: string }>;

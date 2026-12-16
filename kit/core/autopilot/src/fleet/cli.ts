@@ -238,10 +238,12 @@ export function shadowDiff(
         // the lane's first tick looked back one lane interval: compare from there
         const back = laneIntervalMs(e.lane);
         const job = byName.get(`kit-ap-${e.id}`);
+        // decisions made since the shadow started (its first tick looks back one interval, so a slot may be older
+        // than `since`: filtering on the slot made such a slot "missed" although the legacy side counts it)
         const shadowSlots = new Set(
           q
             .query<{ slot: number }, [string, string, number]>(
-              "select slot from shadow where product = ? and job = ? and slot >= ? and would = 'enqueue'",
+              "select slot from shadow where product = ? and job = ? and decided_at > ? and would = 'enqueue'",
             )
             .all(product, e.job, sinceMs)
             .map((r) => r.slot),

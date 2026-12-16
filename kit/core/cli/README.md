@@ -89,8 +89,16 @@ answer field is one of the values, e.g. `valid: ["true"]` or `status: ["granted"
 `kit.license` of the manifest, with `.kit/license.json`. Unset: nothing runs. `kit license check` reads the key from
 env `KIT_LICENSE_KEY` and POSTs `{ key }` (plus `organization_id` when configured, nothing else) to `validateUrl`:
 200 = valid (unless `valid` says otherwise), 404 = not valid. Exit 0 valid, 10 no key, 11 not valid, 12 `.kit/license.json` of
-another order, 13 server unreachable and no good answer cached. A good answer is kept 7 days and, when the server
-cannot be reached (or `--offline`), accepted for 30 (env `KIT_LICENSE_CACHE`, default the user cache directory;
+another order, 13 server unreachable and no good answer cached, 14 licence server not trusted. Trust comes from
+outside the project (`src/licence-trust.ts`): the key goes only to an https origin (http only on loopback) pinned in
+`src/licence-pin.json` (`{ "origins": [] }` here; an edition sets its own when it is built) or listed in the user's
+`~/.config/kit/licence.json` `origins` (always under the home directory, never `XDG_CONFIG_HOME`, which a project
+`.env` can set; ignored when others may write it). The first `kit init` from a kit checkout writes that file once
+(0600) with the checkout's licence origin when it is pinned (an unpinned origin is never recorded: the user lists it);
+only the user changes it later. A
+project `kit.json`/manifest naming any other origin is refused before the key is read; the same rule guards the
+feedback server (`auth: license`) and the included tool key server. A good answer is kept 24 h (re-checked in the background
+after an hour) and, when the server cannot be reached (or `--offline`), accepted for 30 (env `KIT_LICENSE_CACHE`, default the user cache directory;
 a hash, never the key). `kit init` and `kit update` refuse with the same codes and print `notice`; `kit doctor`
 reports `license`. `kit license notice [--write]` checks (exit 5) or writes the `kit:begin license` block in a kit
 checkout: root `AGENTS.md`, `CLAUDE.md`, `README.md`, five entry skills, the shared autopilot prompt.

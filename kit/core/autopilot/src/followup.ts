@@ -5,7 +5,9 @@ import type { Ledger } from "./ledger.ts";
 import { WORDS } from "./locale.ts";
 import { closeDecision, queueRunEvent } from "./outbox.ts";
 import { TO_DIGEST } from "./signal.ts";
+import { atLeast, lowest, runTrust, type Trust } from "./trust/table.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
+import { JOB_KINDS, type JobKind } from "./types.ts";
 import { shell } from "./util.ts";
 
 /**
@@ -30,7 +32,30 @@ export const SIGNAL_KINDS: ReadonlySet<string> = new Set(["bugfix", "support", "
 export interface Task {
   run: RunRecord;
   type: TaskType;
+  /** Why it went to the digest instead of an agent session (shown there), when not the default reason. */
+  why?: string;
 }
+
+/**
+ * Trust of a ledger row that has none recorded (rows of an older runner): a person's `record --ask` (`adhoc`) is the
+ * operator, a known kind its table trust (`trust/table.ts`), anything else untrusted.
+ */
+export function kindTrust(r: Pick<RunRecord, "kind">): Trust {
+  if (r.kind === "adhoc") return "operator";
+  return (JOB_KINDS as readonly string[]).includes(r.kind) ? runTrust({ kind: r.kind as JobKind }).trust : "untrusted";
+}
+
+/**
+ * Lineage of a follow-up task (standard `security.md`): the trust recorded on the run it comes from. The fix of a red
+ * base branch works on the base, not on that run's change: internal.
+ */
+export function taskTrust(t: Task): Trust {
+  if (isParkedRed(t.run)) return "internal";
+  return lowest(t.run.trust || kindTrust(t.run));
+}
+
+/** A task whose lineage is below internal: no follow-up session with the host's permissions works on it. */
+export const tainted = (t: Task): boolean => !atLeast(taskTrust(t), "internal");
 
 const DAY = 86_400_000;
 const synthetic = (r: RunRecord) => r.kind === "decision" || r.run_id.includes(".");
@@ -94,7 +119,16 @@ export function openTasks(
   }
   all.reverse(); // oldest first
   const agentWork = (t: Task) => t.type === "retry" || isParkedRed(t.run) || SIGNAL_KINDS.has(t.run.kind);
-  return { tasks: all.filter(agentWork), superseded, digest: all.filter((t) => !agentWork(t)) };
+  // Lineage (standard `security.md`): a task that comes from a run fed by outsiders' text never gets the operator
+  // session. Its ask goes to the digest; its failure gets the plain re-run of its own job (that job's own profile).
+  const work: Task[] = [];
+  const digest = all.filter((t) => !agentWork(t));
+  for (const t of all.filter(agentWork)) {
+    if (!tainted(t) || t.type === "retry") work.push(t);
+    else if (t.type === "fix") work.push({ ...t, type: "retry" });
+    else digest.push({ ...t, why: "tainted: the ask comes from outsiders' input, not done with host permissions" });
+  }
+  return { tasks: work, superseded, digest };
 }
 
 /**
@@ -115,7 +149,7 @@ export function toDigest(ledger: Ledger, s: Settings, task: Task, now = Date.now
     model: null,
     status: task.type === "operator" ? "ok" : "failed",
     outcome: TO_DIGEST,
-    detail: `not agent work (${r.kind} is not a signal job): ${what}`.slice(0, 500),
+    detail: `not agent work (${task.why ?? `${r.kind} is not a signal job`}): ${what}`.slice(0, 500),
     started_at: now,
     ended_at: now,
     timeout_s: 0,
@@ -282,25 +316,30 @@ export interface RerunResult {
   runId: string | null;
   status: string | null;
   outcome: string | null;
+  /** The re-run ended with its change held on the PR by the decision layer (`held: ...` detail): no proof. */
+  held?: boolean;
 }
 
 const shellQuote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
 
 /** The last `--json` line of `autopilot run`: `{status, data: {run_id, run_status, outcome}}`. */
-export function rerunOutcome(stdout: string): Pick<RerunResult, "runId" | "status" | "outcome"> {
+export function rerunOutcome(stdout: string): Pick<RerunResult, "runId" | "status" | "outcome" | "held"> {
   for (const line of stdout.trim().split("\n").reverse()) {
     try {
-      const j = JSON.parse(line) as { data?: { run_id?: unknown; run_status?: unknown; outcome?: unknown } };
+      const j = JSON.parse(line) as {
+        data?: { run_id?: unknown; run_status?: unknown; outcome?: unknown; detail?: unknown };
+      };
       const d = j?.data;
       if (d && typeof d.run_status === "string")
         return {
           runId: typeof d.run_id === "string" ? d.run_id : null,
           status: d.run_status,
           outcome: typeof d.outcome === "string" ? d.outcome : null,
+          held: typeof d.detail === "string" && isHeld(d.detail),
         };
     } catch {}
   }
-  return { runId: null, status: null, outcome: null };
+  return { runId: null, status: null, outcome: null, held: false };
 }
 
 /**
@@ -311,8 +350,12 @@ export function rerunOutcome(stdout: string): Pick<RerunResult, "runId" | "statu
  * follow-up's fix resolved or claimed), so the job has nothing left to fail on. A run that failed in or after its
  * deploy is never proven this way: an empty precheck says nothing about the unshipped fix.
  */
+/** A run whose change the decision layer (or an older support hold) left on its PR: `ok/pr_open`, but nothing landed. */
+export const isHeld = (detail: string): boolean => /^held\b/.test(detail);
+
 export const rerunProves = (r: RerunResult, failed?: RunRecord) =>
   r.code === 0 &&
+  !r.held &&
   (r.status === "ok" ||
     (!!failed && r.status === "skipped" && r.outcome === "nothing_to_do" && !("deploy" in (failed.phases ?? {}))));
 

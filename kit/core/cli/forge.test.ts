@@ -363,7 +363,7 @@ test("autopilot PR defaults call kit forge next to the runner's own module", () 
   expect(d.open).toBe(
     `bun '${MAIN}' forge pr create --base {base} --head {branch} --title {title} --body-file {body_file}`,
   );
-  expect(d.merge).toBe(`bun '${MAIN}' forge pr merge {url} {strategy} --delete-branch`);
+  expect(d.merge).toBe(`bun '${MAIN}' forge pr merge {url} {strategy} --delete-branch --head-sha {head}`);
 });
 
 test("status require: only a success of the named context passes (a tag goes on a green commit)", () => {

@@ -16,6 +16,7 @@ the repo. This is the only place the rule is stated.
 | The agent finishes a task | `bun run gate:fast` | the rule in `AGENTS.md`, which every agent tool reads |
 | Autopilot merge | `kit gate full`, at most 2 fix rounds | the runner (`kit/core/autopilot`) |
 | Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`core/cli/src/lockfile.ts`) |
+| `kit gate full` | Security check of what the change adds: gitleaks over the commits since the base; osv-scanner only when a lockfile changed, failing only on a new high/critical vulnerability with a same major.minor fix (rest: warning lines). Pinned scanners; missing scanner or network = warning. Cached per base and head (~1 s; ~2 s with a lockfile change) | `kit gate` (`core/gates/src/security/gate-check.ts`) |
 | After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`core/cli/src/forge/gate-status.ts`) |
 
 The git host only receives the verdict: `kit gate full` posts `kit/gate-full` for the exact commit it proved (clean
@@ -94,3 +95,14 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
     say why in the PR. A change across repos is linked PRs released in dependency order (skill `kit-release`).
     Why (9-10): owner rules: merges were left waiting for a person; one request arrived as several PRs.
     Check: review of the PR list per request.
+
+## Security check
+
+The gate never fails on an old finding: it looks only at the commits and lockfile changes of this branch. The daily
+`security` job (`core/autopilot/prompts/security.md`) scans everything, sends findings to the owner's digest, and
+applies only same major.minor fixes of vulnerable dependencies through this gate. A false positive goes in the
+scanners' own allowlists at the repo root: `.gitleaksignore` (fingerprint from the gate line) or `.gitleaks.toml`,
+and `osv-scanner.toml` `[[IgnoredVulns]]` with `reason` and `ignoreUntil`. Install the pinned scanners with
+`bun kit/core/gates/src/security/tools.ts install` (versions and sha256 in `tools.json`; raise a pin only to a
+release at least 14 days old). osv-scanner sends package names and versions to the public OSV API. `KIT_GATE_SECURITY=0`
+turns the check off for one run.

@@ -24,7 +24,11 @@ export const actorOf = (s: Settings, job: string) => `${s.product}-${job}@${s.ho
 
 export interface WatchClient {
   /** `issue`: the urgent issue to take first (the one an event named); else the oldest unclaimed. */
-  claimUrgent(actor: string, issue?: string | null): Promise<{ id: string; title: string } | null>;
+  /**
+   * Claims an urgent issue: `issue` first, then the oldest unclaimed one; with `exact` only `issue` (null when it is
+   * taken or no longer urgent; an older watch that still hands out another one gets that one back at once).
+   */
+  claimUrgent(actor: string, issue?: string | null, exact?: boolean): Promise<{ id: string; title: string } | null>;
   work(id: string, body: Record<string, unknown>): Promise<{ status: number; body: string }>;
   /** Give an unworked claim back (`POST /v1/urgent/release`). False when watch refused or is too old (404/405). */
   release(actor: string, issue: string, note: string): Promise<boolean>;
@@ -46,11 +50,29 @@ export function watchClient(s: Settings, env: Record<string, string | undefined>
     return { status: res.status, body: await res.text() };
   };
   return {
-    async claimUrgent(actor, issue) {
-      const r = await call("/v1/urgent/claim", { actor, project: s.watch.project, ...(issue ? { issue } : {}) });
+    async claimUrgent(actor, issue, exact) {
+      const strict = !!(exact && issue);
+      const r = await call("/v1/urgent/claim", {
+        actor,
+        project: s.watch.project,
+        ...(issue ? { issue } : {}),
+        ...(strict ? { exact: true } : {}),
+      });
       if (r.status >= 300) throw new Error(`watch urgent claim: HTTP ${r.status}`);
       const j = JSON.parse(r.body) as { claimed?: boolean; issue?: { short_id?: string; title?: string } | null };
-      return j.claimed && j.issue?.short_id ? { id: j.issue.short_id, title: j.issue.title ?? "" } : null;
+      const got = j.claimed && j.issue?.short_id ? { id: j.issue.short_id, title: j.issue.title ?? "" } : null;
+      if (got && strict && got.id.toUpperCase() !== String(issue).toUpperCase()) {
+        // an older watch handed out another issue: give it back; if that fails, work on it (a claim is never left
+        // without a run)
+        const back = await call("/v1/urgent/release", {
+          actor,
+          issue: got.id,
+          note: `claimed for ${issue} only`,
+          project: s.watch.project,
+        }).catch(() => null);
+        return back && back.status >= 200 && back.status < 300 ? null : got;
+      }
+      return got;
     },
     work: (issue, body) => call(`/v1/issues/${encodeURIComponent(issue)}/work`, body),
     async release(actor, issue, note) {

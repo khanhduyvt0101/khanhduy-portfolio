@@ -22,6 +22,7 @@ import {
   unproven,
   verdict,
 } from "../../../gates/src/index.ts";
+import { gateSecurity } from "../../../gates/src/security/gate-check.ts";
 import { quoteArg, shellArgv } from "../../../gates/src/shell.ts";
 import { agentsOverBudget } from "../agents-budget.ts";
 import { str } from "../args.ts";
@@ -590,6 +591,12 @@ export async function gate(ctx: Ctx): Promise<Result> {
   if (name !== "fast" && !process.env.KIT_GATE_OFFLOADED) {
     const drift = lockfileDrift(root);
     if (drift) throw new KitError(`gate ${name}: ${drift}`, EXIT.checks, { step: "lockfile" });
+  }
+  // `full` refuses a secret or a fixable high/critical vulnerability that this change adds (never an old finding).
+  if (name === "full" && !process.env.KIT_GATE_OFFLOADED) {
+    const sec = gateSecurity(root, str(ctx.args, "base"));
+    for (const line of sec.lines) console.error(line);
+    if (sec.failure) throw new KitError(`gate ${name}: ${sec.failure}`, EXIT.checks, { step: "security" });
   }
 
   // Commit status `kit/gate-<name>` (full by default): only for a clean committed tree, taken before any step runs.

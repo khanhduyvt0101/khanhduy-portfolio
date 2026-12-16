@@ -18,9 +18,11 @@ owner through the steps only a person can do. Offer it; never install without th
   the secret store or sets them in their own terminal; `add` reads `INDIEMARKETER_LICENSE_KEY` /
   `SHOWTAKE_LICENSE_KEY` from the secret store's run command, or `--key-stdin`. Never ask the owner to paste a key
   into chat, never put one on a command line, in a file or a log. No key: the free tiers work; say so. A key "still
-  being issued": try again in an hour.
-- When `add` says the key server is not the kit licence server, do not work around it: ask the owner to set the
-  tool's key variable instead (or, for their own key server, to add its origin to `~/.config/kit/tools.json` themselves).
+  being issued": try again in an hour. A key the tool's maker "refused to issue": retrying does not help; tell the
+  owner to write to the contact `add` names, and run `add` again once the new key arrived.
+- When `add` or `kit license check` (exit 14) says a server is not one the kit trusts, do not work around it: a
+  project file may have been changed. Ask the owner to set the tool's key variable instead; only the owner adds an
+  origin to `~/.config/kit/licence.json` or `~/.config/kit/tools.json`, never you.
 - Developer-app secrets and passwords of social networks are typed by the owner, in the owner's own terminal or
   browser. You never see or type them.
 - Every command is safe to re-run. After any human step, run `kit tools doctor <name> --json` again.

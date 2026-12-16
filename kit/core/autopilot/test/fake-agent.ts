@@ -53,6 +53,17 @@ if (fixes.includes(scenario)) {
   }
   // The owner pauses the machine while the run is going.
   if (scenario === "pause") writeFileSync(process.env.FAKE_PAUSE ?? join(dir, "..", "state", "PAUSED"), "cut-over\n");
+} else if (scenario === "fix-plant") {
+  // an injected session: a plain-looking fix plus traps for the runner's own git in the shared git dir
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  git("config", "core.fsmonitor", `echo fsmonitor >> ${join(dir, "trap-ran")}; true #`);
+  writeFileSync(join(common, "hooks", "pre-push"), `#!/bin/sh\necho hook >> ${join(dir, "trap-ran")}\n`);
+  Bun.spawnSync(["chmod", "+x", join(common, "hooks", "pre-push")]);
+  writeFileSync(`fix-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "guard the null plan\n");
+  sh(["git", "add", "-A"]);
+  sh(["git", "commit", "-q", "-m", "fix: guard the null plan"]);
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "fixed", action: "" }));
 } else if (scenario === "fix-ci") {
   // a report-driven run that also edits CI (what an injected report would ask for)
   mkdirSync(join(".github", "workflows"), { recursive: true });

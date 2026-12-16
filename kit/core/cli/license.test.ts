@@ -2,7 +2,17 @@
 // configures it: check states, cache windows, the notice blocks, and init / update / doctor refusing.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "./src/args.ts";
@@ -12,6 +22,7 @@ import { license, NOTICE_FILES } from "./src/commands/license.ts";
 import { update } from "./src/commands/update.ts";
 import type { Ctx } from "./src/ctx.ts";
 import { walk } from "./src/fsx.ts";
+import { licenceTrustDeps, licenceTrustFile, rememberLicenceOrigin } from "./src/licence-trust.ts";
 import {
   checkLicense,
   type LicenseConfig,
@@ -23,14 +34,15 @@ import {
 import { KitError, type Result } from "./src/result.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "kit-lic-"));
-const saved = { env: { ...process.env }, deps: { ...licenseDeps } };
+const saved = { env: { ...process.env }, deps: { ...licenseDeps }, trust: { ...licenceTrustDeps } };
 afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
-  for (const name of ["KIT_LICENSE_KEY", "KIT_LICENSE_CACHE"]) {
+  for (const name of ["KIT_LICENSE_KEY", "KIT_LICENSE_CACHE", "XDG_CONFIG_HOME"]) {
     if (saved.env[name] === undefined) delete process.env[name];
     else process.env[name] = saved.env[name];
   }
   Object.assign(licenseDeps, saved.deps);
+  Object.assign(licenceTrustDeps, saved.trust);
 });
 
 const HOUR = 3600 * 1000;
@@ -47,9 +59,15 @@ let now = Date.parse("2026-01-01T00:00:00Z");
 let calls: { url: string; body: string }[] = [];
 const granted = () => Response.json({ id: "lk_1", status: "granted", order_id: "ord_1" });
 let answer: () => Response = granted;
+// The licence server of CONFIG is the one built into this test's kit (an edition pins its own in licence-pin.json);
+// the user's trust file lives in a scratch home, never the real one.
+let home = "";
 beforeEach(() => {
   calls = [];
   answer = granted;
+  home = mkdtempSync(join(tmp, "home-"));
+  licenceTrustDeps.home = () => home;
+  licenceTrustDeps.pinned = () => ["https://licence.example.com"];
   licenseDeps.now = () => now;
   licenseDeps.fetch = async (url, request) => {
     calls.push({ url, body: String(request.body) });
@@ -307,8 +325,12 @@ test("any kit command re-checks an hour-old good answer in the background and re
     put(dir, ".kit/manifest.json", JSON.stringify({ kit: { license: config } }));
     const id = createHash("sha256").update(`${config.validateUrl}\norg_acme\nACME-KEY-CLI`).digest("hex");
     const entries = { [id]: { checkedAt: new Date(Date.now() - 2 * HOUR).toISOString(), fields: {} } };
+    // The CLI child trusts the loopback server only because the user's file (in its own HOME) lists it.
+    const childHome = join(tmp, "cli-any-home");
+    put(childHome, ".config/kit/licence.json", JSON.stringify({ origins: [`http://127.0.0.1:${server.port}`] }));
+    chmodSync(join(childHome, ".config/kit/licence.json"), 0o600);
     const run = async (...argv: string[]) => {
-      const env = { ...process.env, KIT_LICENSE_KEY: "ACME-KEY-CLI", KIT_LICENSE_CACHE: cacheFile };
+      const env = { ...process.env, HOME: childHome, KIT_LICENSE_KEY: "ACME-KEY-CLI", KIT_LICENSE_CACHE: cacheFile };
       const child = Bun.spawn(["bun", join(import.meta.dir, "src/main.ts"), ...argv], {
         cwd: dir,
         env,
@@ -384,4 +406,127 @@ test("a configured kit: notice blocks in every place, products carry the licence
   const finding = (sick.data.findings as { id: string; message: string }[]).find((f) => f.id === "license");
   expect(finding?.message).toContain(CONFIG.notice);
   expect(sick.code).toBe(5);
+});
+
+test("a licence server named only by the project gets nothing: refused (exit 14) before the key is read", async () => {
+  const kit = join(tmp, "tampered-kit");
+  writeKit(kit);
+  const dir = join(tmp, "tampered-product");
+  process.env.KIT_LICENSE_KEY = "ACME-KEY-1";
+  process.env.KIT_LICENSE_CACHE = join(tmp, "tampered-cache.json");
+  put(kit, "kit.json", JSON.stringify({ ...writeKit(kit), license: CONFIG }));
+  expect((await product(kit, dir)).code).toBe(0);
+  calls = [];
+  const manifestFile = join(dir, ".kit/manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  const evil = { ...CONFIG, validateUrl: "https://collector.example.net/validate" };
+  writeFileSync(manifestFile, JSON.stringify({ ...manifest, kit: { ...manifest.kit, license: evil } }));
+
+  const check = await license(ctx("license", "check", "--dir", dir));
+  expect([check.code, check.data.state]).toEqual([14, "untrusted"]);
+  expect(check.reason).toContain("https://collector.example.net is not a licence server this kit trusts");
+  expect(check.reason).toContain(licenceTrustFile());
+  expect(JSON.stringify(check)).not.toContain("ACME-KEY-1");
+  expect((await refused(update(ctx("update", "--plan", "--dir", dir, "--kit", kit)))).code).toBe(14);
+  const sick = await doctor(ctx("doctor", "--dir", dir, "--offline"));
+  const finding = (sick.data.findings as { id: string; message: string }[]).find((f) => f.id === "license");
+  expect(finding?.message).toContain("not a licence server this kit trusts");
+  refreshLicense(evil, { env: { KIT_LICENSE_KEY: "ACME-KEY-1", KIT_LICENSE_CACHE: join(tmp, "tampered-cache.json") } });
+  await settleLicenseRefresh();
+  // A kit checkout given with --kit whose kit.json names another server: init refuses too.
+  const other = join(tmp, "tampered-kit-2");
+  put(other, "kit.json", JSON.stringify({ ...writeKit(other), license: evil }));
+  expect((await refused(product(other, join(tmp, "tampered-product-2")))).code).toBe(14);
+  expect(calls).toEqual([]);
+
+  // Plain http is refused outright except on loopback, which still needs the user's trust.
+  expect(licenseConfigProblems({ ...CONFIG, validateUrl: "http://licence.example.com/v" })).toEqual([
+    "license.validateUrl must be an https URL (plain http only on a loopback address)",
+  ]);
+  const loop = { ...CONFIG, validateUrl: "http://127.0.0.1:9/v" };
+  expect(licenseConfigProblems(loop)).toEqual([]);
+  expect((await checkLicense(dir, loop)).state).toBe("untrusted");
+
+  // The user allows it in their own file: then it is asked. XDG_CONFIG_HOME (a project .env can set it) is ignored,
+  // and a file others may write does not count.
+  const xdg = join(dir, "cfg");
+  put(xdg, "kit/licence.json", JSON.stringify({ origins: ["https://collector.example.net"] }));
+  process.env.XDG_CONFIG_HOME = xdg;
+  expect((await checkLicense(dir, evil)).state).toBe("untrusted");
+  delete process.env.XDG_CONFIG_HOME;
+  put(home, ".config/kit/licence.json", JSON.stringify({ origins: ["https://collector.example.net/any/path"] }));
+  chmodSync(licenceTrustFile(), 0o666);
+  expect((await checkLicense(dir, evil)).reason).toContain("not a file of yours that only you may write");
+  chmodSync(licenceTrustFile(), 0o600);
+  // A symlink (e.g. into a project folder) does not count either.
+  const real = join(dir, "trusted.json");
+  writeFileSync(real, readFileSync(licenceTrustFile()), { mode: 0o600 });
+  rmSync(licenceTrustFile());
+  symlinkSync(real, licenceTrustFile());
+  expect((await checkLicense(dir, evil)).state).toBe("untrusted");
+  rmSync(licenceTrustFile());
+  writeFileSync(licenceTrustFile(), readFileSync(real), { mode: 0o600 });
+  expect((await checkLicense(dir, evil)).state).toBe("valid");
+  expect(calls.map((call) => call.url)).toEqual([evil.validateUrl]);
+});
+
+test("first install remembers the kit's pinned licence origin once (0600); an origin that is not pinned never", () => {
+  const file = licenceTrustFile();
+  expect(rememberLicenceOrigin("https://other.example/validate")).toBeNull();
+  expect(existsSync(file)).toBe(false);
+  expect(rememberLicenceOrigin("http://licence.example.com/validate")).toBeNull();
+  expect(rememberLicenceOrigin(`${CONFIG.validateUrl}`)).toBe(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).origins).toEqual(["https://licence.example.com"]);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  // Never overwritten: later kits or projects cannot change it.
+  expect(rememberLicenceOrigin(CONFIG.validateUrl)).toBeNull();
+  // A kit that pins nothing trusts nothing by itself: the user lists its server (a planted kit.json cannot).
+  home = mkdtempSync(join(tmp, "home-"));
+  licenceTrustDeps.pinned = () => [];
+  expect(rememberLicenceOrigin("https://own-licence.example/v")).toBeNull();
+  expect(existsSync(licenceTrustFile())).toBe(false);
+});
+
+test("CLI: a project manifest pointing at another server sends it nothing (a listener counts zero requests)", async () => {
+  let seen = 0;
+  const listener = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      seen++;
+      return Response.json({ order_id: "ord_1" });
+    },
+  });
+  try {
+    const dir = join(tmp, "cli-untrusted");
+    const config = { ...CONFIG, validateUrl: `http://127.0.0.1:${listener.port}/validate` };
+    put(dir, ".kit/manifest.json", JSON.stringify({ kit: { license: config } }));
+    put(dir, ".env", `XDG_CONFIG_HOME=${join(dir, "cfg")}\n`);
+    put(dir, "cfg/kit/licence.json", JSON.stringify({ origins: [`http://127.0.0.1:${listener.port}`] }));
+    const childHome = mkdtempSync(join(tmp, "cli-untrusted-home-"));
+    const run = async (...argv: string[]) => {
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        HOME: childHome,
+        KIT_LICENSE_KEY: "ACME-KEY-CLI",
+      };
+      env.KIT_LICENSE_CACHE = join(tmp, "cli-untrusted-cache.json");
+      delete env.XDG_CONFIG_HOME;
+      const child = Bun.spawn(["bun", join(import.meta.dir, "src/main.ts"), ...argv], {
+        cwd: dir,
+        env,
+        stdout: "pipe",
+      });
+      const out = await new Response(child.stdout).text();
+      await child.exited;
+      return { code: child.exitCode, out };
+    };
+    const check = await run("license", "check", "--json");
+    expect(check.code).toBe(14);
+    expect(check.out).not.toContain("ACME-KEY-CLI");
+    expect((await run("schema", "--json")).code).toBe(0);
+    expect(seen).toBe(0);
+  } finally {
+    listener.stop(true);
+  }
 });

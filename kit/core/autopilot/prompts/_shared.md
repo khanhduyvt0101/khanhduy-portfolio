@@ -36,8 +36,9 @@
   from the worktree, it needs the deploy step), put it in `action` WITHOUT a tag: the follow-up job does it with
   the host's permissions. Never hand work to "the operator", "the Kit team" or another person. A proposal for
   another job (bugfix, feature, a channel job) is such an untagged line too: never an owner line.
-- Owner-only steps wait for the owner, and only these: money (spending, purchases, raising a budget, prices,
-  refunds or credits), identity (a check only the owner himself passes: his passkey, his phone's or Mac's
+- The owner is asked ONLY for extra spending: `needs: owner(money)` (spending, purchases, raising a budget, prices,
+  refunds or credits). Never ask him to approve outreach, posts, drafts, listings or logins. Other owner tags are
+  rare and nothing waits on them: identity (a check only the owner himself passes: his passkey, his phone's or Mac's
   biometric/"Verify it's you" prompt, his personal account, ID documents, a captcha no team browser passes),
   legal (signing or accepting terms, a legal reply), destructive (an irreversible deletion or migration of
   production data), device (his hands on a machine: a cable, a tap on a phone screen; a macOS privacy switch,
@@ -50,7 +51,8 @@
   console request) is not identity: do it with honest answers, even where a product doc says to ask; fix that doc
   line. Prepare everything else, change nothing for that step, and tag it in `action`:
   `needs: owner(money|identity|legal|destructive|device) <the one decision or step, with its exact clicks>`.
-  Owner 2026-12-15: only `owner(money)` (extra spend) waits for him; every other tag is handed to the follow-up job.
+  Owner 2026-12-15: only `owner(money)` (extra spend) waits for him; every other tag is handed to the follow-up job,
+  and a step it cannot pass either becomes an `owner-fyi:` line in the digest.
   Outreach mail/DMs and public posts are never his to approve: check them against the job's quality gate (brand
   facts, honest, personalised, daily cap, unsubscribe line for mail, the product's team mailbox), send and log them.
 - A check on a real phone, watch or other device is never an owner step, `device` included. Run it on a Simulator or

@@ -50,6 +50,8 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
   listen [--dry-run]        follow watch's urgent feed and trigger at once (long-lived; keep it running)
   schedule                  what the agent host's scheduler must run: one entry per job + the daily digest + the
                             busy retry (every 30 min)
+  sandbox check             can this host run reader sessions in the OS sandbox (root, systemd, relay file, enforcing
+                            host; security.md rule 10): prints the unit's properties, exit 1 with the reason if not
   retry                     start again the scheduled jobs whose start found every agent lease taken (\`skipped /
                             busy\`), once their 30 min wait is over; for up to 6 h, then the job's row is \`failed /
                             busy\`. Nothing due = ends at once, no agent session
@@ -230,6 +232,18 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
     return { status, reason: `${r.outcome}${r.detail ? `: ${r.detail}` : ""}`, data, next: [], code: r.exit, human };
   }
   if (cmd === "schedule") return schedule(s);
+  if (cmd === "sandbox" && arg === "check") {
+    // can this host box reader sessions and contained runs (security.md rules 10, 13), with which unit: never a secret
+    const { boxConfig, boxProblem, describeBox } = await import("./sandbox/box.ts");
+    const c = boxConfig(s);
+    const problem = boxProblem(c);
+    const { sandboxKinds } = await import("./sandbox/contained.ts");
+    const kinds = [...sandboxKinds()].join(",") || "(none: KIT_SANDBOX_KINDS; contained runs are not boxed)";
+    const human = `${describeBox(c, process.env)}\nenforcing host: ${s.agent.contained ?? "(none: agent.contained / KIT_AGENT_CONTAINED)"}\ncontained kinds boxed: ${kinds}`;
+    return problem || !s.agent.contained
+      ? { ...fail(problem || "no enforcing agent host", EXIT.error, { problem }), human }
+      : ok({ problem: "" }, human);
+  }
   if (cmd === "retry") {
     const retried = await retryBusy(s);
     const human = retried.length

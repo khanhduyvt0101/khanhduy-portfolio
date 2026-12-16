@@ -42,13 +42,16 @@ autopilot: {
 }
 ```
 
-- Job: `id`, `kind` (`bugfix|feature|release|blog|insights|growth|keywords|support|support-research|kit-update|extended|custom`), `schedule` (UTC: `daily
+- Job: `id`, `kind` (`bugfix|feature|release|blog|insights|growth|keywords|security|support|support-research|kit-update|extended|custom`), `schedule` (UTC: `daily
   HH:MM`, `weekly <day> HH:MM`, `hourly :MM`, `every <N>m`, or a cron expression), `prompt`, `model`, `effort`,
   `maxTurns`, `maxBudgetUsd`, `timeoutMin`, `needs`, `gate` (`full|fast|none`), `merge` (`pr|auto|controller|none`),
   `precheck`, `deploy`, `verify`, `source`. A bare kind (`"bugfix"`) is a job with the kind's defaults.
 - `growth` kind (weekly channel review + market research, `prompts/growth.md`): its briefing adds real people per
   first-touch channel and funnel step from watch (`src/growth.ts`; settings `growth: { site, visit, stages, days }`)
   and a `research` section (`growth.research`: competitors, queries, communities, guarded data providers).
+- `security` kind (daily, `prompts/security.md`, `gates.md` "Security check"): the precheck `src/security/precheck.ts`
+  scans (gitleaks, osv-scanner, host `KIT_HOST_SECURITY_CHECK`), writes a redacted report for the digest and opens an
+  agent only for same major.minor fixes of vulnerable dependencies; a secret matching a live one is one urgent message.
 - `keywords` kind (weekly, `prompts/keywords.md`, `growth.md` rule 17): fills the blog's queue `docs/seo/keywords.json`
   for the next 7 days of blog runs plus half again (`src/keywords.ts`; settings `keywords: { langs, markets, seeds,
   newPerWeek, perWeek, file }`); `scripts/keywords.ts` checks the file (both jobs), takes and marks items, and keeps the
@@ -102,7 +105,8 @@ autopilot: {
   `autopilot/prompts/<kind>.md`, `kit/core/autopilot/prompts/<kind>.md`. The kit's `_shared.md` is always appended.
 - `pr.open` / `pr.merge`: git-host commands (default: `kit forge pr create` / `kit forge pr merge`, GitHub or Forgejo
   picked from the repo's origin, see `src/config.ts`; `open` must print the PR URL; a refused rebase merge falls
-  back to squash on the stable error `merge-style-not-allowed`). A product `pr.merge` that hands the merge to its own validator (the PR merges itself once the product's checks pass) prints `KIT_MERGE_QUEUED: <who merges>` (stdout or stderr, any exit code): the run ends `ok` / `merge_queued` (never `merge_failed`), no deploy, issues stay `pr_open`; the product records the merge later with `kit-record ... --settles <run>`. `stateDir` or `KIT_AUTOPILOT_STATE` (default `~/.local/state/kit-autopilot`, shared by the products
+  back to squash on the stable error `merge-style-not-allowed`; the merge names the decided head with `{head}` and
+  `KIT_PR_HEAD`, a command without `{head}` gets the forge branch compared first, security.md rule 12). A product `pr.merge` that hands the merge to its own validator (the PR merges itself once the product's checks pass) prints `KIT_MERGE_QUEUED: <who merges>` (stdout or stderr, any exit code): the run ends `ok` / `merge_queued` (never `merge_failed`), no deploy, issues stay `pr_open`; the product records the merge later with `kit-record ... --settles <run>`. `stateDir` or `KIT_AUTOPILOT_STATE` (default `~/.local/state/kit-autopilot`, shared by the products
   of a machine), `dailyBudgetUsd` (spend cap per product per 24 h), `quotaPauseMin` (default 60), `maxAgentRuns` (this product's share of the machine's agent sessions; the machine's number is the host's `KIT_MAX_AGENT_RUNS`, else this, default 2), `agent.quotaExitCodes` (default `[75]`), `agent.lostQuietS` (default 600), `KIT_HOST_CAPS`, `warmCommand`, `worktrees` (`dir`, default `<stateDir>/worktrees`; `owner`: `chown -R` of each run tree after warm-up and before deploy, for a repo and release tool run as another user than the runner), `kitCommand`, `watch`, `cashbook`. Secrets by environment variable
   name only: `WATCH_WRITE_TOKEN`, `WATCH_KEY`, `CASHBOOK_SECRET`, the `urlEnv` of a webhook sink; the urgent precheck reads the
   product's own `WATCH_TOKEN` (`watch.readTokenEnv`) first.

@@ -13,6 +13,9 @@ const args = process.argv.slice(2);
 const dir = process.env.FAKE_DIR ?? ".";
 // ` [status]`: the call asked the gate to post its commit status (KIT_GATE_STATUS=1, the pre-merge proof).
 appendFileSync(join(dir, "kit-calls"), `${args.join(" ")}${process.env.KIT_GATE_STATUS === "1" ? " [status]" : ""}\n`);
+// `$FAKE_DIR/gate-env`: the variable names each gate run saw (an untrusted run's gate gets the allow-list only)
+if (args[0] === "gate")
+  appendFileSync(join(dir, "gate-env"), `${args[1]}: ${Object.keys(process.env).sort().join(" ")}\n`);
 const answer = (code: number, status: string, reason: string, data: unknown, next: string[] = []): never => {
   console.log(JSON.stringify({ status, reason, data, next }));
   process.exit(code);

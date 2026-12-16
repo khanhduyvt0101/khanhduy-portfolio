@@ -32,6 +32,12 @@ export interface Provider {
   id: string;
   /** Limit to these jobs; omit for all. */
   jobs?: string[];
+  /**
+   * Where its data comes from, as an input channel of the autopilot's trust table (`security.md` rule 14): `repo`,
+   * `ci` and `operator` are trusted; anything else (and no channel) is outsiders' text (`feedback`, `watch-errors`,
+   * `web`, ...), which the runner gives a run of operator/internal trust as counts only.
+   */
+  channel?: string;
   run(env: ProviderEnv): Promise<unknown>;
 }
 
@@ -40,6 +46,8 @@ export class Unavailable extends Error {}
 
 export interface ProviderResult {
   available: boolean;
+  /** the provider's input channel (`Provider.channel`); none = outsiders' text */
+  channel?: string;
   reason?: string;
   data?: unknown;
 }
@@ -67,6 +75,8 @@ export const WATCH_TOKEN_ENVS = ["WATCH_READ_TOKEN", "WATCH_TOKEN", "WATCH_WRITE
 function serviceProvider(kind: "watch" | "cashbook"): Provider {
   return {
     id: kind,
+    // watch: titles and culprits of issues anyone with the public ingest key can write; cashbook: our own budgets
+    channel: kind === "watch" ? "watch-errors" : "ci",
     async run(env) {
       const { config, manifest, job, kind: jobKind, offline } = env;
       const configured: ServiceRef | undefined = config.services?.[kind];
@@ -191,6 +201,7 @@ export function feedbackctlPath(): string | undefined {
  */
 export const feedbackProvider: Provider = {
   id: "feedback",
+  channel: "feedback",
   async run({ config, manifest, offline }) {
     const configured: ServiceRef | undefined = config.services?.feedback;
     const envUrl = process.env.FEEDBACKCTL_URL?.trim();
@@ -256,6 +267,7 @@ export const feedbackProvider: Provider = {
 
 const kitProvider: Provider = {
   id: "kit",
+  channel: "repo",
   async run({ root, manifest }) {
     const modules = Object.values(drift(root, manifest));
     const pending = tryReadJson<{ changes: { id: string }[] }>(join(root, ".kit", "update-pending.json"));
@@ -272,6 +284,7 @@ const kitProvider: Provider = {
 
 const repoProvider: Provider = {
   id: "repo",
+  channel: "repo",
   async run({ root }) {
     const head = git(["rev-parse", "--short", "HEAD"], root);
     if (!head.ok) throw new Unavailable("not a git repository or no commits yet");
@@ -280,9 +293,22 @@ const repoProvider: Provider = {
       branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root).out,
       head: head.out,
       dirtyFiles: git(["status", "--porcelain"], root).out.split("\n").filter(Boolean).length,
-      recentCommits: git(["log", "-5", "--format=%h %s"], root).out.split("\n").filter(Boolean),
       lastDeploy: deploy.ok ? deploy.out : null,
     };
+  },
+};
+
+/**
+ * The newest commit subjects: words an agent fed by outsiders' text may have written (squash titles of its PRs), so
+ * not `repo` text: a run of operator/internal trust gets their count only (`security.md` rule 14).
+ */
+const commitsProvider: Provider = {
+  id: "commits",
+  channel: "commit-log",
+  async run({ root }) {
+    const log = git(["log", "-5", "--format=%h %s"], root);
+    if (!log.ok) throw new Unavailable("not a git repository or no commits yet");
+    return { recentCommits: log.out.split("\n").filter(Boolean) };
   },
 };
 
@@ -329,6 +355,7 @@ export async function watchSql(
  */
 export const growthProvider: Provider = {
   id: "growth",
+  channel: "watch-events",
   jobs: ["growth", "keywords"],
   async run(env) {
     const access = watchAccess(env);
@@ -378,6 +405,7 @@ export const growthProvider: Provider = {
  */
 export const searchProvider: Provider = {
   id: "search",
+  channel: "watch-events",
   jobs: ["blog", "growth"],
   async run(env) {
     const access = watchAccess(env);
@@ -406,6 +434,7 @@ export const searchProvider: Provider = {
  */
 export const researchProvider: Provider = {
   id: "research",
+  channel: "web",
   jobs: ["growth"],
   async run(env) {
     const creds = cashbookClientEnv();
@@ -432,6 +461,7 @@ export const researchProvider: Provider = {
  */
 export const playsProvider: Provider = {
   id: "plays",
+  channel: "web",
   jobs: ["growth"],
   async run(env) {
     const mod = "../../../autopilot/src/plays.ts";
@@ -453,6 +483,7 @@ export const playsProvider: Provider = {
  */
 export const keywordsProvider: Provider = {
   id: "keywords",
+  channel: "watch-events",
   jobs: ["keywords"],
   async run(env) {
     const mod = "../../../autopilot/src/keywords.ts";
@@ -514,6 +545,7 @@ export const keywordsProvider: Provider = {
 export const PROVIDERS: Provider[] = [
   kitProvider,
   repoProvider,
+  commitsProvider,
   growthProvider,
   researchProvider,
   playsProvider,
@@ -524,10 +556,11 @@ export const PROVIDERS: Provider[] = [
   serviceProvider("cashbook"),
 ];
 
-function commandProvider(ref: { id: string; run: string; jobs?: string[] }): Provider {
+function commandProvider(ref: { id: string; run: string; jobs?: string[]; channel?: string }): Provider {
   return {
     id: ref.id,
     ...(ref.jobs ? { jobs: ref.jobs } : {}),
+    ...(ref.channel ? { channel: ref.channel } : {}),
     async run({ root, job, kind }) {
       const child = spawnShell(ref.run, {
         cwd: root,
@@ -570,10 +603,11 @@ export async function context(ctx: Ctx): Promise<Result> {
   const settled = await Promise.all(
     providers.map(async (provider): Promise<[string, ProviderResult]> => {
       try {
-        return [provider.id, { available: true, data: await provider.run(env) }];
+        const data = await provider.run(env);
+        return [provider.id, { available: true, ...(provider.channel ? { channel: provider.channel } : {}), data }];
       } catch (failure) {
         const reason = failure instanceof Error ? failure.message : String(failure);
-        return [provider.id, { available: false, reason }];
+        return [provider.id, { available: false, ...(provider.channel ? { channel: provider.channel } : {}), reason }];
       }
     }),
   );

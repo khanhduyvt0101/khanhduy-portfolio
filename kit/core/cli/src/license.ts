@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { tryReadJson, writeText } from "./fsx.ts";
+import { isSecureUrl, licenceOriginProblem, urlOf } from "./licence-trust.ts";
 import { KitError } from "./result.ts";
 
 /**
@@ -43,7 +44,14 @@ const BACKGROUND_TIMEOUT_MS = 3_000;
 /** Statuses that say the key is not valid (unknown, revoked, refunded): the cached good answer ends at once. */
 const REFUSED = new Set([403, 404, 410]);
 
-export type LicenseState = "not-required" | "valid" | "no-key" | "invalid" | "other-order" | "unreachable";
+export type LicenseState =
+  | "not-required"
+  | "valid"
+  | "no-key"
+  | "invalid"
+  | "other-order"
+  | "unreachable"
+  | "untrusted";
 
 /** Exit codes of a failed check (`kit license check`, and `kit init` / `kit update` when they refuse). */
 export const LICENSE_EXIT: Record<Exclude<LicenseState, "not-required" | "valid">, number> = {
@@ -51,6 +59,7 @@ export const LICENSE_EXIT: Record<Exclude<LicenseState, "not-required" | "valid"
   invalid: 11,
   "other-order": 12,
   unreachable: 13,
+  untrusted: 14,
 };
 
 export interface LicenseResult {
@@ -82,7 +91,9 @@ export function licenseConfigProblems(value: unknown): string[] {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return ["license must be an object"];
   const c = value as Record<string, unknown>;
   const problems: string[] = [];
-  if (!isUrl(c.validateUrl)) problems.push("license.validateUrl must be an http(s) URL");
+  const validate = urlOf(c.validateUrl);
+  if (!validate || !isSecureUrl(validate))
+    problems.push("license.validateUrl must be an https URL (plain http only on a loopback address)");
   if (c.organizationId !== undefined && !text(c.organizationId))
     problems.push("license.organizationId must be a non-empty string when set");
   if (!text(c.notice)) problems.push("license.notice must be a non-empty string");
@@ -183,6 +194,8 @@ const ageOf = (entry: CacheEntry | undefined): number =>
   entry ? licenseDeps.now() - Date.parse(entry.checkedAt) : Number.POSITIVE_INFINITY;
 
 async function askServer({ config, key, match }: Ask, timeoutMs: number): Promise<Outcome> {
+  const untrusted = licenceOriginProblem(config.validateUrl);
+  if (untrusted) return { kind: "unreachable", problem: "licence server not trusted" };
   try {
     const response = await licenseDeps.fetch(config.validateUrl, {
       method: "POST",
@@ -191,6 +204,7 @@ async function askServer({ config, key, match }: Ask, timeoutMs: number): Promis
         config.organizationId === undefined ? { key } : { key, organization_id: config.organizationId },
       ),
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual",
     });
     if (REFUSED.has(response.status))
       return {
@@ -245,7 +259,7 @@ export function refreshLicense(
   options: { offline?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): void {
   try {
-    if (!config || options.offline) return;
+    if (!config || options.offline || licenceOriginProblem(config.validateUrl)) return;
     const ask = prepare(config, options.env ?? process.env);
     if (!ask) return;
     const cached = readCache(ask.file).entries[ask.id];
@@ -282,6 +296,9 @@ export async function checkLicense(
   options: { offline?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<LicenseResult> {
   if (!config) return { state: "not-required", reason: "no licence required" };
+  // Before the key is even read: a licence server named only by the project gets nothing (licence-trust.ts).
+  const untrusted = licenceOriginProblem(config.validateUrl);
+  if (untrusted) return { state: "untrusted", reason: untrusted };
   const env = options.env ?? process.env;
   const ask = prepare(config, env);
   if (!ask) return { state: "no-key", reason: `no licence key: ${LICENSE_KEY_ENV} is not set` };

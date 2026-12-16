@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tagAction } from "./asks.ts";
+import { ownFolder, ownRead, ownWrite } from "./trust/own-fs.ts";
 import type { Exec, Job, Settings } from "./types.ts";
 import { render, scrub, shell, tail } from "./util.ts";
 
@@ -29,6 +30,10 @@ export interface AgentRun {
   quota: string | null;
   /** The host lost the session (its own connection dropped, outcome unknown): not a failure of the job's work. */
   lost: boolean;
+  /** A boxed session's quota stop: the pause file of its relay credential (default `<state>/QUOTA`, machine-wide) */
+  quotaFile?: string;
+  /** ...and until when (ms; default `quotaPauseMin` from now) */
+  quotaUntil?: number | null;
 }
 
 /** Names agent hosts use for the same numbers. A nested `usage` object is read too. */
@@ -40,6 +45,8 @@ const ALIASES: Record<keyof Omit<Usage, "model">, string[]> = {
   cache_write_tokens: ["cache_write_tokens", "cache_creation_input_tokens"],
   cost_usd: ["cost_usd", "total_cost_usd", "estimated_cost_usd"],
 };
+
+const modelId = (v: string | null): string | null => (v && /^[\w.:/@[\]-]{1,100}$/.test(v) ? v : null);
 
 export function parseUsage(text: string): Usage | null {
   let j: Record<string, unknown>;
@@ -57,13 +64,15 @@ export function parseUsage(text: string): Usage | null {
     cache_read_tokens: num(ALIASES.cache_read_tokens),
     cache_write_tokens: num(ALIASES.cache_write_tokens),
     cost_usd: num(ALIASES.cost_usd),
-    // A host that reports per-model usage (`modelUsage: { <model>: {...} }`) names the model only as a key.
-    model:
+    // A host that reports per-model usage (`modelUsage: { <model>: {...} }`) names the model only as a key. The
+    // usage file is written inside the session's tree: only a model-id shape reaches the ledger and Watch.
+    model: modelId(
       typeof j.model === "string"
         ? j.model
         : typeof j.modelUsage === "object" && j.modelUsage
           ? (Object.keys(j.modelUsage)[0] ?? null)
           : null,
+    ),
   };
 }
 
@@ -76,6 +85,8 @@ export interface AgentCall {
   timeoutS: number;
   /** extra environment of this session (a read-only research session gets git without the host's credentials) */
   env?: Record<string, string>;
+  /** the filled agent command -> the line actually run (a research session runs it inside its sandbox) */
+  wrap?: (command: string) => string;
 }
 
 /** The command the driver would run, with every placeholder filled. Throws when no driver is configured. */
@@ -235,12 +246,13 @@ export async function awaitLostTurn(
 
 /** One agent session through the configured driver. The runner's own timeout is the last resort (exit 124). */
 export async function runAgent(s: Settings, exec: Exec, c: AgentCall): Promise<AgentRun> {
-  const dir = join(c.dir, ".autopilot");
-  mkdirSync(dir, { recursive: true });
+  // the runner's own folder and files, never through a link the tree carries (security.md rule 11)
+  const dir = ownFolder(c.dir, ".autopilot");
   const files = { prompt: join(dir, "prompt.md"), usage: join(dir, "usage.json") };
-  writeFileSync(files.prompt, c.prompt);
+  ownWrite(files.prompt, c.prompt);
   rmSync(files.usage, { force: true });
-  const r = await exec(shell(agentCommand(s, c, files)), {
+  const command = agentCommand(s, c, files);
+  const r = await exec(shell(c.wrap ? c.wrap(command) : command), {
     cwd: c.dir,
     env: {
       ...s.agent.env,
@@ -249,13 +261,18 @@ export async function runAgent(s: Settings, exec: Exec, c: AgentCall): Promise<A
       KIT_JOB: c.job.id,
       KIT_AGENT_PROFILE: s.agent.profile ?? "",
       KIT_AGENT_TOOLSETS: c.job.toolsets.join(","),
+      // only the caller that really started the session inside an OS sandbox says so (decision layer, security.md);
+      // a value left in the runner's or the product's env must not relax the driver
+      KIT_RUN_SANDBOXED: "",
       ...c.env,
     },
     // The host gets `{timeout_s}` and should stop first; this margin is the runner's hard stop of the whole tree.
     timeoutS: c.timeoutS + Math.min(60, Math.ceil(c.timeoutS / 10)),
     stdin: c.prompt,
+    // nothing the session started outlives it (a leftover job could rewrite git config after the runner checked it)
+    reap: true,
   });
-  const usage = existsSync(files.usage) ? readFileSync(files.usage, "utf8") : "";
+  const usage = ownRead(files.usage) ?? "";
   const output = scrub(tail(`${r.stdout}\n${r.stderr}`, 60, 6000));
   return {
     code: r.code,
@@ -276,7 +293,7 @@ export function readResult(dir: string): { summary: string; action: string } {
   const one = (v: unknown, max: number) =>
     typeof v === "string" ? scrub(v).replace(/\s+/g, " ").trim().slice(0, max) : "";
   try {
-    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    const j = JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>;
     // `needs: "owner(money)"` (or the tag inside `action`) marks the only asks that wait for the owner (`asks.ts`)
     return { summary: one(j.summary, RESULT_MAX), action: tagAction(one(j.action, RESULT_MAX), j.needs) };
   } catch {
@@ -294,7 +311,7 @@ const ISSUE_ID = /^[A-Z][A-Z0-9]*-\d+$/;
  */
 export function readResolve(dir: string): { id: string; note: string }[] {
   try {
-    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    const j = JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>;
     if (!Array.isArray(j.resolve)) return [];
     const out = new Map<string, string>();
     for (const r of j.resolve as Record<string, unknown>[]) {
@@ -313,7 +330,7 @@ export function readFollowup(dir: string): { done: string[] | null; rerun: strin
   const ids = (v: unknown) =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]{1,80}$/.test(x)) : null;
   try {
-    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "result.json"), "utf8")) as Record<string, unknown>;
+    const j = JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>;
     return { done: ids(j.done), rerun: ids(j.rerun) ?? [] };
   } catch {
     return { done: null, rerun: [] };
@@ -337,9 +354,10 @@ export interface ResearchAnswer {
 
 /** The answer file, checked and bounded; null when it is missing or has no usable shape. */
 export function readAnswer(dir: string): ResearchAnswer | null {
-  const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  // the answer reaches a visitor and the desk: every field is redacted like any other agent output
+  const str = (v: unknown, max: number) => (typeof v === "string" ? scrub(v).trim().slice(0, max) : "");
   try {
-    const j = JSON.parse(readFileSync(join(dir, ".autopilot", "answer.json"), "utf8")) as Record<string, unknown>;
+    const j = JSON.parse(ownRead(join(dir, ".autopilot", "answer.json")) ?? "") as Record<string, unknown>;
     if (!j || typeof j !== "object") return null;
     const c = Number(j.confidence);
     const actions = (Array.isArray(j.actions) ? j.actions : [])
@@ -363,10 +381,10 @@ export function readAnswer(dir: string): ResearchAnswer | null {
       confidence: Number.isFinite(c) ? Math.max(0, Math.min(1, c)) : 0,
       citations: (Array.isArray(j.citations) ? j.citations : [])
         .filter((x): x is string => typeof x === "string")
-        .map((x) => x.trim().slice(0, 200))
+        .map((x) => scrub(x).trim().slice(0, 200))
         .filter(Boolean)
         .slice(0, 10),
-      findings: scrub(str(j.findings, 1200)),
+      findings: str(j.findings, 1200),
       draft: str(j.draft, 2000),
       risk: ["money", "legal", "identity", "destructive", "angry"].includes(str(j.risk, 20)) ? str(j.risk, 20) : "",
       actions,

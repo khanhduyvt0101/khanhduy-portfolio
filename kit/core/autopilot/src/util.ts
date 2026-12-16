@@ -91,7 +91,7 @@ export async function realExec(
     windowsVerbatimArguments: viaCmd,
     detached: process.platform !== "win32",
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    env: opts.cleanEnv ? { ...opts.env } : { ...process.env, ...opts.env },
     stdin: opts.stdin === undefined ? "ignore" : new Blob([opts.stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -118,7 +118,7 @@ export async function realExec(
   const code = await proc.exited;
   // A background child that kept the pipes open must not keep the run waiting: read what is there and go on.
   await Promise.race([drained, Bun.sleep(2000)]);
-  if (timedOut) killTree(proc.pid, "SIGKILL");
+  if (timedOut || opts.reap) killTree(proc.pid, "SIGKILL");
   live.delete(proc.pid);
   for (const stop of cancel) stop();
   return { code: timedOut ? 124 : code, stdout: chunks.stdout.join(""), stderr: chunks.stderr.join("") };
@@ -134,12 +134,36 @@ const SECRETS = [
   /\bxox[abprs]-[\w-]{10,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\b(bearer)\s+[\w.~+/-]{16,}=*/gi,
-  /\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi,
+  // `NAME=value` of a credential-named variable, also inside an env dump a tool printed (`\n` escapes in JSONL)
+  /\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY|PRIVATE_KEY|CREDENTIALS?|_DSN|COOKIE)[A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s"'\\]+)/gi,
 ];
 
-/** Replace credential-looking text with `[redacted]` (agent output, command errors, agent-written summaries). */
-export function scrub(text: string): string {
+/** Names of variables that hold a credential: their values are redacted wherever they show up. */
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|KEY|CREDENTIAL|COOKIE|AUTH|DSN|PRIVATE/i;
+
+/**
+ * Secret values the runner itself holds (standard `security.md` rule 8): every variable of its environment whose name
+ * says it is a credential. A value printed without its name (an `env` dump in a tool's output, a token pasted into a
+ * summary) is still caught. Short values and plain paths are left alone: they would blank out ordinary words.
+ */
+export function knownSecrets(env: Record<string, string | undefined> = process.env): string[] {
+  const values = Object.entries(env)
+    .filter(
+      ([k, v]) => SECRET_NAME.test(k) && typeof v === "string" && v.length >= 12 && !/^[/~]/.test(v) && !/\s/.test(v),
+    )
+    .map(([, v]) => v as string);
+  return [...new Set(values)].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Replace credentials with `[redacted]`: the runner's own secret values, then credential shapes and `NAME=value` of
+ * credential-named variables. The one redaction step for everything an agent or a command produced before it is
+ * persisted (run file, report log, ledger, research answer) or sent (digests, chat, Watch).
+ */
+export function scrub(text: string, env: Record<string, string | undefined> = process.env): string {
+  if (!text) return text;
   let out = text;
+  for (const v of knownSecrets(env)) if (out.includes(v)) out = out.replaceAll(v, "[redacted]");
   for (const re of SECRETS)
     out = out.replace(re, (m: string, name?: string) =>
       name && /=/.test(m) ? `${name}=[redacted]` : name && /^bearer$/i.test(name) ? `${name} [redacted]` : "[redacted]",

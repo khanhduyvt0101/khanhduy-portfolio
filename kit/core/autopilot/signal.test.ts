@@ -145,9 +145,11 @@ describe("real-signal gates", () => {
     });
     for (const r of [growthAsk, featFail, featRetry, bugFail]) ledger.upsertRun(r);
     const { tasks, digest: handed } = openTasks(ledger, s);
+    // decision layer (`security.md` rule 5): the bugfix run read outsiders' text, so its failure gets a plain re-run,
+    // not a session with the host's permissions
     expect(tasks.map((t) => [t.run.job, t.type])).toEqual([
       ["feature2", "retry"],
-      ["bugfix", "fix"],
+      ["bugfix", "retry"],
     ]);
     expect(handed.map((t) => t.run.job).sort()).toEqual(["feature", "growth"]);
     for (const t of handed) toDigest(ledger, s, t);

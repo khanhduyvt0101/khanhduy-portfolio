@@ -68,6 +68,11 @@ export interface ContextProviderRef {
   run: string;
   /** Limit the provider to these autopilot jobs. Omit for all jobs. */
   jobs?: string[];
+  /**
+   * Input channel of its data (autopilot trust table, `security.md`): `repo`, `ci` or `operator` when it prints no
+   * outsiders' text; unset = outsiders' text, which runs of operator/internal trust get as counts only.
+   */
+  channel?: string;
 }
 
 /**

@@ -21,7 +21,9 @@ autopilot: {
 | `{model}`, `{effort}` | model and effort; empty = the CLI's default, no flag |
 | `{toolsets}` (lean default `terminal,file`) | `terminal` = Bash, `file` = Read, Edit, Write, Glob, Grep, `web` = WebFetch, WebSearch; any other name is passed as a Claude Code tool name. Only these tools exist in the session and they run without a prompt (`dontAsk`) |
 | `{profile}` | optional settings file of the unattended profile (`--settings`) |
+| `--cost plan` (fixed flag, no placeholder) | the login is a subscription plan (setup token): the session books 0 USD, the CLI's list-price estimate is kept as `list_cost_usd` in the usage file; default `api` books the CLI's `total_cost_usd` |
 | lean session (rule 11) | no MCP servers, no skills or slash commands, settings and `CLAUDE.md` of the repo only, no saved session |
+| run profile (`KIT_RUN_PROFILE`, standard `security.md`) | `contained`/`reader`: no settings file of the repo (`--setting-sources ""`); `reader`: no Edit/Write/web tools; an unknown profile exits 78 before the CLI starts |
 
 Extra CLI flags: append ` -- <flags>` to the command (passed through unchanged). `KIT_CLAUDE_BIN` points at
 another binary. Exit: the CLI's code, or 1 when its result is an error (turn or budget limit reached). A rate-limit

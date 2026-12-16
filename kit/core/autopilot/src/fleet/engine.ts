@@ -28,6 +28,7 @@ import {
   FLEET_JOBS,
   type FleetJob,
   fleetDir,
+  hostHold,
   type Item,
   JOB_SPEC,
   LANES,
@@ -41,11 +42,13 @@ import {
   type Owners,
   openBreakers,
   openQueue,
+  type ProductManifest,
   pausedFlag,
   readBreakers,
   readControl,
   readManifest,
   readOwners,
+  startedPath,
   writeBreakers,
 } from "./state.ts";
 
@@ -76,6 +79,10 @@ export function realDeps(env: Record<string, string | undefined> = process.env):
         ["list-units", "kit-ap-*", "--state=active,activating,deactivating,reloading", "--no-legend", "--plain"],
         { encoding: "utf8", timeout: 20_000 },
       );
+      // an unanswered list is not "nothing runs": reap would settle live runs and dispatch would over-start (both
+      // catch this and hold for the tick)
+      if (r.error || r.status !== 0)
+        throw new Error(`systemctl list-units failed: ${r.error?.message ?? `exit ${r.status}`}`);
       return (r.stdout ?? "")
         .split("\n")
         .map((l) => l.trim().split(/\s+/)[0] ?? "")
@@ -215,6 +222,13 @@ export async function runLane(
       res.errors.push("no fleet/manifest.json (kit-fleet install writes it)");
       return res;
     }
+    // host hold (kill switch / gateway guard): evaluate nothing and keep each window where it is, so the slots that
+    // fire during the hold run once it is lifted (a skipped daily/weekly slot would otherwise be lost until next time)
+    const hold = o.shadow ? null : hostHold(stateDir);
+    if (hold) {
+      res.skipped.push(`held: host ${hold} (windows kept; due slots run after the hold)`);
+      return res;
+    }
     const products = Object.keys(manifest.products).sort();
     // rotate the order every tick so a slow product never always delays the same others
     const shift = Math.floor(t0 / MIN) % Math.max(1, products.length);
@@ -278,13 +292,17 @@ export const checkInOf = (job: FleetJob, ok: boolean, message: string): CheckIn 
   marginMin: JOB_SPEC[job].marginMin,
 });
 
-/** Time (ms) the product's runner last started `job` (`<state>/last/<p>.<job>.json`, written on every start). */
-function lastStart(stateDir: string, product: string, job: string): number {
-  try {
-    return statSync(join(stateDir, "last", `${product}.${job}.json`)).mtimeMs;
-  } catch {
-    return 0;
-  }
+/**
+ * Time (ms) the product's runner last started `job`: `<state>/started/<p>.<job>` (touched at the start of every run).
+ * A runner older than that marker only writes `<state>/last/<p>.<job>.json`, at the END of the run: its mtime is the
+ * fallback (a run ending after the next slot then hides that slot; the marker exists from the first newer run on).
+ */
+export function lastStart(stateDir: string, product: string, job: string): number {
+  for (const f of [startedPath(stateDir, product, job), join(stateDir, "last", `${product}.${job}.json`)])
+    try {
+      return statSync(f).mtimeMs;
+    } catch {}
+  return 0;
 }
 
 /** Evaluates one product's entries of the lane at `now`; returns per-entry problems (the other entries still ran). */
@@ -339,6 +357,12 @@ function evalProduct(
       continue;
     }
     if (why) {
+      // a slot skipped for a pause flag is a decision: recorded, so freshness never calls it "did not run" later
+      if (flag)
+        db.query(
+          `insert or ignore into items (key, product, job, entry, lane, kind, priority, slot, enqueued_at, not_before,
+            expires_at, attempt, state, ended_at, reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'dropped', ?, ?)`,
+        ).run(key, product, e.job, e.id, lane, e.kind, e.priority, slot, now, now, now, now, why);
       res.skipped.push(`${key} ${why}`);
       continue;
     }
@@ -404,14 +428,16 @@ export async function dispatch(
     const maxStarts = o.maxStarts ?? Math.max(1, Number(hostSetting("KIT_FLEET_MAX_STARTS", deps.env) ?? 6) || 6);
     // leases kept for urgent/support work; a small host keeps fewer (a cap of 2 never holds bugfix forever)
     const reserved = cap >= 4 ? 2 : cap >= 2 ? 1 : 0;
-    // a run takes its lease only after its sync and precheck (up to ~3 min): recent starts count as holding one
-    const inFlight =
-      db
-        .query<{ n: number }, [number]>(
-          "select count(*) as n from items where state = 'running' and started_at > ? and kind not in ('digest', 'search')",
-        )
-        .get(t0 - 5 * MIN)?.n ?? 0;
     const units = new Set(deps.units());
+    // a run takes its lease only after its sync and precheck (up to ~3 min): recent starts whose unit is still active
+    // count as holding one. A unit that already ended holds nothing (a precheck skip ends in seconds; counting it for
+    // the whole 5 min let a burst of quick skips hold every lease and starve the queue).
+    const inFlight = db
+      .query<{ unit: string | null }, [number]>(
+        "select unit from items where state = 'running' and started_at > ? and kind not in ('digest', 'search')",
+      )
+      .all(t0 - 5 * MIN)
+      .filter((r) => r.unit !== null && units.has(r.unit)).length;
     // runs started outside the dispatcher (urgent listener, review watchers, a person, the products' own scheduler
     // jobs) hold a lease too before their runner writes one: the larger of the two views counts
     const outside = externalRuns(stateDir, manifest, units, t0);
@@ -444,7 +470,9 @@ export async function dispatch(
     for (const it of queued) {
       if (deps.now() - t0 > JOB_SPEC["kit-dispatch"].budgetMs) break;
       if (it.expires_at <= t0) {
-        end(it, "expired", "waited past its TTL");
+        const why = heldBy(stateDir, breakers, it, t0);
+        if (why) end(it, "dropped", `held past its TTL: ${why}`);
+        else end(it, "expired", "waited past its TTL");
         continue;
       }
       const pm = manifest?.products[it.product];
@@ -653,8 +681,11 @@ export const INFRA_OUTCOMES = new Set([
 
 /**
  * Breakers per (product, job, failure class) from the ledger: 3 failed runs in a row with the same class open it for
- * 6 h (doubling per extra failure, at most 24 h); a release job's first `deploy_failed` opens it for 2 h. Infra classes
- * never count. A newer ok run closes it.
+ * 6 h (doubling per extra failure, at most 24 h) and at least 1.5 job periods, so a daily or weekly job skips its next
+ * slot and the one after is the trial; a release job's first `deploy_failed` opens it for 2 h. The hold counts from
+ * the last failure; the runs looked at reach back 4 periods (at least 2 days), so slow jobs open too. A hold that
+ * would already be over is not written (no breaker with `until` before `openedAt`). Infra classes never count. A
+ * newer ok run closes it.
  */
 export function computeBreakers(
   ledgerFile: string,
@@ -675,7 +706,7 @@ export function computeBreakers(
             `select status, outcome, started_at from runs where product = ? and job = ? and started_at > ?
               and run_id not like '%.%' order by started_at desc limit 6`,
           )
-          .all(product, e.job, now - 2 * 86_400_000)
+          .all(product, e.job, now - Math.max(2 * 86_400_000, 4 * periodOf(e, now)))
           .filter((r) => !(r.status === "skipped" && INFRA_OUTCOMES.has(r.outcome)));
         const head = rows[0];
         if (!head || head.status !== "failed" || INFRA_OUTCOMES.has(head.outcome)) continue;
@@ -685,11 +716,13 @@ export function computeBreakers(
         const release = e.kind === "release" && head.outcome === "deploy_failed";
         if (!release && n < 3) continue;
         const was = prev[key];
-        const ms = release ? 2 * 3600_000 : Math.min(24, 6 * 2 ** Math.max(0, n - 3)) * 3600_000;
-        out[key] =
-          was && was.fails === n
-            ? was
-            : { openedAt: now, until: head.started_at + ms, fails: n, reason: `${n} x ${head.outcome}` };
+        const ms = release
+          ? 2 * 3600_000
+          : Math.max(Math.min(24, 6 * 2 ** Math.max(0, n - 3)) * 3600_000, 1.5 * periodOf(e, now));
+        const until = head.started_at + ms;
+        if (until <= now) continue; // the hold from that failure is over: the next run is the trial
+        const openedAt = was && was.fails === n && was.openedAt <= until ? was.openedAt : now;
+        out[key] = { openedAt, until, fails: n, reason: `${n} x ${head.outcome}` };
       }
   } finally {
     db.close();
@@ -724,12 +757,17 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
       res.ended.push(`${it.key} ${outcome}`);
     }
     const stale = db.query<Item, [number]>("select * from items where state = 'queued' and expires_at <= ?").all(t0);
+    const before = readBreakers(stateDir);
     for (const it of stale) {
-      db.query("update items set state = 'expired', reason = 'waited past its TTL', ended_at = ? where key = ?").run(
+      // an item a pause or breaker held is a decision (dropped), not work the fleet failed to run (expired)
+      const why = heldBy(stateDir, before, it, t0);
+      db.query("update items set state = ?, reason = ?, ended_at = ? where key = ?").run(
+        why ? "dropped" : "expired",
+        why ? `held past its TTL: ${why}` : "waited past its TTL",
         t0,
         it.key,
       );
-      res.expired.push(it.key);
+      if (!why) res.expired.push(it.key);
     }
     db.query("delete from items where state in ('done','dropped','expired') and enqueued_at < ?").run(
       t0 - 14 * 86_400_000,
@@ -742,8 +780,10 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
     res.breakers = Object.entries(b)
       .filter(([, v]) => v.until > t0)
       .map(([k, v]) => `${k} until ${new Date(v.until).toISOString()}`);
-    // freshness: every fleet-owned lane of a product evaluated with a known result in the last 30 min
+    // freshness: every fleet-owned lane of a product evaluated with a known result in the last 30 min (a host hold
+    // stops evaluation on purpose: no stale alarm while it lasts)
     const owners = readOwners(stateDir);
+    const held = hostHold(stateDir);
     for (const [product, pm] of Object.entries(manifest?.products ?? {})) {
       const lanes = LANES.filter(
         (l) => modeOf(owners, product, l, pm) === "fleet" && pm.entries.some((e) => e.lane === l),
@@ -759,8 +799,13 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
         const limit = Math.max(30 * MIN, laneIntervalMs(l) + 15 * MIN);
         if (!ev) bad.push(`${l}: never evaluated`);
         else if (!ev.ok) bad.push(`${l}: ${ev.note}`);
-        else if (t0 - ev.at > limit) bad.push(`${l}: last evaluated ${Math.round((t0 - ev.at) / MIN)} min ago`);
+        else if (t0 - ev.at > limit && !held)
+          bad.push(`${l}: last evaluated ${Math.round((t0 - ev.at) / MIN)} min ago`);
       }
+      // per entry: its newest slot that should have run by now ran, waits in the queue or was decided; after the
+      // purge the old per-job monitors are gone, so a job that silently stops shows here
+      const missed = held ? [] : missedEntries(db, stateDir, product, pm, owners, lanes, t0);
+      if (missed.length) bad.push(`expected step did not run: ${missed.join(", ")}`);
       res.fresh[product] = bad.length ? bad.join("; ") : "ok";
       checks.push({
         slug: `kit-fresh-${product}`,
@@ -789,6 +834,59 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
     );
     await deps.checkIn(checks).catch(() => false);
   }
+}
+
+/** Why a queued item was held on purpose (pause flag or open breaker of its job), else null. */
+function heldBy(stateDir: string, breakers: Record<string, Breaker>, it: Item, now: number): string | null {
+  const flag = pausedFlag(stateDir, it.product, it.lane, it.job);
+  if (flag) return `paused (${flag})`;
+  const open = openBreakers(breakers, it.product, it.job, now);
+  return open.length ? `breaker ${open.map((b) => b.class).join(",")}` : null;
+}
+
+/**
+ * `<job>@<slot>` of a product's fleet-owned entries whose newest due slot left no trace: no start of the job at or
+ * after it (`lastStart`), no queue item for it or later (queued, running, done or dropped by a decision), nothing
+ * still waiting. Held entries (paused, pause flag, open breaker), the retry entry, on-demand entries and slots from
+ * before the lane's cut-over or the entry's `addedAt` (kit-fleet stamps new or re-scheduled entries) are not expected
+ * to run. A slot is due once the lane tick, dispatch and the runner's
+ * start had time (lane interval + 20 min).
+ */
+export function missedEntries(
+  db: Database,
+  stateDir: string,
+  product: string,
+  pm: ProductManifest,
+  owners: Owners,
+  lanes: readonly Lane[],
+  now: number,
+): string[] {
+  const out: string[] = [];
+  const breakers = readBreakers(stateDir);
+  for (const e of pm.entries) {
+    if (!lanes.includes(e.lane) || e.paused || e.job === "retry" || !e.cron?.trim()) continue;
+    if (pausedFlag(stateDir, product, e.lane, e.job) || openBreakers(breakers, product, e.job, now).length) continue;
+    let slot: number | undefined;
+    const due = now - laneIntervalMs(e.lane) - 20 * MIN;
+    try {
+      const c = parseCron(e.cron);
+      slot = firings(c, due - period(c, due) - MIN, due).at(-1);
+    } catch {
+      continue;
+    }
+    if (slot === undefined) continue;
+    // slots before the lane's cut-over, or before the entry (or its current cron) was added, were never expected
+    const since = Math.max(Date.parse(owners[product]?.[e.lane]?.since ?? "") || 0, Date.parse(e.addedAt ?? "") || 0);
+    if (slot < since || lastStart(stateDir, product, e.job) >= slot) continue;
+    const seen = db
+      .query<{ n: number }, [string, string, number]>(
+        `select count(*) as n from items where product = ? and job = ? and
+          (state in ('queued', 'running') or (slot >= ? and state in ('done', 'dropped')))`,
+      )
+      .get(product, e.job, slot);
+    if (!seen?.n) out.push(`${e.job}@${new Date(slot).toISOString().slice(0, 16)}`);
+  }
+  return out;
 }
 
 function readLast(stateDir: string, product: string, job: string): { at: number; outcome: string } | null {

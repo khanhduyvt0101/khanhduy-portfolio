@@ -9,7 +9,7 @@
  * - `breakers.json`, `status.json`, `paused/<p>[.<lane|job>]`
  */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../util.ts";
 
@@ -55,6 +55,8 @@ export type Entry = {
   shim: string;
   /** Held off on purpose (the product paused the job before the fleet took it over): lanes never enqueue it. */
   paused?: boolean;
+  /** When the entry (or its current cron) entered the manifest (kit-fleet): earlier slots are not expected to run. */
+  addedAt?: string;
 };
 export type ProductManifest = {
   repo: string;
@@ -129,6 +131,31 @@ export function pausedFlag(stateDir: string, product: string, lane: string, job:
   return hit ? hit.slice(stateDir.length + 1) : null;
 }
 
+/**
+ * The host-wide hold `<state>/PAUSED` (a person's kill switch, or `kit-fleet gateway-guard --wait` while it waits for
+ * runs to end before a restart). Lanes do not evaluate while it is set, so the slots that fire meanwhile run once it
+ * is lifted instead of being skipped for good. A guard mark (`gateway-guard <pid>`) whose process is gone is a hold
+ * nobody will lift (the guard was killed): it is removed and does not count.
+ */
+export function hostHold(stateDir: string): string | null {
+  const f = join(stateDir, "PAUSED");
+  let text: string;
+  try {
+    text = readFileSync(f, "utf8");
+  } catch {
+    return null;
+  }
+  const guard = /^gateway-guard (\d+)\s*$/.exec(text);
+  if (guard && !existsSync(`/proc/${Number(guard[1])}`)) {
+    try {
+      // only the stale mark we read (a fresh guard may have written its own meanwhile)
+      if (readFileSync(f, "utf8") === text) rmSync(f, { force: true });
+    } catch {}
+    return null;
+  }
+  return "PAUSED";
+}
+
 export type Breaker = { openedAt: number; until: number; fails: number; reason: string };
 export const readBreakers = (stateDir: string): Record<string, Breaker> =>
   readJson<Record<string, Breaker>>(join(fleetDir(stateDir), "breakers.json"), {});
@@ -196,3 +223,22 @@ export type Item = {
 export function noteTick(db: Database, name: string, at: number, ms: number, ok: boolean, note = "") {
   db.query("insert into ticks (name, at, ms, ok, note) values (?, ?, ?, ?, ?)").run(name, at, ms, ok ? 1 : 0, note);
 }
+
+/**
+ * Why a run of `job` must not be started again now by a path other than the dispatcher (`autopilot retry`, the
+ * follow-up job's re-runs): the same pause flags and open breakers the dispatcher checks at claim time. Null = free.
+ * Missing fleet files = no fleet hold (a host without lanes keeps its own runner checks).
+ */
+export function fleetHold(stateDir: string, product: string, job: string, now = Date.now()): string | null {
+  const lane = readManifest(stateDir)?.products[product]?.entries.find((e) => e.job === job)?.lane ?? "-";
+  const flag = pausedFlag(stateDir, product, lane, job);
+  if (flag) return `paused (${flag})`;
+  const open = openBreakers(readBreakers(stateDir), product, job, now);
+  return open.length
+    ? `breaker ${open.map((b) => `${b.class} until ${new Date(b.until).toISOString().slice(0, 16)}Z`).join(", ")}`
+    : null;
+}
+
+/** `<state>/started/<p>.<job>`: touched by the runner when a run of the job starts (lanes compare slots with it). */
+export const startedPath = (stateDir: string, product: string, job: string) =>
+  join(stateDir, "started", `${product}.${job}`);

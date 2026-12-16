@@ -116,7 +116,7 @@ async function urgentOnce(
     return first
       ? {
           code: 0,
-          line: `urgent precheck: ${first.short_id ?? "an issue"} is urgent and unclaimed`,
+          line: `urgent precheck: ${first.short_id ?? "an issue"} is urgent and unclaimed${first.short_id ? `\nKIT_URGENT_ISSUE: ${first.short_id}` : ""}`,
           issue: first.short_id,
           issues: body.issues.map((i) => i.short_id).filter((id): id is string => !!id),
         }

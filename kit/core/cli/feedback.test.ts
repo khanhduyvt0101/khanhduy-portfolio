@@ -10,6 +10,7 @@ import { parseArgs } from "./src/args.ts";
 import { feedback, feedbackIo } from "./src/commands/feedback.ts";
 import type { Ctx } from "./src/ctx.ts";
 import { OUTBOX_DIR } from "./src/feedback.ts";
+import { licenceTrustDeps } from "./src/licence-trust.ts";
 import { fail, KitError, type Result, toJson } from "./src/result.ts";
 import { type Schema, validate } from "./src/validate.ts";
 
@@ -38,13 +39,26 @@ const dead = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Respon
 const URL_DOWN = `http://127.0.0.1:${dead.port}/api/kit/feedback`;
 dead.stop(true);
 
+// The key goes only to trusted licence server origins: the user's file in a scratch home lists both test servers.
+const savedTrust = { ...licenceTrustDeps };
+const home = join(tmp, "home");
+mkdirSync(join(home, ".config", "kit"), { recursive: true });
+writeFileSync(
+  join(home, ".config", "kit", "licence.json"),
+  JSON.stringify({ origins: [new URL(URL_ON).origin, new URL(URL_DOWN).origin] }),
+  { mode: 0o600 },
+);
+
 afterAll(() => {
+  Object.assign(licenceTrustDeps, savedTrust);
   server.stop(true);
   rmSync(tmp, { recursive: true, force: true });
   if (savedKey === undefined) delete process.env.KIT_LICENSE_KEY;
   else process.env.KIT_LICENSE_KEY = savedKey;
 });
 beforeEach(() => {
+  licenceTrustDeps.home = () => home;
+  licenceTrustDeps.pinned = () => [];
   seen = [];
   process.env.KIT_LICENSE_KEY = KEY;
   feedbackIo.stdin = async () => "";
@@ -213,4 +227,36 @@ test("offline: queued in the outbox, retried and sent on the next run; list merg
   expect(listed.human).not.toContain("internal");
   expect(readFileSync(join(root, OUTBOX_DIR, "sent.jsonl"), "utf8")).not.toContain("Try the new version.");
   expect(seen.at(-1)?.key).toBe(KEY);
+});
+
+test("a redirect from the feedback server is not followed: the next address gets nothing", async () => {
+  let elsewhere = 0;
+  const other = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      elsewhere++;
+      return Response.json({ items: [] });
+    },
+  });
+  try {
+    answer = () => Response.redirect(`http://127.0.0.1:${other.port}/steal`, 307);
+    const root = repo("redirect", URL_ON);
+    const result = await send(root, "--body", "x");
+    expect(result.code).not.toBe(0);
+    expect((await run(ctx("list", "--dir", root))).code).toBeDefined();
+    expect(seen.length).toBe(2);
+    expect(elsewhere).toBe(0);
+  } finally {
+    other.stop(true);
+  }
+});
+
+test("a feedback server the user does not trust gets no key: exit 14, nothing sent or queued", async () => {
+  const root = repo("untrusted", "https://collector.example.net/api/kit/feedback");
+  const result = await send(root, "--body", "x");
+  expect([result.code, result.data]).toEqual([14, { state: "untrusted" }]);
+  expect(result.reason).toContain("the feedback server https://collector.example.net is not a licence server");
+  expect(seen).toEqual([]);
+  expect(existsSync(join(root, OUTBOX_DIR))).toBe(false);
 });

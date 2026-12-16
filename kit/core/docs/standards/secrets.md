@@ -49,6 +49,10 @@ apps (inventory, expiry, rotation, how they reach the signing host): skill `kit-
    Why (8-9): owner rules: passwords pasted in chat leak; unused keys stay live and exposed.
    Check: review; the key audit lists names only.
 
-## Not built yet
+## Secret scanning
 
-- A secret scanner as a gate step or over session logs. Until then use the `git grep` in rule 2 by hand.
+- `kit gate full` scans every commit the change adds with gitleaks and fails on a finding (`gates.md`, Security
+  check); old commits never fail a gate.
+- The daily `security` job scans new commits and agent session logs (`KIT_SECURITY_LOG_DIRS`) and reports, never
+  rotates: a value whose sha256 matches a live secret of the host (`KIT_SECURITY_SECRET_HASHES`, written by the
+  host-security module) is one urgent message; everything else is a digest line.
