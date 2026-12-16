@@ -21,7 +21,8 @@ const answer = (code: number, status: string, reason: string, data: unknown, nex
   process.exit(code);
 };
 
-if (args[0] === "context") answer(0, "ok", "", { briefing: "Top issue DEMO-7: TypeError in checkout (41 users)." });
+if (args[0] === "context")
+  answer(0, "ok", "", { briefing: "## watch\nTop issue DEMO-7: TypeError in checkout (41 users)." });
 if (args[0] === "doctor" && args[1] === "release") {
   // `$FAKE_DIR/preflight-fails`: the machine cannot release (one env finding).
   if (existsSync(join(dir, "preflight-fails"))) {

@@ -188,7 +188,9 @@ export async function reportGate(
 ): Promise<PublishOutcome> {
   recordVerdict(root, v);
   if (!isPushed(root, v.sha)) {
-    const reason = "commit not pushed yet (recorded; `kit forge pr merge` publishes it)";
+    const rerun = `after pushing, rerun \`kit gate ${v.gate}${v.gate === "full" ? "" : " --status"}\``;
+    const alternative = v.gate === "full" ? ", or use `kit forge pr merge` to publish the record when merging" : "";
+    const reason = `commit not pushed yet (recorded locally; ${rerun}${alternative})`;
     log(`kit gate ${v.gate}: status ${gateContext(v.gate)} not posted: ${reason}`);
     return { posted: false, reason };
   }

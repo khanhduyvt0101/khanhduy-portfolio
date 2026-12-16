@@ -3,7 +3,7 @@
 // the recorded verdict of the PR head (fake Forgejo API, CLI spawned async).
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -75,6 +75,36 @@ function fakeDriver(
 }
 
 describe("when a gate posts", () => {
+  test("the gate reports that files changed without attributing them to a step", () => {
+    const dir = join(tmp, "gate-change-message");
+    const source = mkdtempSync(join(tmp, "gate-warning-source-"));
+    mkdirSync(join(source, "templates/product"), { recursive: true });
+    writeFileSync(join(source, "kit.json"), '{"name":"kit","version":"0.2.0"}');
+    const init = spawnSync(process.execPath, [MAIN, "init", "product", "--id", "demo", "--dir", dir, "--kit", source], {
+      cwd: tmp,
+      env: clean,
+      encoding: "utf8",
+    });
+    expect(init.status, init.stderr).toBe(0);
+    git(dir, "config", "user.name", "fixture");
+    git(dir, "config", "user.email", "fixture@example.test");
+    writeFileSync(join(dir, "a.txt"), "original\n");
+    writeFileSync(
+      join(dir, "kit.config.ts"),
+      'export default { gates: { full: [{ id: "write", run: "printf changed > a.txt" }] } };',
+    );
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "gate fixture");
+    const result = spawnSync(process.execPath, [MAIN, "gate", "full", "--no-status"], {
+      cwd: dir,
+      env: { ...clean, KIT_GATE_OFFLOADED: "1" },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("files changed during the run: a.txt");
+    expect(result.stderr).not.toContain("steps changed");
+  });
+
   test("full by default; --status for others; never opted out, offloaded or inside a build-queue job", () => {
     expect(wantsStatus("full", {}, {})).toBe(true);
     expect(wantsStatus("fast", {}, {})).toBe(false);
@@ -191,6 +221,7 @@ describe("record and publish", () => {
     );
     expect(first).toMatchObject({ posted: false });
     expect(first.reason).toContain("not pushed");
+    expect(first.reason).toContain("after pushing, rerun `kit gate full`");
     expect(posted).toEqual([]);
     expect(readVerdict(dir, sha, "full")).toMatchObject({ state: "success", description: v.description });
     expect(readVerdict(dir, sha, "fast")).toBeNull();

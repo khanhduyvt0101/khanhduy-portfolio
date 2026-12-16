@@ -30,6 +30,7 @@ import { hostSetting } from "../keywords.ts";
 import { safeGitEnv } from "../trust/git-guard.ts";
 import type { Exec } from "../types.ts";
 import {
+  BACK,
   BOX_LIB,
   BOX_SOCK,
   type BoxConfig,
@@ -384,6 +385,8 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         });
         mkdirSync(join(b.state, "out"), { mode: 0o700 });
         const ap = ownDir(repo, ".autopilot");
+        // the files the runner reads back start absent: a copy of a tree that committed them never hands them on
+        for (const f of BACK) rmSync(join(ap, f), { force: true });
         ownFile(ap, ".gitignore", "*\n");
         if (p.prompt !== undefined) ownFile(ap, "prompt.md", p.prompt);
         ro = placeDependencies(o.worktree, repo, opened);

@@ -62,7 +62,7 @@ export function boxDriverCommand(command: string): string {
 export const BOX_SOCK = "/run/kit-sandbox/model.sock";
 export const MODEL_PORT = 41100;
 /** Result files the runner takes back from `.autopilot/` (regular files only, at most `MAX_COPY` bytes each). */
-export const BACK = ["result.json", "usage.json", "answer.json"] as const;
+export const BACK = ["result.json", "usage.json", "answer.json", "effects.json"] as const;
 const MAX_COPY = 256 * 1024;
 /** Programs a driver may call, bound as single files into the box's PATH (a script needs its folder in `binds`). */
 const PROGRAMS = ["bun", "node", "claude", "codex"] as const;
@@ -359,6 +359,9 @@ export function cleanUsage(text: string): string {
 export function copyBack(from: string, to: string, keep = false): string[] {
   const notes: string[] = [];
   for (const dir of [dirname(from), from])
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [`${dir} is not a folder: nothing copied`];
+  // the destination too: a `.autopilot` the base committed as a link would send the runner's writes elsewhere
+  for (const dir of [dirname(to), to])
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [`${dir} is not a folder: nothing copied`];
   for (const name of BACK) {
     const dst = join(to, name);

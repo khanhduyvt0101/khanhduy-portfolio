@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gateSecurity } from "../../gates/src/security/gate-check.ts";
@@ -107,6 +107,15 @@ import {
 } from "./sandbox/contained.ts";
 import { loadRelay, type RelayQuota, relayCredential } from "./sandbox/relay.ts";
 import {
+  applyEffects,
+  checkEffects,
+  ownReportOnly,
+  prefetch,
+  readEffects,
+  reportSection,
+  supportHosts,
+} from "./support-box.ts";
+import {
   acquireLease,
   acquireLock,
   acquireReleaseLock,
@@ -115,6 +124,7 @@ import {
   quotaPausedUntil,
   releaseWaitS,
 } from "./trigger.ts";
+import { trustedRun } from "./trust/briefing.ts";
 import { canaryValues, decideMerge, type Profile, profileOf } from "./trust/decide.ts";
 import { inside, treeEnv } from "./trust/env.ts";
 import {
@@ -803,6 +813,8 @@ async function locked(
     return { ...a, quota: `relay: ${q.why}`, quotaFile, quotaUntil, lost: false };
   };
   /** A session of a boxed run: the enforcing driver in a session phase (no enforcing host = no session). */
+  /** The next boxed sessions leave the run branch where it is (their work is dropped). */
+  let keepHead = false;
   const boxedSession = async (call: Omit<AgentCall, "dir">) => {
     const command = s.agent.contained;
     // the job's public hosts (security.md rule 15) are for its first session only: a fix round works on gate output
@@ -825,6 +837,8 @@ async function locked(
         prompt: call.prompt,
         commit: { what: "all", message: `autopilot(${job.id}): uncommitted work of run ${runId}` },
         hosts,
+        // a boxed support session's commits are dropped (security.md rule 16): each one starts at the same commit
+        keep: keepHead,
       });
       return { code: r.code, stdout: r.stdout, stderr: r.stderr };
     };
@@ -1055,6 +1069,83 @@ async function locked(
         if (h.code !== 0) console.error(`release hook ${h.hook} exit ${h.code}: ${h.detail}`);
     throw new Stop("ok", "released");
   };
+  /**
+   * A boxed support run (standard `security.md` rule 16): the runner reads the waiting reports with its own access and
+   * screens every message of each thread; each report gets its own boxed session with the report as data and answers
+   * through `.autopilot/effects.json`, which the runner checks against that report and carries out. Every session
+   * starts at the same commit and its commits are dropped (one user's text never reaches another's session).
+   */
+  const supportInBox = async (dir: string, prompt: string, brief: string) => {
+    const pre = await import("../../feedback/src/report/support-precheck.ts");
+    const { isWaiting } = await import("../../feedback/src/report/triage.ts");
+    const { screenText } = await import("../../feedback/src/report/screen.ts");
+    const app = env.FEEDBACK_APP_ID?.trim() || s.product;
+    const admin = pre.adminFrom(env);
+    if (typeof admin === "string") throw new Stop("failed", "precheck_failed", `support in the sandbox: ${admin}`);
+    let got: Awaited<ReturnType<typeof prefetch>>;
+    try {
+      got = await prefetch(
+        admin,
+        app,
+        (text) => screenText(text, env, app),
+        (r) => isWaiting(r as never),
+      );
+    } catch (e) {
+      throw new Stop("skipped", "precheck_infra", `support prefetch: ${e instanceof Error ? e.message : e}`);
+    }
+    if (got.moved.length || got.held.length)
+      gitNotes.push(
+        `[support] guard: ${got.moved.length} moved to needs_info (${got.moved.join(" ")}), ${got.held.length} held waiting (${got.held.join(" ")})`,
+      );
+    if (!got.items.length) {
+      const flagged = [...got.moved, ...got.held];
+      if (flagged.length) throw new Stop("skipped", "hostile_input", hostileDetail(flagged));
+      throw new Stop("skipped", "nothing_to_do", "no report waits after the screen");
+    }
+    const hosts = supportHosts(s);
+    const { values: canaries, missing: canaryMissing } = canaryValues(s.security.canaryFiles);
+    // the issue ids the briefing's Watch section lists (the product's open issues): the only ones a report may be linked to
+    const watch = /^## watch\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(brief)?.[1] ?? "";
+    const bugs = [...new Set([...watch.matchAll(/\b[A-Z][A-Z0-9_-]{0,40}-\d{1,9}\b/g)].map((m) => m[0]))];
+    const ap = join(dir, ".autopilot");
+    const summaries: string[] = [];
+    keepHead = true;
+    try {
+      for (const item of got.items) {
+        // the runner's own folder (a real folder, never a link the base committed) without the last session's files
+        const st = lstatSync(ap, { throwIfNoEntry: false });
+        if (st && !st.isDirectory())
+          throw new Stop("failed", "base_red", ".autopilot is not a folder in this tree (a link?): no support session");
+        for (const f of ["effects.json", "result.json"]) rmSync(join(ap, f), { force: true });
+        await agent(dir, `${prompt}\n${reportSection(item)}\n`, job.maxTurns);
+        try {
+          const r = readResult(dir);
+          if (r.summary) summaries.push(r.summary);
+          if (r.action) rec.action = r.action;
+          const checked = checkEffects(readEffects(dir), item, { hosts, canaries, canaryMissing, bugs });
+          if (checked.attack)
+            await reportSecurity(
+              ledger,
+              s,
+              {
+                id: `${runId}:security`,
+                kind: "canary",
+                what: `${job.id} run ${runId}: a canary value in the effects for ${item.id}`,
+              },
+              { exec, env },
+            ).catch(() => false);
+          gitNotes.push(...checked.refused.map((x) => `[support] ${item.id}: refused ${x}`));
+          gitNotes.push(...(await applyEffects(admin, item, checked.ok)).map((x) => `[support] ${x}`));
+        } catch (e) {
+          gitNotes.push(`[support] ${item.id}: effects not handled (${e instanceof Error ? e.message : e})`);
+        }
+      }
+    } finally {
+      keepHead = false;
+    }
+    rec.summary = summaries.join("; ").slice(0, 600);
+    ledger.upsertRun(rec);
+  };
   try {
     if (c.resume) resumed = ledger.getRun(c.resume);
     const prep = await prepare(s, job, ledger, rec, { ...c, resume: !!resumed });
@@ -1240,10 +1331,13 @@ async function locked(
     const brief = await briefing(s, exec, tainted ? s.repoDir : tree.dir, job.id, rec.trust || "untrusted");
     // Self-handling on: open asks belong to the follow-up job, not to the job's next run, except a leftover the
     // follow-up job handed back to this job (`handOff`).
-    const asks = openAsks(ledger, s.product, job.id, Date.now() - 7 * 86400_000, s.followup).map((open) => ({
-      runId: open.run_id,
-      action: open.action,
-    }));
+    // a run of operator/internal trust never reads an ask an untrusted run of the same job wrote (rule 14)
+    const asks = openAsks(ledger, s.product, job.id, Date.now() - 7 * 86400_000, s.followup)
+      .filter((open) => !trustedRun(rec.trust) || trustedRun(open.trust ?? kindTrust(open)))
+      .map((open) => ({
+        runId: open.run_id,
+        action: open.action,
+      }));
     const tasks = c.tasks ?? null;
     if (resumed) {
       // the earlier run's session did the work: carry its words, issues and PR, run no agent
@@ -1251,10 +1345,26 @@ async function locked(
       rec.pr_url = resumed.pr_url;
       for (const id of resumed.issues) claimed.add(id);
       rec.detail = `resumes run ${resumed.run_id}`;
+    } else if (boxing && job.kind === "support") {
+      const own = ownReportOnly(brief);
+      // no open asks either: an earlier report's answer never reaches the next user's session
+      await supportInBox(
+        tree.dir,
+        buildPrompt(s, job, { runId, briefing: own, deadline, issue, asks: [], tasks }),
+        own,
+      );
     } else {
       await agent(
         tree.dir,
-        buildPrompt(s, job, { runId, briefing: brief, deadline, issue, asks, tasks }),
+        buildPrompt(s, job, {
+          runId,
+          briefing: brief,
+          deadline,
+          // a claimed issue's title is public-ingest text: a run of operator/internal trust gets its id only
+          issue: issue && trustedRun(rec.trust) ? { ...issue, title: issue.id } : issue,
+          asks,
+          tasks,
+        }),
         job.maxTurns,
       );
       Object.assign(rec, readResult(tree.dir));
@@ -1876,12 +1986,14 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
       reason = g.reason;
     }
     const log = since
-      ? (await exec(["git", "log", "--first-parent", "--format=%s", `${since}..${tip}`], { cwd: s.repoDir })).stdout
+      ? (await exec(["git", "log", "--first-parent", "--format=%h %s", `${since}..${tip}`], { cwd: s.repoDir })).stdout
       : "";
+    // a PR number or the short hash, never the subject: an agent fed by outsiders' text may have written it, and this
+    // line reaches the follow-up's operator session (security.md rule 14)
     const landed = log
       .split("\n")
       .filter(Boolean)
-      .map((x) => /\(#\d+\)\s*$/.exec(x)?.[0].slice(1, -1) ?? x.slice(0, 60));
+      .map((x) => /\(#\d+\)\s*$/.exec(x)?.[0].slice(1, -1) ?? x.split(" ")[0] ?? "");
     const blame = landed.length ? `; landed since this run's base: ${landed.slice(0, 8).join(", ")}` : "";
     return `${s.baseBranch} is red without this change at ${tip.slice(0, 12)} (${reason.slice(0, 160)})${blame}`;
   } finally {
@@ -1989,7 +2101,9 @@ async function boxGateStatus(
   gateFull: () => Promise<GateOutcome>,
 ): Promise<void> {
   const state = await gateStatus(s, exec, s.repoDir, head);
-  if (state === null || state === "success") return;
+  if (state === "success") return;
+  // an unreadable status is no proof: the full gate still runs on a head the box did not gate
+  if (state === null && gated === head) return;
   if (gated !== head) {
     const g = await gateFull();
     if (g.timedOut) throw new GateQueued({ commits: 1, head, subject: "", issues: [] }, g.reason);
