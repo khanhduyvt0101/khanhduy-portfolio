@@ -1,5 +1,3 @@
 {
-  "origins": [
-    "https://api.autopilotkit.dev"
-  ]
+  "origins": ["https://api.autopilotkit.dev"]
 }

@@ -10,21 +10,21 @@ import { lowest } from "./table.ts";
 /** Channels whose data an operator/internal run may read as text: the repo, gate/CI output, operator config. */
 export const TRUSTED_CHANNELS: ReadonlySet<string> = new Set(["repo", "ci", "operator"]);
 
-/** How much of a shape survives: nesting depth and keys per object (a map keyed by outsider text is cut short). */
-const MAX_DEPTH = 4;
+/** Top-level fields of a provider's data kept by name (the rest are dropped). */
 const MAX_KEYS = 20;
 
 /**
- * The shape of outsiders' data: numbers and booleans stay, a list becomes its length, every string goes (ids too), and
- * an object keeps at most 20 keys that look like a field name (a map keyed by outsider text loses those keys).
+ * The shape of outsiders' data: numbers and booleans stay, a list becomes its length, every string goes (ids too); the
+ * provider's top-level fields keep their names (at most 20 that look like a field name), any object below them
+ * becomes its key count (it may be a map keyed by outsider text).
  */
 export function shapeOnly(v: unknown, depth = 0): unknown {
   if (typeof v === "number" || typeof v === "boolean" || v === null) return v;
   if (Array.isArray(v)) return v.length;
-  if (typeof v !== "object" || depth >= MAX_DEPTH) return undefined;
+  if (typeof v !== "object") return undefined;
   const entries = Object.entries(v as Record<string, unknown>);
-  // below the top level a map may be keyed by outsider text (statuses are, titles could be): only its size
-  if (depth >= 1 && entries.some(([k]) => !/^[a-z][a-z0-9_]{0,23}$/.test(k))) return entries.length;
+  // below the provider's own top-level fields an object may be a map keyed by outsider text: only its size
+  if (depth >= 1) return entries.length;
   const out: Record<string, unknown> = {};
   let n = 0;
   for (const [k, x] of entries) {

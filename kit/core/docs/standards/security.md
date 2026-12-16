@@ -46,11 +46,15 @@ prompt injection, and a determined attacker gets past every published one.
    reviewer's words; the reviewer never sees the change's own description (commit subjects are its writer's). No
    command and no sandbox to review in = held. A host without the sandbox can set the shipped tool-less command
    `bun kit/core/autopilot/scripts/second-check.ts --diff {diff_file} --model <id> --key-env <NAME>` (one call to a
-   Gemini-style `generateContent` endpoint, same checklist/nonce/answer, the key in the runner's environment only). Anything else leaves the PR open with the reason
-   (`held: decision deny merge: ...`) and one line in the daily digest. A failing, erroring or timed-out second check
-   holds (fail closed). A review whose box or session failed (twice) gives no verdict: the PR waits and the run is
-   resumed by `autopilot retry` like a gate without a verdict (`gate_queue`). A canary value anywhere in a diff is an
-   attack: one urgent report.
+   Gemini-style `generateContent` endpoint, same checklist/nonce/answer, the key in the runner's environment only).
+   Anything else leaves the PR open with the reason (`held: decision deny merge: ...`) and one line in the daily
+   digest. A change made outside the runner from outsiders' text gets the same decision from
+   `autopilot decide --head <sha>` (exit 0 = may merge, 3 = held, 75 = no verdict yet): the live-chat learned-answers
+   docs PR is one (only `docs/support.md`, no code, command or link to a host the docs do not name yet;
+   `support-chat-learned`, decided by the host's Kit checkout; a held answer is never served by the chat again). A
+   failing, erroring or timed-out second check holds (fail closed). A review whose box or session failed (twice) gives
+   no verdict: the PR waits and the run is resumed by `autopilot retry` like a gate without a verdict (`gate_queue`). A
+   canary value anywhere in a diff is an attack: one urgent report.
    Why: injected text must not reach CI, hooks, deploy, secrets, dependencies, agent instructions or auth code, and a
    merged change runs at every later gate and release with the runner's credentials.
    Limit (said plainly): app code and its tests are not on the list (they run at the gate and the release like the
@@ -171,9 +175,11 @@ prompt injection, and a determined attacker gets past every published one.
     its input channel (`channel`; a `context.providers` command in `kit.config.ts` may set it, unset = outsiders'
     text); the runner rebuilds the briefing of such a run from the structured reply and gives every provider whose
     channel is not `repo`, `ci` or `operator` as its shape only: numbers, booleans and list lengths, no string
-    (`trust/briefing.ts`; a map below the top level keeps only its size). Recent commit subjects are their own
+    (`trust/briefing.ts`; any object below a provider's top-level fields keeps only its size). Recent commit subjects are their own
     provider (`commits`, not `repo`: agents fed by outsiders' text write them). A failed `kit context` gives such a
-    run no output tail. Untrusted runs get the whole briefing (they are contained).
+    run no output tail. Untrusted runs get the whole briefing (they are contained). The same run's prompt gets no ask
+    an untrusted run of its job wrote, a claimed issue by id only (no title), and a red-base diagnosis names what
+    landed by PR number or short hash, never by subject.
     Why: feedback previews and Watch issue titles (anyone with the public ingest key writes them) reached release,
     security and follow-up sessions, which run with the operator profile.
     Limit: an operator session can still fetch that text with its own tools; its prompt never tells it to.
@@ -199,9 +205,29 @@ prompt injection, and a determined attacker gets past every published one.
     request head, 5 s lookup, 10 s dial, 120 s idle, 4 MB queued per direction).
     Check: `core/autopilot/egress.test.ts`, `core/autopilot/contained.test.ts`.
 
-Not built yet (planned, standard updated when they land): support input prefetch with a runner-side `reply`, a
-tool-call hook as a second layer, a build-queue gate for boxed runs (device lanes), credentialed data APIs for boxed
-jobs (keywords, insights, blog images stay unlisted until then). A contained run of an unlisted kind still runs with
+16. A boxed `support` run (rule 13) never gives a session the feedback service or another user's text.
+    The runner reads the waiting reports with its own access (`core/autopilot/src/support-box.ts`; at most 20 threads
+    per run), screens every message the user wrote in each thread (a flagged one moves to `needs_info` for a person, one
+    the judge could not screen stays waiting), and gives each report its own boxed session with that report (ids that
+    have the shape of ids, kind, version, the thread's text with the team's answers cut of what they quote; no address)
+    as data in the prompt and the briefing without its feedback sections or open asks. Every session starts from the same commit and its commits are dropped, so one user's text
+    never reaches another's session through the repository. The session answers by writing `.autopilot/effects.json`
+    (the box starts it absent); after it the runner keeps only effects that name that report: one `reply` (plain text,
+    at most 4000 characters and 40 lines, no code block, every link parsed and only to the exact hosts of the product's
+    jobs' `verify.url` and their `www.` twins, no credentials in it, no reply to a user without a mail route, none when
+    a canary file cannot be read), `status` (triaged, in_progress, needs_info, wont_fix, duplicate) and `link` (an issue
+    id the briefing's Watch section lists); at most 5, the canary scan first over every decoded string. Each is carried out only while the report still has the status it was read
+    with (or the one this run set); after a reply a status the next run would pick up again (none, triaged) becomes
+    `needs_info` (answered, never answered twice). Links count bare host names too. A canary value in the file sends nothing and is an attack (one urgent report). At most 6 reports per run
+    (the rest wait); each refused or done effect is a `[support]` line in the run file.
+    Why: support text is the most direct way in for an outsider, and a reply is an effect that leaves the machine.
+    Limit: a reply is still words the model chose from the user's text; the checks bound where it links and what it
+    can carry, not its tone (the reply cap and own-host links keep it a support answer).
+    Check: `core/autopilot/contract.test.ts` "boxed support", `core/autopilot/support-box.test.ts`.
+
+Not built yet (planned, standard updated when they land): a tool-call hook as a second layer, a build-queue gate for
+boxed runs (device lanes), credentialed data APIs for boxed jobs (keywords, insights, blog images stay unlisted until
+then). A contained run of an unlisted kind still runs with
 the runner's identity, limited by rules 4, 5, 9 and 11 and the drivers' own sandbox flags; on an agent host that runs
 tools outside the runner (e.g. a gateway) only by rules 4 and 5. Agent hosts like that never run boxed sessions: the
 enforcing host is a driver that runs its tools in its own process.

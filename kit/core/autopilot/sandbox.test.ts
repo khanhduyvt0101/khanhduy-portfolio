@@ -125,7 +125,8 @@ describe("copy back", () => {
     writeFileSync(join(from, "answer.json"), '{"answer":"ok"}');
     symlinkSync(join(d, "secret"), join(from, "result.json"));
     writeFileSync(join(from, "usage.json"), '{"cost_usd":-5,"input_tokens":12,"model":"m","note":"x"}');
-    writeFileSync(join(from, "effects.json"), "[]");
+    writeFileSync(join(from, "effects.json"), "[]"); // a boxed support session's answer (security.md rule 16)
+    writeFileSync(join(from, "notes.json"), "[]");
     copyBack(from, to);
     expect(readFileSync(join(to, "answer.json"), "utf8")).toBe('{"answer":"ok"}');
     expect(() => readFileSync(join(to, "result.json"))).toThrow();
@@ -134,7 +135,8 @@ describe("copy back", () => {
       input_tokens: 12,
       model: "m",
     });
-    expect(() => readFileSync(join(to, "effects.json"))).toThrow();
+    expect(readFileSync(join(to, "effects.json"), "utf8")).toBe("[]");
+    expect(() => readFileSync(join(to, "notes.json"))).toThrow(); // not on the list: never copied
     writeFileSync(join(from, "answer.json"), "x".repeat(300 * 1024));
     expect(copyBack(from, to).join()).toContain("answer.json dropped");
     // the box replaced its .autopilot folder by a link to a runner path: nothing is read through it

@@ -1,6 +1,8 @@
 # Job: support intake
 
-Handle what real users sent since the last run: answer, link, record, close. Rules (in
+Handle what real users sent since the last run: answer, link, record, close. In the OS sandbox the runner gives you
+one report at the end of this prompt instead: skip the listing of step 1 and send replies, statuses and links as that
+section says. Rules (in
 `kit/core/docs/standards/`): `support.md` (channels, replies, owner decisions) and `product-decisions.md`
 (feature list, data map). Procedure: `.agents/skills/kit-support/SKILL.md`. Nothing waiting: stop.
 

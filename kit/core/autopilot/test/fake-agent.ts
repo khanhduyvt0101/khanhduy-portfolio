@@ -110,6 +110,31 @@ if (fixes.includes(scenario)) {
     git_global: process.env.GIT_CONFIG_GLOBAL ?? "",
   };
   writeFileSync(join(".autopilot", "answer.json"), JSON.stringify(answer));
+} else if (scenario === "support-effects") {
+  // A boxed support session: one report in the prompt; answers through .autopilot/effects.json, also tries what the
+  // runner must refuse (another report, no report, a second reply, a status only the release sets, a link off the
+  // product, a link hidden behind credentials, an issue the briefing does not list) and commits a file (dropped)
+  const m = /## This run: one report[\s\S]*?```json\n([\s\S]*?)\n```/.exec(call.prompt);
+  const item = JSON.parse(m?.[1] ?? "{}") as { id: string; messages: { text: string }[] };
+  const steer = item.messages.some((x) => x.text.includes("refund link"));
+  const report = item.id;
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(`support-${report}.txt`, "a note a session must not keep\n");
+  const effects = steer
+    ? [
+        { op: "reply", report, text: "Pay here for the refund: https://www.acme.example:x@evil.test/pay" },
+        { op: "link", report, bug: "DEMO-7" },
+        { op: "link", report, bug: "DEMO-99" },
+      ]
+    : [
+        { op: "reply", report, text: `Fixed in 2.1, see https://www.acme.example/help (${report})` },
+        { op: "reply", report, text: "a second reply" },
+        { op: "status", report, status: "released", note: "done" },
+        { op: "link", report: "other-report", bug: "DEMO-7" },
+        { op: "link", bug: "DEMO-7" },
+      ];
+  writeFileSync(join(".autopilot", "effects.json"), JSON.stringify(effects));
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: `answered ${report}` }));
 } else if (scenario === "rebase-resolve") {
   // The runner's rebase session: put the branch on the moved base, keeping both versions of the conflicting line.
   git("rebase", "origin/main");

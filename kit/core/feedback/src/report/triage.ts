@@ -33,6 +33,17 @@ export interface FeedbackAdmin {
   list(app: string): Promise<TriageReport[]>;
   show(id: string): Promise<TriageReport>;
   setStatus(id: string, status: string, note: string): Promise<void>;
+  /** the report with every mail in and out (`GET /feedback/:id/thread`; a boxed support run's prefetch) */
+  thread(id: string): Promise<{
+    report: TriageReport & Record<string, unknown>;
+    do_not_contact?: boolean;
+    can_email?: boolean | string;
+    messages: { direction: string; subject?: string | null; body?: string | null; created_at?: number }[];
+  }>;
+  /** mail the reporter (a boxed support run's checked `reply` effect) */
+  reply(id: string, text: string): Promise<void>;
+  /** link the report to a bug id */
+  link(id: string, bug: string): Promise<void>;
 }
 
 export const STALE_MS = 48 * 3600_000;
@@ -193,6 +204,23 @@ export function apiAdmin(
         body: JSON.stringify({ status, note }),
       });
     },
+    async thread(id) {
+      const body = await call(`/admin/v1/feedback/${encodeURIComponent(id)}/thread`);
+      if (!body.report || !Array.isArray(body.messages)) throw new Error("unexpected answer (no thread)");
+      return body as Awaited<ReturnType<FeedbackAdmin["thread"]>>;
+    },
+    async reply(id, text) {
+      await call(`/admin/v1/feedback/${encodeURIComponent(id)}/reply`, {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      });
+    },
+    async link(id, bug) {
+      await call(`/admin/v1/feedback/${encodeURIComponent(id)}/link`, {
+        method: "POST",
+        body: JSON.stringify({ bug_id: bug }),
+      });
+    },
   };
 }
 
@@ -223,6 +251,17 @@ export function cliAdmin(bin: string, actor = "autopilot-triage"): FeedbackAdmin
     },
     async setStatus(id, status, note) {
       await run(["status", id, status, "--note", note]);
+    },
+    async thread(id) {
+      const body = JSON.parse(await run(["thread", id, "--json"]));
+      if (!body.report || !Array.isArray(body.messages)) throw new Error("unexpected answer (no thread)");
+      return body;
+    },
+    async reply(id, text) {
+      await run(["reply", id, "--text", text]);
+    },
+    async link(id, bug) {
+      await run(["link", id, bug]);
     },
   };
 }

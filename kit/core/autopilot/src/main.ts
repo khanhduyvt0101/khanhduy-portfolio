@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dropGitHookEnv } from "../../gates/src/git-env.ts";
 import { retryMinute } from "./busy-retry.ts";
-import { loadSettings, toCron } from "./config.ts";
+import { findJob, loadSettings, resolveJob, toCron } from "./config.ts";
 import { parseFixes, queueTransition } from "./issues.ts";
 import { KIT_COMMAND_TIMEOUT_S } from "./kit.ts";
 import { Ledger } from "./ledger.ts";
@@ -52,6 +52,8 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
                             busy retry (every 30 min)
   sandbox check             can this host run reader sessions in the OS sandbox (root, systemd, relay file, enforcing
                             host; security.md rule 10): prints the unit's properties, exit 1 with the reason if not
+  decide --head <sha> [--trust untrusted|hostile] [--job <id>]  the merge decision of a change made outside the
+                            runner from outsiders' text (security.md rule 4, second check incl.): exit 0 = may merge, 3 = held
   retry                     start again the scheduled jobs whose start found every agent lease taken (\`skipped /
                             busy\`), once their 30 min wait is over; for up to 6 h, then the job's row is \`failed /
                             busy\`. Nothing due = ends at once, no agent session
@@ -230,6 +232,40 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
     if (r.exit === EXIT.ok) return ok(data, human);
     const status = r.exit === EXIT.skipped || r.exit === EXIT.human ? "action_required" : "error";
     return { status, reason: `${r.outcome}${r.detail ? `: ${r.detail}` : ""}`, data, next: [], code: r.exit, human };
+  }
+  if (cmd === "decide") {
+    // A change made outside the runner from outsiders' text (live-chat learned answers): the same merge decision a
+    // contained run gets (security.md rule 4: protected paths, modes, canaries, secret scan, second check). Exit 0 =
+    // may merge, 3 = held, 75 = no verdict yet (the review's box failed). Only below-operator trust: an operator change needs no decision.
+    const head = flags.head ?? "";
+    const trust = flags.trust || "untrusted";
+    if (!/^[0-9a-f]{40}$/.test(head) || !["untrusted", "hostile"].includes(trust))
+      return fail("usage: autopilot decide --head <40-hex sha> [--trust untrusted|hostile] [--job <id>]");
+    const { mergeDecision } = await import("./pipeline.ts");
+    const { reviewInBox } = await import("./review.ts");
+    const { ulid } = await import("./util.ts");
+    const job = flags.job ? findJob(s, flags.job) : resolveJob({ id: "learned", kind: "support" }, s.agent.toolsets);
+    const runId = ulid();
+    const d = await mergeDecision(s, realExec, s.repoDir, job, runId, trust, "contained", [], head, (diff) =>
+      reviewInBox({ s, exec: realExec, env: process.env, runId, job, diff }),
+    );
+    const human = d.allow ? `decide ${head.slice(0, 12)}: allow` : `decide ${head.slice(0, 12)}: held: ${d.reason}`;
+    if (d.allow) return ok({ ...d }, human);
+    // a canary in the change is an attack: one urgent report, like a runner's own merge (rule 4)
+    if (d.attack) {
+      const { reportSecurity } = await import("./report.ts");
+      const ledger = Ledger.open(s.stateDir);
+      try {
+        const what = `${job.id} change ${head.slice(0, 12)}: ${d.reason}`;
+        await reportSecurity(ledger, s, { id: `${runId}:security`, kind: "canary", what }, { exec: realExec }).catch(
+          () => false,
+        );
+      } finally {
+        ledger.close();
+      }
+    }
+    // the second check's machine failed: no verdict (75 = try again later), never a merge
+    return { ...fail(human, d.retry ? EXIT.skipped : 3, { ...d }), human };
   }
   if (cmd === "schedule") return schedule(s);
   if (cmd === "sandbox" && arg === "check") {

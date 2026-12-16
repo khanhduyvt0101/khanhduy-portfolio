@@ -633,8 +633,8 @@ export async function gate(ctx: Ctx): Promise<Result> {
     const changed = recordGateWrites(root, head.out, dirtyBefore);
     if (changed.length)
       console.error(
-        `kit gate ${name}: steps changed tracked files: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""} ` +
-          "(generated output differs from the commit: commit it, or the product's generator is out of date)",
+        `kit gate ${name}: files changed during the run: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""} ` +
+          "(review the diff for edits or generated output)",
       );
   };
   const publish = async (state: StatusState, description: string) => {
