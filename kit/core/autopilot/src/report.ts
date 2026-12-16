@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { waitsForOwner } from "./asks.ts";
 import { Ledger, type ReportRow } from "./ledger.ts";
+import { digestLines } from "./security/state.ts";
 import { ATTEMPT_CAP, cappedSince, TO_DIGEST } from "./signal.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
-import { realExec, shell, writeAtomic } from "./util.ts";
+import { realExec, scrub, shell, writeAtomic } from "./util.ts";
 
 /**
  * Messages to the owner (docs/standards/reporting.md). The runner composes every message from run data, so it
@@ -59,9 +60,11 @@ export const PHRASES: Record<string, string> = {
   release_streak: "releases failing",
   advisor_week: "advisor, last 7 days",
   hardware_checks: "hardware checks not run",
+  owner_fyi: "only you can (FYI, nothing waits)",
   growth_decisions: "growth decided (FYI)",
   capped: `stopped after ${ATTEMPT_CAP} fix runs, yours to decide`,
   handed: "not done automatically (FYI)",
+  security: "security: held by the decision layer",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -191,7 +194,9 @@ export async function flushReports(ledger: Ledger, s: Settings, product: string,
 }
 
 /** File sink (always on): one log per product, written before anything is sent. */
-function storeReport(ledger: Ledger, s: Settings, row: ReportRow): void {
+function storeReport(ledger: Ledger, s: Settings, raw: ReportRow): void {
+  // what the ledger keeps is what every sink later sends: redacted once, here
+  const row = { ...raw, text: scrub(raw.text) };
   ledger.addReport(row);
   mkdirSync(join(s.stateDir, "reports"), { recursive: true });
   const stamp = new Date(row.created_at).toISOString();
@@ -247,7 +252,11 @@ export function stageRunReport(
     const facts = `${r.status} / ${r.outcome} · ${r.turns} turns · $${r.cost_usd.toFixed(2)} · ${JSON.stringify(r.phases)}`;
     // the chat line is shortened; the run file keeps the agent's summary and ask whole
     const whole = [r.summary && `summary: ${r.summary}`, r.action && `action: ${r.action}`].filter(Boolean).join("\n");
-    writeAtomic(detailPath(s, r.product, r.run_id), `${text}\n\n${whole}\n\n${facts}\n\n${r.detail}\n\n${output}\n`);
+    // the one redaction step before anything of the run is stored (standard `security.md` rule 8)
+    writeAtomic(
+      detailPath(s, r.product, r.run_id),
+      scrub(`${text}\n\n${whole}\n\n${facts}\n\n${r.detail}\n\n${output}\n`),
+    );
   }
   if (end && urgent?.owner) {
     const row = { id: r.run_id, product: r.product, job: "urgent", key: `${r.product}|urgent|outcome` };
@@ -321,6 +330,26 @@ export async function reportUrgent(
   return true;
 }
 
+/**
+ * A confirmed attack the decision layer saw (a canary value in a change): one urgent message per product and kind
+ * within 24 h (standard `security.md` rule 4), independent of the urgent-incident cooldown, so it is never swallowed by
+ * an incident message sent minutes before.
+ */
+export async function reportSecurity(
+  ledger: Ledger,
+  s: Settings,
+  u: { id: string; kind: string; what: string },
+  io: ReportIo = {},
+): Promise<boolean> {
+  const now = io.now ?? Date.now();
+  const key = `${s.product}|security|${u.kind}`;
+  if (ledger.lastReport(key, now - 86400_000)) return false;
+  const text = cap(`${urgentHead(s, `security: ${u.kind}`)}: ${one(u.what, 240)}`, s.report.maxChars);
+  const row = { id: u.id, product: s.product, job: "security", key, severity: "failed" as Severity, text };
+  await post(ledger, s, { ...row, created_at: now, sent_at: null, repeats: 0 }, io);
+  return true;
+}
+
 /** Guard reasons that mean no agent works on a new urgent issue; the others (running, cooldown, duplicate) belong to an open incident. */
 const NO_START = new Set(["paused", "quota", "rate_limited", "busy"]);
 
@@ -380,6 +409,14 @@ export function hardwareChecks(summary: string): string[] {
 }
 
 /**
+ * The `owner-fyi: <step>` notes of a run summary: a step only the owner himself can pass (his passkey, Touch ID, a
+ * cable) that is not extra spending, so nothing waits for him (owner 2026-12-15: he is asked only for money).
+ */
+export function ownerFyi(summary: string): string[] {
+  return [...summary.matchAll(/\bowner-fyi:[ \t]*([^\n;]+)/gi)].map((m) => one(m[1] ?? "", 90)).filter(Boolean);
+}
+
+/**
  * The `growth-decision: <id> <change>` notes of a run summary: growth changes a job decided, applied and logged in the
  * product's `docs/growth-decisions.md` (`growth.md` rules 5 and 24), such as posting less on a channel. The digest
  * lists them for the owner as information; nothing waits for his answer.
@@ -415,14 +452,24 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const over = runs.filter((r) => r.cost_usd > (s.jobs.find((j) => j.id === r.job)?.maxBudgetUsd ?? Infinity));
   // checks only real hardware could make (prompt rule: never a decision, listed here once a day)
   const hardware = [...new Set(runs.flatMap((r) => hardwareChecks(r.summary)))];
+  const fyi = [...new Set(runs.flatMap((r) => ownerFyi(r.summary)))];
   // growth changes jobs made and logged (caps, holds, mix): the owner sees them, nothing waits for him
   const decided = [...new Set(runs.flatMap((r) => growthDecisions(r.summary)))];
+  // findings the daily security scan saw first since the last digest (precheck report, no agent needed)
+  const security = digestLines(s.stateDir, p, since);
   // real-signal rule (`autopilot.md` rule 18): issues that reached the fix-run cap, and fixes or asks of jobs that act
   // on no real signal, which the follow-up job hands here instead of to an agent session
   const capped = cappedSince(s.stateDir, p, since).map((c) => `${c.id} ${one(c.title, 50)}`);
   const handed = listed
     .filter((r) => r.outcome === TO_DIGEST && r.run_id.endsWith(".unsettled") && (r.ended_at ?? 0) > since)
-    .map((r) => `${r.job}: ${one(r.detail.replace(/^not agent work \([^)]*\): /, ""), 80)}`);
+    .map(
+      (r) =>
+        `${r.job}: ${r.detail.startsWith("not agent work (tainted") ? "tainted ask, no host action: " : ""}${one(r.detail.replace(/^not agent work \([^)]*\): /, ""), 80)}`,
+    );
+  // the decision layer (standard `security.md`): changes from outsiders' input it held on their PR, with the reason
+  const held = runs
+    .filter((r) => r.detail.startsWith("held: decision deny"))
+    .map((r) => `${r.job} ${one(r.detail.replace(/^held: decision deny \w+: /, ""), 70)}`);
   // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
   const streak = releaseStreak(ledger, s, now);
   // the advisor's weekly use (standard `product-decisions.md` rule 8): Monday's digest only, when it was used
@@ -474,8 +521,11 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
       : "",
     capped.length ? `${t(s, "capped")}: ${join3(capped, "; ")}` : "",
     decided.length ? `${t(s, "growth_decisions")}: ${join3(decided, "; ")}` : "",
+    ...security,
     handed.length ? `${t(s, "handed")}: ${join3(handed, "; ")}` : "",
+    held.length ? `${t(s, "security")} ×${held.length}: ${join3(held, "; ")}` : "",
     hardware.length ? `${t(s, "hardware_checks")}: ${join3(hardware, "; ")}` : "",
+    fyi.length ? `${t(s, "owner_fyi")}: ${join3(fyi, "; ")}` : "",
     over.length
       ? `${t(s, "over_spend")}: ${join3(
           over.map((r) => `${r.job} $${r.cost_usd.toFixed(2)}`),
@@ -492,7 +542,9 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     !fails.size &&
     !over.length &&
     !hardware.length &&
+    !fyi.length &&
     !decided.length &&
+    !security.length &&
     !capped.length &&
     !handed.length &&
     !advisor &&

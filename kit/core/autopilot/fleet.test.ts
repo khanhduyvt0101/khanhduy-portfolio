@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shadowDiff } from "./src/fleet/cli.ts";
@@ -17,9 +17,10 @@ import {
   schedulerCounts,
 } from "./src/fleet/engine.ts";
 import { entryKind, laneOf, makeEntry, priorityOf } from "./src/fleet/lanes.ts";
-import { type Manifest, type Owners, openQueue, writeManifest } from "./src/fleet/state.ts";
-import { interruptedByHost } from "./src/pipeline.ts";
+import { fleetHold, type Manifest, type Owners, openQueue, writeManifest } from "./src/fleet/state.ts";
+import { interruptedByHost, retryBusy } from "./src/pipeline.ts";
 import { recurringClaimed, STALE_CLAIM_MS } from "./src/signal.ts";
+import type { Settings } from "./src/types.ts";
 
 const T = (s: string) => Date.parse(s);
 
@@ -130,6 +131,48 @@ describe("fleet lane + dispatch + reap", () => {
     expect(checks.map((c) => c.slug)).toEqual(["kit-lane-care", "kit-lane-care"]);
     // growth lane of acme is legacy: nothing
     expect((await runLane(dir, "growth", deps)).enqueued).toEqual([]);
+  });
+
+  test("a host hold keeps the window (the daily slot runs after it); a dead guard's hold is lifted", async () => {
+    const dir = host({ acme: [["blog", "blog", "0 9 * * *"]] }, { acme: { growth: { mode: "fleet" } } });
+    const now = { t: T("2026-12-15T08:50:00Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "growth", f.deps);
+    // gateway guard waiting (live pid) across the 09:00 slot: nothing evaluated, nothing lost
+    writeFileSync(join(dir, "PAUSED"), `gateway-guard ${process.pid}\n`);
+    now.t = T("2026-12-15T09:00:30Z");
+    const held = await runLane(dir, "growth", f.deps);
+    expect(held.enqueued).toEqual([]);
+    expect(held.skipped[0]).toContain("held: host PAUSED");
+    expect((await reap(dir, f.deps)).fresh.acme).toBe("ok");
+    rmSync(join(dir, "PAUSED"));
+    now.t = T("2026-12-15T09:30:30Z");
+    expect((await runLane(dir, "growth", f.deps)).enqueued).toEqual(["acme|blog|2026-12-15T09:00"]);
+    // a guard killed mid-wait leaves its mark: a dead pid is no hold, and the mark is removed
+    writeFileSync(join(dir, "PAUSED"), "gateway-guard 999999999\n");
+    now.t = T("2026-12-16T09:00:30Z");
+    expect((await runLane(dir, "growth", f.deps)).skipped.some((s) => s.startsWith("held"))).toBe(false);
+    expect(existsSync(join(dir, "PAUSED"))).toBe(false);
+  });
+
+  test("an unanswered unit list settles nothing and starts nothing", async () => {
+    const dir = host({ acme: [["bugfix", "bugfix", "*/5 * * * *"]] }, { acme: { care: { mode: "fleet" } } });
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    await dispatch(dir, f.deps);
+    expect(f.started).toEqual(["acme-bugfix"]);
+    const broken = fakeDeps(now);
+    broken.deps.units = () => {
+      throw new Error("systemctl list-units failed: exit 1");
+    };
+    now.t += 10 * 60_000;
+    await reap(dir, broken.deps);
+    const db = openQueue(dir);
+    expect(db.query("select state from items").all()).toEqual([{ state: "running" }]);
+    db.close();
+    expect((await dispatch(dir, broken.deps)).errors.join(" ")).toContain("list-units failed");
+    expect(broken.started).toEqual([]);
   });
 
   test("a due retry marker queues the retry entry of a fleet product", async () => {
@@ -266,6 +309,48 @@ describe("fleet review fixes", () => {
     writeFileSync(join(dir, "fleet", "owners.json"), JSON.stringify({ acme: { care: { mode: "fleet" } } }));
     now.t = T("2026-12-15T10:06:30Z");
     expect((await runLane(dir, "care", f.deps)).enqueued).toEqual(["acme|bugfix|2026-12-15T10:05"]);
+  });
+
+  test("a recent start whose unit already ended holds no lease (quick precheck skips do not starve the queue)", async () => {
+    const products: Record<string, [string, string, string][]> = {};
+    const owners: Owners = {};
+    for (const p of ["a1", "a2", "a3", "a4", "b1", "b2"]) {
+      products[p] = [
+        [
+          p.startsWith("a") ? "bugfix-urgent" : "ops-followup",
+          p.startsWith("a") ? "bugfix" : "ops-followup",
+          "*/5 * * * *",
+        ],
+      ];
+      owners[p] = { care: { mode: "fleet" } };
+    }
+    const dir = host(products, owners);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    await dispatch(dir, f.deps, { maxStarts: 4 });
+    expect(f.started.sort()).toEqual(["a1-bugfix-urgent", "a2-bugfix-urgent", "a3-bugfix-urgent", "a4-bugfix-urgent"]);
+    now.t += 60_000;
+    // all four ended within the minute: the ops-followups start at once
+    const g = fakeDeps(now, []);
+    await dispatch(dir, g.deps);
+    expect(g.started.sort()).toEqual(["b1-ops-followup", "b2-ops-followup"]);
+    // the same burst still running holds 4 of 6 leases: non-urgent work waits (2 kept for urgent/support)
+    const dir2 = host(products, owners);
+    const n2 = { t: T("2026-12-15T10:06:00Z") };
+    const f2 = fakeDeps(n2);
+    await runLane(dir2, "care", f2.deps);
+    await dispatch(dir2, f2.deps, { maxStarts: 4 });
+    n2.t += 60_000;
+    const g2 = fakeDeps(n2, [
+      "kit-ap-a1-bugfix-urgent",
+      "kit-ap-a2-bugfix-urgent",
+      "kit-ap-a3-bugfix-urgent",
+      "kit-ap-a4-bugfix-urgent",
+    ]);
+    const r2 = await dispatch(dir2, g2.deps);
+    expect(g2.started).toEqual([]);
+    expect(r2.held.some((x) => x.startsWith("b1|ops-followup") && x.includes("leases 4/6"))).toBe(true);
   });
 
   test("a host with 2 leases still admits bugfix work (one kept for urgent)", async () => {
@@ -581,5 +666,231 @@ describe("cut-over gaps (contract v4)", () => {
     // the weekly step never fired in shadow: its next slot equal to the scheduler's is its proof
     expect(d.rows.find((r) => r.job === "growth")).toMatchObject({ legacy: 0, shadow: 0, nextSame: true });
     expect(d.clean.acme).toBe(false);
+  });
+
+  test("shadow diff: a slot the first tick looked back to (before --since) is matched, not missed", () => {
+    const dir = host({ acme: [["release", "release", "41 * * * *"]] }, { acme: { release: { mode: "shadow" } } });
+    const since = T("2026-12-15T15:12:28Z");
+    const db = openQueue(dir);
+    for (const [slot, at] of [
+      ["2026-12-15T14:41:00Z", "2026-12-15T15:20:45Z"],
+      ["2026-12-15T15:41:00Z", "2026-12-15T16:20:37Z"],
+    ] as const)
+      db.query(
+        "insert into shadow (key, product, job, lane, slot, decided_at, would) values (?, 'acme', 'release', 'release', ?, ?, 'enqueue')",
+      ).run(`acme|release|${slot}`, T(slot), T(at));
+    db.query("insert into evals (lane, product, at, ok, note) values ('release', 'acme', ?, 1, '')").run(
+      T("2026-12-15T16:20:37Z"),
+    );
+    db.close();
+    const exDb = join(dir, "executions.db");
+    const ex = new Database(exDb);
+    ex.run("create table executions (job_id text, scheduled_instant text)");
+    for (const s of ["2026-12-15T13:41:00Z", "2026-12-15T14:41:00Z", "2026-12-15T15:41:00Z"])
+      ex.query("insert into executions values ('j1', ?)").run(s);
+    ex.close();
+    const jobsFile = join(dir, "jobs.json");
+    writeFileSync(
+      jobsFile,
+      JSON.stringify({ jobs: [{ id: "j1", name: "kit-ap-acme-release", next_run_at: "2026-12-15T16:41:00Z" }] }),
+    );
+    const d = shadowDiff(dir, jobsFile, exDb, since, T("2026-12-15T16:30:00Z"));
+    // 14:41 fired 29 min before the shadow started, inside the first tick's look-back: both sides saw it
+    expect(d.rows.find((r) => r.job === "release")).toMatchObject({ legacy: 2, shadow: 2, missed: [], extra: [] });
+  });
+});
+
+describe("final review fixes (2026-12-15)", () => {
+  const ledger = (dir: string) => {
+    const db = new Database(join(dir, "ledger.db"));
+    db.exec("create table runs (run_id text, product text, job text, status text, outcome text, started_at integer)");
+    return db;
+  };
+
+  test("breaker: a daily job failing 3 days in a row opens; until is never before openedAt; old ones are dropped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kit-fleet-b2-"));
+    const db = ledger(dir);
+    const now = T("2026-12-15T10:00:00Z");
+    for (const h of [1, 25, 49])
+      db.query("insert into runs values (?, 'acme', 'blog', 'failed', 'gate_failed', ?)").run(
+        `b${h}`,
+        now - h * 3600_000,
+      );
+    // an hourly job whose 3 failures are 10 h old: a hold counted from them is over, so nothing is written
+    for (const h of [10, 11, 12])
+      db.query("insert into runs values (?, 'acme', 'feature', 'failed', 'agent_error', ?)").run(
+        `f${h}`,
+        now - h * 3600_000,
+      );
+    db.close();
+    const m: Manifest = {
+      version: 1,
+      generatedAt: "",
+      products: {
+        acme: {
+          repo: dir,
+          entries: [
+            makeEntry("acme", "acme-blog", "0 9 * * *", "x", {}),
+            makeEntry("acme", "acme-feature", "0 * * * *", "x", {}),
+          ],
+        },
+      },
+    };
+    const b = computeBreakers(join(dir, "ledger.db"), m, {}, now);
+    expect(Object.keys(b)).toEqual(["acme|blog|gate_failed"]);
+    const x = b["acme|blog|gate_failed"] as { openedAt: number; until: number };
+    expect(x.until).toBeGreaterThan(x.openedAt);
+    // held past the next daily slot (period x 1.5 from the last failure), then the next slot is the trial
+    expect(x.until).toBe(now - 3600_000 + 36 * 3600_000);
+    // a stale entry from an older reaper (until before openedAt) is not kept
+    const stale = { "acme|feature|agent_error": { openedAt: now, until: now - 4 * 3600_000, fails: 3, reason: "" } };
+    expect(computeBreakers(join(dir, "ledger.db"), m, stale, now)["acme|feature|agent_error"]).toBeUndefined();
+  });
+
+  test("lastStart: a run that ENDED after the next slot does not mark that slot as already run", async () => {
+    const dir = host({ acme: [["bugfix", "bugfix", "0 * * * *"]] }, { acme: { care: { mode: "fleet" } } });
+    const now = { t: T("2026-12-15T11:05:00Z") };
+    const f = fakeDeps(now);
+    const { utimesSync } = await import("node:fs");
+    mkdirSync(join(dir, "last"), { recursive: true });
+    mkdirSync(join(dir, "started"), { recursive: true });
+    // started 10:00 for the 10:00 slot, ended 11:02 (after the 11:00 slot)
+    writeFileSync(join(dir, "started", "acme.bugfix"), "");
+    utimesSync(
+      join(dir, "started", "acme.bugfix"),
+      new Date(T("2026-12-15T10:00:30Z")),
+      new Date(T("2026-12-15T10:00:30Z")),
+    );
+    writeFileSync(join(dir, "last", "acme.bugfix.json"), "{}");
+    utimesSync(
+      join(dir, "last", "acme.bugfix.json"),
+      new Date(T("2026-12-15T11:02:00Z")),
+      new Date(T("2026-12-15T11:02:00Z")),
+    );
+    const db = openQueue(dir);
+    db.query("insert into evals (lane, product, at, ok, note) values ('care', 'acme', ?, 1, '')").run(
+      T("2026-12-15T10:55:00Z"),
+    );
+    db.close();
+    const r = await runLane(dir, "care", f.deps);
+    expect(r.enqueued).toEqual(["acme|bugfix|2026-12-15T11:00"]);
+  });
+
+  test("reap: a fleet entry whose expected slot neither ran nor was decided turns its product's freshness red", async () => {
+    const dir = host(
+      {
+        acme: [
+          ["blog", "blog", "0 6 * * *"],
+          ["bugfix", "bugfix", "*/30 * * * *"],
+        ],
+      },
+      {
+        acme: {
+          growth: { mode: "fleet", since: "2026-12-10T00:00:00Z" },
+          care: { mode: "fleet", since: "2026-12-10T00:00:00Z" },
+        },
+      },
+    );
+    const now = { t: T("2026-12-15T10:00:00Z") };
+    const f = fakeDeps(now);
+    const db = openQueue(dir);
+    for (const l of ["growth", "care"])
+      db.query("insert into evals (lane, product, at, ok, note) values (?, 'acme', ?, 1, '')").run(
+        l,
+        now.t - 5 * 60_000,
+      );
+    // bugfix ran its 09:00 and 09:30 slots through the queue; blog's 06:00 slot left no trace at all
+    for (const sl of ["09:00", "09:30"])
+      db.query(
+        `insert into items (key, product, job, entry, lane, kind, priority, slot, enqueued_at, not_before, expires_at,
+          state) values (?, 'acme', 'bugfix', 'acme-bugfix', 'care', 'bugfix', 3, ?, ?, ?, ?, 'done')`,
+      ).run(`acme|bugfix|${sl}`, T(`2026-12-15T${sl}:00Z`), T(`2026-12-15T${sl}:00Z`), 0, now.t + 3600_000);
+    db.close();
+    const r = await reap(dir, f.deps);
+    expect(r.fresh.acme).toContain("blog");
+    expect(r.fresh.acme).not.toContain("bugfix");
+    const c = f.checks.find((x) => x.slug === "kit-fresh-acme");
+    expect(c?.ok).toBe(false);
+    expect(c?.message).toContain("expected step did not run: blog@2026-12-15T06:00");
+    // the run happened (runner start marker after the slot): fresh again
+    mkdirSync(join(dir, "started"), { recursive: true });
+    writeFileSync(join(dir, "started", "acme.blog"), "");
+    const { utimesSync } = await import("node:fs");
+    utimesSync(
+      join(dir, "started", "acme.blog"),
+      new Date(T("2026-12-15T06:01:00Z")),
+      new Date(T("2026-12-15T06:01:00Z")),
+    );
+    expect((await reap(dir, f.deps)).fresh.acme).toBe("ok");
+  });
+
+  test("freshness never flags a slot that was decided: pause skip, held past its TTL, entry added after it", async () => {
+    const dir = host(
+      { acme: [["blog", "blog", "0 6 * * *"]] },
+      { acme: { growth: { mode: "fleet", since: "2026-12-10T00:00:00Z" } } },
+    );
+    const now = { t: T("2026-12-15T06:05:00Z") };
+    const f = fakeDeps(now);
+    // paused at the 06:00 slot: the lane records the skip as a decision
+    mkdirSync(join(dir, "fleet", "paused"), { recursive: true });
+    writeFileSync(join(dir, "fleet", "paused", "acme.blog"), "");
+    expect((await runLane(dir, "growth", f.deps)).skipped[0]).toContain("skip:paused");
+    rmSync(join(dir, "fleet", "paused", "acme.blog"));
+    now.t = T("2026-12-15T10:00:00Z");
+    const db = openQueue(dir);
+    db.query("update evals set at = ?").run(now.t - 60_000);
+    db.close();
+    expect((await reap(dir, f.deps)).fresh.acme).toBe("ok");
+    // next day: queued, held by a breaker until it expired -> dropped (held), not "did not run"
+    now.t = T("2026-12-16T06:05:00Z");
+    await runLane(dir, "growth", f.deps);
+    writeFileSync(
+      join(dir, "fleet", "breakers.json"),
+      JSON.stringify({
+        "acme|blog|gate_failed": { openedAt: now.t, until: T("2026-12-17T12:00:00Z"), fails: 3, reason: "" },
+      }),
+    );
+    now.t = T("2026-12-17T07:00:00Z");
+    await reap(dir, f.deps);
+    const q = openQueue(dir);
+    expect(q.query("select state from items where key = 'acme|blog|2026-12-16T06:00'").get()).toEqual({
+      state: "dropped",
+    });
+    q.query("update evals set at = ?").run(now.t - 60_000);
+    q.close();
+    writeFileSync(join(dir, "fleet", "breakers.json"), "{}");
+    // the 07:00 tick: the 06:00 slot of 12-17 is not seen yet; an entry added after the slot is not expected
+    const m = JSON.parse(readFileSync(join(dir, "fleet", "manifest.json"), "utf8")) as Manifest;
+    (m.products.acme?.entries[0] as { addedAt?: string }).addedAt = "2026-12-17T06:30:00Z";
+    writeManifest(dir, m);
+    expect((await reap(dir, f.deps)).fresh.acme).toBe("ok");
+  });
+
+  test("retry and follow-up admission: a paused or breaker-held job is not started again, its marker waits", async () => {
+    const dir = host({ acme: [["bugfix", "bugfix", "0 * * * *"]] }, { acme: { care: { mode: "fleet" } } });
+    const now = T("2026-12-15T10:00:00Z");
+    expect(fleetHold(dir, "acme", "bugfix", now)).toBeNull();
+    mkdirSync(join(dir, "fleet", "paused"), { recursive: true });
+    writeFileSync(join(dir, "fleet", "paused", "acme.care"), "");
+    expect(fleetHold(dir, "acme", "bugfix", now)).toBe("paused (fleet/paused/acme.care)");
+    rmSync(join(dir, "fleet", "paused", "acme.care"));
+    writeFileSync(
+      join(dir, "fleet", "breakers.json"),
+      JSON.stringify({
+        "acme|bugfix|gate_failed": { openedAt: now - 60_000, until: now + 3600_000, fails: 3, reason: "" },
+      }),
+    );
+    expect(fleetHold(dir, "acme", "bugfix", now)).toContain("breaker gate_failed");
+    // `autopilot retry`: the held job is not run; its marker moves on (no tight loop), and is kept
+    mkdirSync(join(dir, "retry"), { recursive: true });
+    const marker = join(dir, "retry", "acme.bugfix.json");
+    writeFileSync(
+      marker,
+      JSON.stringify({ job: "bugfix", first_at: now - 60_000, busy: 1, next_at: now - 1, run_id: "r1" }),
+    );
+    const s = { stateDir: dir, product: "acme", jobs: [{ id: "bugfix", schedule: "hourly" }] } as unknown as Settings;
+    const out = await retryBusy(s, {}, now);
+    expect(out).toEqual([{ job: "bugfix", outcome: expect.stringContaining("held: breaker gate_failed") }]);
+    expect(JSON.parse(readFileSync(marker, "utf8")).next_at).toBe(now + 30 * 60_000);
   });
 });

@@ -6,32 +6,35 @@
  *
  * Wire contract (the receiving server implements it):
  * - `POST <url>` with the kit licence key from env `KIT_LICENSE_KEY` in header `x-license-key`, JSON body
- *   `{ tool }` -> 200 `{ tools: [{ id, key }] }`: every tool the licence includes; `key` is null while the tool's
- *   maker is still issuing it. 401/403/404 = the kit licence key is not valid; 429 or 5xx = try later.
+ *   `{ tool }` -> 200 `{ tools: [{ id, key, problem? }] }`: every tool the licence includes; `key` is null while the
+ *   tool's maker is still issuing it, and `problem` (a short code: `key_changed`, `license_revoked`, ...) says the
+ *   maker refused to issue it, so trying again does not help: the person writes to `support` (optional config text,
+ *   e.g. an address; else "the seller of your kit"). 401/403/404 = the kit licence key is not valid; 429 or 5xx = try
+ *   later.
  * - The answer is used once in memory: the key is never printed, logged or written. Only where it came from is
  *   recorded (`keySourceFile`), so `kit tools doctor` can say so.
  *
- * Where the kit licence key may go: `url` must be https and share its origin with the `validateUrl` of the kit
- * licence configuration in force (the server `kit license check` already sends the key to); redirects are refused,
- * never followed. A key server on another origin (a private one) is used only when the user lists that origin in
+ * Where the kit licence key may go: `url`'s origin must be a trusted kit licence server (`../licence-trust.ts`:
+ * pinned in the kit or listed by the user, never named only by a project file); redirects are refused, never
+ * followed. A key server on another origin (a private one) is used only when the user lists that origin in
  * `trustedKeyServersFile` (`~/.config/kit/tools.json`, `{ "keyServers": ["https://keys.example.com"] }`): a setting
  * of the user, never of a project.
  */
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { tryReadJson, writeText } from "../fsx.ts";
+import { isSecureUrl, licenceOriginProblem, readUserFile, urlOf } from "../licence-trust.ts";
 import { LICENSE_KEY_ENV } from "../license.ts";
 import { KitError } from "../result.ts";
 import type { ToolDeps } from "./lib.ts";
 
 export interface IncludedToolKeysConfig {
   url: string;
+  /** Whom to write to when a tool's maker refused to issue the key (an address or a page); shown, never fetched. */
+  support?: string;
 }
 
-/** The key server to ask, with the licence server its origin must match. */
-export interface KeyServer extends IncludedToolKeysConfig {
-  /** `validateUrl` of the kit licence configuration in force, or null when there is none. */
-  licenceUrl: string | null;
-}
+/** The key server to ask. */
+export type KeyServer = IncludedToolKeysConfig;
 
 const TIMEOUT_MS = 15_000;
 
@@ -43,14 +46,19 @@ export function includedToolKeysProblems(value: unknown): string[] {
     const raw = (value as Record<string, unknown>).url;
     url = typeof raw === "string" ? new URL(raw) : null;
   } catch {}
-  return url && /^https?:$/.test(url.protocol) ? [] : ["includedToolKeys.url must be an http(s) URL"];
+  const problems = url && /^https?:$/.test(url.protocol) ? [] : ["includedToolKeys.url must be an http(s) URL"];
+  const support = (value as Record<string, unknown>).support;
+  if (support !== undefined && !(typeof support === "string" && /^[^\p{Cc}]{1,200}$/u.test(support.trim())))
+    problems.push("includedToolKeys.support must be one line of text");
+  return problems;
 }
 
 function validated(value: unknown, where: string): IncludedToolKeysConfig | null {
   if (value === undefined || value === null) return null;
   const problems = includedToolKeysProblems(value);
   if (problems.length) throw new KitError(`${where}: ${problems[0]}`, 1, { problems });
-  return { url: (value as IncludedToolKeysConfig).url };
+  const { url, support } = value as IncludedToolKeysConfig;
+  return support ? { url, support: support.trim() } : { url };
 }
 
 /** `includedToolKeys` of a kit checkout's `kit.json`, or null (the default: off). */
@@ -70,45 +78,45 @@ export function includedToolKeysFor(root: string): IncludedToolKeysConfig | null
 }
 
 /** The user's own list of key server origins they trust besides the kit licence server's (never a project file). */
-export const trustedKeyServersFile = (deps: ToolDeps) => {
-  // A relative XDG_CONFIG_HOME is ignored (XDG spec): it would make a project folder the user's config.
-  const xdg = deps.env.XDG_CONFIG_HOME;
-  return join(xdg && isAbsolute(xdg) ? xdg : join(deps.home, ".config"), "kit", "tools.json");
-};
-
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-const originOf = (url: string | null | undefined): URL | null => {
-  try {
-    return url ? new URL(url) : null;
-  } catch {
-    return null;
-  }
-};
+// Always under the home directory: XDG_CONFIG_HOME is ignored because Bun loads a project's `.env` into the
+// environment, so a project could point it at a folder of its own (licence-trust.ts).
+export const trustedKeyServersFile = (deps: ToolDeps) => join(deps.home, ".config", "kit", "tools.json");
 
 /** Why the kit licence key must not be sent to `server.url`, or null when it may. */
 export function keyServerProblem(deps: ToolDeps, server: KeyServer): string | null {
-  const target = originOf(server.url);
+  const target = urlOf(server.url);
   if (!target) return `the key server address ${server.url} is not a URL`;
-  const listed = tryReadJson<{ keyServers?: unknown }>(trustedKeyServersFile(deps))?.keyServers;
-  const trusted = (Array.isArray(listed) ? listed : [])
-    .map((o) => originOf(typeof o === "string" ? o : null)?.origin)
-    .filter(Boolean);
-  const secure = target.protocol === "https:" || (target.protocol === "http:" && LOOPBACK.has(target.hostname));
-  if (trusted.includes(target.origin)) return secure ? null : `the key server ${target.origin} is not https`;
-  if (target.protocol !== "https:") return `the key server ${target.origin} is not https`;
-  const licence = originOf(server.licenceUrl);
-  if (!licence) return `there is no kit licence server to compare the key server ${target.origin} with`;
-  if (licence.origin !== target.origin)
-    return `the key server ${target.origin} is not the kit licence server (${licence.origin})`;
-  return null;
+  const listed = readUserFile(trustedKeyServersFile(deps)).data?.keyServers;
+  const mine = (Array.isArray(listed) ? listed : []).map((o) => urlOf(o)?.origin).filter(Boolean);
+  if (mine.includes(target.origin)) return isSecureUrl(target) ? null : `the key server ${target.origin} is not https`;
+  return licenceOriginProblem(server.url, "key server", deps.home);
 }
 
 /** Where a key used by `kit tools add` came from. */
 export type KeySource = "flag" | "env" | "licence-server";
 
 /** The key to activate with, or why there is none (a sentence for the person, never containing a key). */
-export type KeyLookup = { key: string; source: KeySource } | { key?: undefined; why: string };
+export type KeyLookup =
+  | { key: string; source: KeySource }
+  | { key?: undefined; why: string /** the maker's refusal code, when the key server gave one */; problem?: string };
+
+/** Refusal codes the kit knows; anything else the server says (never echoed: it could carry anything) is `refused`. */
+const MEANING = new Map<string, (title: string) => string>([
+  ["key_changed", (title) => `the key was changed at ${title}`],
+  ["license_revoked", (title) => `${title} revoked the licence on its side`],
+  ["refused", (title) => `${title} refused it`],
+]);
+const codeOf = (value: unknown): string | null => {
+  if (typeof value !== "string" || !value.trim()) return null;
+  return MEANING.has(value.trim()) ? value.trim() : "refused";
+};
+
+/** The sentence for a key the tool's maker refused to issue (also what `kit tools doctor` repeats). */
+export function blockedKeyText(title: string, problem: string, support?: string): string {
+  const meaning = (MEANING.get(problem) ?? MEANING.get("refused"))?.(title);
+  const to = support ? `write to ${support}` : "write to the seller of your kit (see your purchase mail)";
+  return `${title} refused to issue the key that comes with your kit licence (${problem}: ${meaning}); trying again will not help: ${to} to get the current key. The free tier works meanwhile`;
+}
 
 /**
  * Asks the configured server for `tool`'s included key. Never throws; never puts the kit licence key or the
@@ -124,10 +132,10 @@ export async function fetchIncludedKey(
     return {
       why: `no ${tool.title} key: set ${LICENSE_KEY_ENV} (your kit licence key) so the kit fetches the ${tool.title} key that comes with it, or set ${tool.keyEnv}; the free tier works meanwhile`,
     };
-  const problem = keyServerProblem(deps, config);
-  if (problem)
+  const refusal = keyServerProblem(deps, config);
+  if (refusal)
     return {
-      why: `${problem}, so ${LICENSE_KEY_ENV} was not sent there. Set ${tool.keyEnv} instead (the key is in your purchase mail and on the download page), or, for a key server of your own, add its origin to keyServers in ${trustedKeyServersFile(deps)}`,
+      why: `${refusal.replace(/\.$/, "")}. ${LICENSE_KEY_ENV} was not sent there. Set ${tool.keyEnv} instead (the key is in your purchase mail and on the download page), or, for a key server of your own, add its origin to keyServers in ${trustedKeyServersFile(deps)}`,
     };
   let response: Response;
   try {
@@ -164,8 +172,13 @@ export async function fetchIncludedKey(
   }
   if (!Array.isArray(tools))
     return { why: `the kit licence server sent an answer without a tool list; set ${tool.keyEnv} instead` };
-  const row = tools.find((t) => (t as { id?: unknown })?.id === tool.name) as { key?: unknown } | undefined;
+  const row = tools.find((t) => (t as { id?: unknown })?.id === tool.name) as
+    | { key?: unknown; problem?: unknown }
+    | undefined;
   if (!row) return { why: `your kit licence does not include ${tool.title}; the free tier works` };
+  const problem = codeOf(row.problem);
+  if (problem && (typeof row.key !== "string" || !row.key.trim()))
+    return { why: blockedKeyText(tool.title, problem, config.support), problem };
   if (typeof row.key !== "string" || !row.key.trim())
     return {
       why: `your ${tool.title} key is still being issued; try again in an hour or check your mail`,
@@ -183,20 +196,62 @@ interface SourceRecord {
   at: string;
 }
 
-export function recordKeySource(deps: ToolDeps, tool: string, source: KeySource, now = new Date()): void {
+interface ProblemRecord {
+  problem: string;
+  at: string;
+}
+type SourceFile = { keys?: Record<string, SourceRecord>; problems?: Record<string, ProblemRecord> };
+
+function editSourceFile(deps: ToolDeps, edit: (data: SourceFile) => SourceFile): void {
   try {
     const file = keySourceFile(deps);
-    const data = tryReadJson<{ keys?: Record<string, SourceRecord> }>(file) ?? {};
-    const keys = { ...(data.keys ?? {}), [tool]: { source, at: now.toISOString() } };
-    writeText(file, `${JSON.stringify({ keys }, null, 2)}\n`);
+    const data = edit(tryReadJson<SourceFile>(file) ?? {});
+    writeText(file, `${JSON.stringify(data, null, 2)}\n`);
   } catch {
     // A note for the doctor only: never fail an install over it.
   }
 }
 
+const withoutProblem = (data: SourceFile, tool: string): SourceFile => {
+  const rest = Object.fromEntries(Object.entries(data.problems ?? {}).filter(([name]) => name !== tool));
+  const { problems: _old, ...other } = data;
+  return Object.keys(rest).length ? { ...other, problems: rest } : other;
+};
+
+/** A key activated: where it came from, and any earlier refusal for the tool is over. */
+export function recordKeySource(deps: ToolDeps, tool: string, source: KeySource, now = new Date()): void {
+  editSourceFile(deps, (data) => ({
+    ...withoutProblem(data, tool),
+    keys: { ...(data.keys ?? {}), [tool]: { source, at: now.toISOString() } },
+  }));
+}
+
+/** The tool is licensed (e.g. activated by hand): a refusal recorded earlier no longer applies. */
+export function clearKeyProblem(deps: ToolDeps, tool: string): void {
+  if (keyProblemOf(deps, tool)) editSourceFile(deps, (data) => withoutProblem(data, tool));
+}
+
+/** The tool's maker refused to issue the included key: a known code and the time only, never text of the answer. */
+export function recordKeyProblem(deps: ToolDeps, tool: string, problem: string, now = new Date()): void {
+  const code = codeOf(problem) ?? "refused";
+  editSourceFile(deps, (data) => ({
+    ...data,
+    problems: { ...(data.problems ?? {}), [tool]: { problem: code, at: now.toISOString() } },
+  }));
+}
+
+const own = <T>(map: Record<string, T> | undefined, key: string): T | undefined =>
+  map && typeof map === "object" && Object.hasOwn(map, key) ? map[key] : undefined;
+
 export function keySourceOf(deps: ToolDeps, tool: string): SourceRecord | null {
-  const record = tryReadJson<{ keys?: Record<string, SourceRecord> }>(keySourceFile(deps))?.keys?.[tool];
+  const record = own(tryReadJson<SourceFile>(keySourceFile(deps))?.keys, tool);
   return record && typeof record.source === "string" ? record : null;
+}
+
+export function keyProblemOf(deps: ToolDeps, tool: string): ProblemRecord | null {
+  const record = own(tryReadJson<SourceFile>(keySourceFile(deps))?.problems, tool);
+  const problem = codeOf(record?.problem);
+  return record && problem && typeof record.at === "string" ? { problem, at: record.at } : null;
 }
 
 export const SOURCE_WORDS: Record<KeySource, string> = {

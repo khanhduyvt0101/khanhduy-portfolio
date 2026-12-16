@@ -19,7 +19,7 @@ autopilot: {
 | `{model}`, `{effort}` | model and reasoning effort; empty = the CLI's default |
 | `{toolsets}` (lean default `terminal,file`) | Codex's own shell and patch tools; `web` adds live web search |
 | `{profile}` | a Codex config profile (`--profile`); without one the user's config is not loaded (no MCP servers or connectors from it) |
-| sandbox | `workspace-write` with network on, writes limited to the worktree and its git dirs (a linked worktree keeps its index under the common dir's `worktrees/<name>`); no approval asks (`approval_policy="never"`); `KIT_CODEX_SANDBOX` overrides the mode (any other mode gets no network flag) |
+| sandbox | `workspace-write` with network on, writes limited to the worktree and its git dirs (a linked worktree keeps its index under the common dir's `worktrees/<name>`); no approval asks (`approval_policy="never"`); `KIT_CODEX_SANDBOX` overrides the mode (any other mode gets no network flag), for operator runs only: a run whose `KIT_RUN_PROFILE` is `contained` or `reader` (standard `security.md`) never gets more than `workspace-write` and loads no user config, a reader without network, unless the runner started it inside an OS sandbox (`KIT_RUN_SANDBOXED=1`); an unknown profile exits 78 |
 | `{max_turns}`, `{max_budget_usd}` | no Codex flag: the runner's `timeoutMin` bounds the session; `dailyBudgetUsd` still caps the product |
 
 Usage: `turns` = completed items (commands, edits, messages; not model calls), `input_tokens` includes the cached

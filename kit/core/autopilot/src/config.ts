@@ -62,6 +62,18 @@ const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
     merge: "auto",
     deploy: false,
   },
+  // Daily security scan (`prompts/security.md`, `gates.md` "Security scan"): the precheck scans and reports without
+  // tokens; an agent opens only to apply a same major.minor fix of a vulnerable dependency, through the normal gate.
+  security: {
+    schedule: "daily 05:20",
+    effort: "low",
+    maxTurns: 80,
+    maxBudgetUsd: 3,
+    timeoutMin: 90,
+    merge: "auto",
+    deploy: true,
+    precheck: "bun kit/core/autopilot/src/security/precheck.ts",
+  },
   // Daily intake of user reports (`support.md`): runs only when the precheck sees a real user's report waiting.
   support: {
     effort: "medium",
@@ -146,7 +158,7 @@ export function prDefaults(moduleDir: string): { open: string; merge: string } {
   const forge = `bun ${shellQuote(resolve(moduleDir, "..", "cli", "src", "main.ts"))} forge`;
   return {
     open: `${forge} pr create --base {base} --head {branch} --title {title} --body-file {body_file}`,
-    merge: `${forge} pr merge {url} {strategy} --delete-branch`,
+    merge: `${forge} pr merge {url} {strategy} --delete-branch --head-sha {head}`,
   };
 }
 
@@ -157,6 +169,20 @@ const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
  * else (no browser, web, memory, skills, messaging). Every enabled tool's schema is re-sent with each turn.
  */
 export const LEAN_TOOLSETS: readonly string[] = ["terminal", "file"];
+
+/**
+ * Public host names a boxed session of the kind reaches by default (standard `security.md` rule 15): web research
+ * kinds whose inputs hold no private user data. Everything else: none unless the job lists them.
+ */
+const SANDBOX_HOSTS: Partial<Record<JobKind, string[]>> = { growth: ["*"], blog: ["*"] };
+
+/** A job's `sandbox.hosts`, checked: `*`, `*.<name>` or a DNS name; anything else is a config error. */
+function sandboxHosts(id: string, hosts: readonly string[]): string[] {
+  for (const h of hosts)
+    if (!(h === "*" || /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h)))
+      throw new Error(`autopilot job ${id}: sandbox.hosts entry ${JSON.stringify(h)} is not *, *.<name> or a name`);
+  return [...new Set(hosts)];
+}
 
 export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string[] = LEAN_TOOLSETS): Job {
   const j: JobConfig = typeof input === "string" ? { id: input, kind: input } : input;
@@ -178,6 +204,8 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     throw new Error(
       `autopilot job ${j.id}: lane ${d.lane} is not one of care, release, growth, custom, digest, platform`,
     );
+  if (d.profile !== undefined && d.profile !== "contained" && d.profile !== "reader")
+    throw new Error(`autopilot job ${j.id}: profile must be contained or reader (a job can only ask for less power)`);
   if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
     throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
@@ -202,8 +230,11 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     toolsets: [...(d.toolsets ?? toolsets)],
     advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
-    protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths })],
+    protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths, inputs: d.inputs })],
+    sandbox: { hosts: sandboxHosts(j.id, d.sandbox?.hosts ?? SANDBOX_HOSTS[j.kind] ?? []) },
     ...(d.lane ? { lane: d.lane } : {}),
+    ...(d.inputs?.length ? { inputs: [...d.inputs] } : {}),
+    ...(d.profile ? { profile: d.profile } : {}),
   };
 }
 
@@ -283,6 +314,7 @@ export function resolveSettings(
     jobs,
     agent: {
       command: a.agent?.command ?? env.KIT_AUTOPILOT_AGENT ?? null,
+      contained: a.agent?.contained ?? hostSetting("KIT_AGENT_CONTAINED", env) ?? null,
       env: a.agent?.env ?? {},
       profile: a.agent?.profile ?? env.KIT_AGENT_PROFILE ?? null,
       toolsets: [...toolsets],
@@ -349,6 +381,14 @@ export function resolveSettings(
           }
         : null,
     blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
+    security: {
+      canaryFiles: [
+        ...(a.security?.canaryFiles ?? []),
+        ...(hostSetting("KIT_CANARY_FILES", env) ?? "").split(":").filter(Boolean),
+      ],
+      secondCheck: a.security?.secondCheck ?? (hostSetting("KIT_SECOND_CHECK", env) || null),
+      treeEnv: a.security?.treeEnv ?? [],
+    },
     advisor: advisorOf(env),
     ...(a.fleet ? { fleet: a.fleet } : {}),
   };

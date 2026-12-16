@@ -18,7 +18,8 @@ create table if not exists runs (
   cache_read_tokens integer not null default 0, cache_write_tokens integer not null default 0,
   cost_usd real not null default 0, pr_url text, issues text not null default '[]',
   phases text not null default '{}', summary text not null default '', action text not null default '',
-  handoff text not null default ''
+  handoff text not null default '',
+  trust text not null default ''
 );
 create index if not exists runs_started on runs (started_at);
 create table if not exists outbox (
@@ -56,12 +57,14 @@ const COLS = [
   "summary",
   "action",
   "handoff",
+  "trust",
 ] as const;
 
-type Row = Omit<RunRecord, "issues" | "phases" | "handoff" | "followup"> & {
+type Row = Omit<RunRecord, "issues" | "phases" | "handoff" | "trust" | "followup"> & {
   issues: string;
   phases: string;
   handoff: string;
+  trust: string;
 };
 export interface OutboxRow {
   id: string;
@@ -104,14 +107,16 @@ export class Ledger {
     this.db.exec(SCHEMA);
     // `handoff` came later (self-handling): add it to a ledger made by an older runner. Older runners on the same
     // machine name their columns, so the extra column with a default does not bother them.
+    // `trust` came with the decision layer (standard `security.md`) the same way.
     const cols = this.db.query<{ name: string }, []>("pragma table_info(runs)").all();
-    if (!cols.some((c) => c.name === "handoff")) {
-      try {
-        this.db.exec("alter table runs add column handoff text not null default ''");
-      } catch (e) {
-        if (!/duplicate column/i.test(String(e))) throw e;
+    for (const col of ["handoff", "trust"])
+      if (!cols.some((c) => c.name === col)) {
+        try {
+          this.db.exec(`alter table runs add column ${col} text not null default ''`);
+        } catch (e) {
+          if (!/duplicate column/i.test(String(e))) throw e;
+        }
       }
-    }
   }
 
   static open(stateDir: string): Ledger {
@@ -126,6 +131,7 @@ export class Ledger {
       issues: JSON.stringify(r.issues),
       phases: JSON.stringify(r.phases),
       handoff: r.handoff ?? "",
+      trust: r.trust ?? "",
     };
     const set = COLS.filter((c) => c !== "run_id" && c !== "started_at")
       .map((c) => `${c} = excluded.${c}`)

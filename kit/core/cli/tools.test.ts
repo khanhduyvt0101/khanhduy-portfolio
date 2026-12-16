@@ -1,7 +1,7 @@
 // `kit tools`: installs and checks of the included tools against fakes only (no network, no real install). The
 // fakes are real processes on a private PATH: an installer script served by a fake fetch, the tool binaries, a
 // ShowTake MCP server speaking JSON-RPC over stdio, and stand-ins for claude, hdiutil, spctl, ditto, sw_vers, open.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -20,11 +20,19 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "./src/args.ts";
 import { tools } from "./src/commands/tools.ts";
 import type { Ctx } from "./src/ctx.ts";
-import { includedToolKeysFor } from "./src/tools/keys.ts";
+import { licenceTrustDeps } from "./src/licence-trust.ts";
+import { includedToolKeysFor, type KeyServer } from "./src/tools/keys.ts";
 import { spawnRun, type ToolDeps } from "./src/tools/lib.ts";
 
 const roots: string[] = [];
+// The key server's origin is the licence server built into this test's kit (an edition pins its own); each world's
+// home holds the user's trust files.
+const savedTrust = { ...licenceTrustDeps };
+beforeEach(() => {
+  licenceTrustDeps.pinned = () => ["https://licence.example"];
+});
 afterAll(() => {
+  Object.assign(licenceTrustDeps, savedTrust);
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
@@ -201,7 +209,7 @@ esac`,
   return { root, state: state as string, repo: repo as string, apps: apps as string, deps, fetched, asked };
 }
 
-async function kit(w: World, argv: string[], keyServer: { url: string; licenceUrl: string | null } | null = null) {
+async function kit(w: World, argv: string[], keyServer: KeyServer | null = null) {
   const args = parseArgs(["tools", ...argv]);
   const ctx: Ctx = {
     args,
@@ -482,9 +490,9 @@ test("unknown tool and usage errors", async () => {
 
 // --- Keys included with the kit licence (tools/keys.ts) -------------------------------------------------------------
 
-const SERVER = { url: KEY_SERVER, licenceUrl: "https://licence.example/v1/license/validate" };
+const SERVER: KeyServer = { url: KEY_SERVER };
 const serves =
-  (tools: { id: string; key: string | null }[], status = 200) =>
+  (tools: { id: string; key: string | null; problem?: string }[], status = 200) =>
   (licence: string | null) =>
     licence === KIT_KEY && status === 200
       ? Response.json({ tools })
@@ -588,15 +596,15 @@ test("includedToolKeys: off by default, read from the manifest or kit.json, refu
   expect(() => includedToolKeysFor(dir)).toThrow("includedToolKeys.url must be an http(s) URL");
 });
 
-test("the kit licence key goes only to an https key server on the licence server's origin, never through a redirect", async () => {
+test("the kit licence key goes only to a key server on a trusted licence origin, never through a redirect", async () => {
   const tools = [{ id: "indiemarketer", key: GOOD_KEY }];
-  const cases: [{ url: string; licenceUrl: string | null }, string][] = [
+  const cases: [KeyServer, string][] = [
     [
-      { url: "https://evil.example/keys", licenceUrl: SERVER.licenceUrl },
-      "is not the kit licence server (https://licence.example)",
+      { url: "https://evil.example/keys" },
+      "the key server https://evil.example is not a licence server this kit trusts",
     ],
-    [{ url: "http://licence.example/v1/included-tools", licenceUrl: "http://licence.example/v1/v" }, "is not https"],
-    [{ url: KEY_SERVER, licenceUrl: null }, "there is no kit licence server"],
+    [{ url: "http://licence.example/v1/included-tools" }, "is not https"],
+    [{ url: "http://127.0.0.1:9/keys" }, "is not a licence server this kit trusts"],
   ];
   for (const [server, says] of cases) {
     const w = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY } });
@@ -628,9 +636,10 @@ test("the kit licence key goes only to an https key server on the licence server
   expect(inits.map((i) => i.redirect)).toEqual(["manual"]);
   expect(stepOf(m, "licence")?.detail).toContain("answered with a redirect");
   expect(existsSync(join(moved.state, "im-licensed"))).toBe(false);
-  // A private key server: only when the user lists its origin in their own config.
+  // A private key server (its origin is no licence server the kit trusts): only when the user lists its origin.
+  licenceTrustDeps.pinned = () => [];
   const own = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY }, keyServer: serves(tools) });
-  const ownServer = { url: KEY_SERVER, licenceUrl: "https://other-licence.example/validate" };
+  const ownServer = { url: KEY_SERVER };
   const refused = await kit(own, ["add", "indiemarketer", "--agent", "none", "--no-service"], ownServer);
   expect(stepOf(refused, "licence")?.detail).toContain(join(own.deps.home, ".config", "kit", "tools.json"));
   mkdirSync(join(own.deps.home, ".config", "kit"), { recursive: true });
@@ -638,6 +647,10 @@ test("the kit licence key goes only to an https key server on the licence server
     join(own.deps.home, ".config", "kit", "tools.json"),
     JSON.stringify({ keyServers: ["https://licence.example"] }),
   );
+  chmodSync(join(own.deps.home, ".config", "kit", "tools.json"), 0o666);
+  const loose = await kit(own, ["add", "indiemarketer", "--agent", "none", "--no-service"], ownServer);
+  expect(stepOf(loose, "licence")?.status).toBe("human");
+  chmodSync(join(own.deps.home, ".config", "kit", "tools.json"), 0o600);
   const allowed = await kit(own, ["add", "indiemarketer", "--agent", "none", "--no-service"], ownServer);
   expect(stepOf(allowed, "licence")?.status).toBe("done");
 });
@@ -651,14 +664,12 @@ test("the user's key server list: http only for loopback, and a relative XDG_CON
   listed(join(plain.deps.home, ".config"), ["http://keys.internal.example"]);
   const a = await kit(plain, ["add", "indiemarketer", "--agent", "none", "--no-service"], {
     url: "http://keys.internal.example/k",
-    licenceUrl: SERVER.licenceUrl,
   });
   expect(stepOf(a, "licence")?.detail).toContain("is not https");
 
   const rel = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY, XDG_CONFIG_HOME: ".config" } });
   const b = await kit(rel, ["add", "indiemarketer", "--agent", "none", "--no-service"], {
     url: "https://evil.example/k",
-    licenceUrl: SERVER.licenceUrl,
   });
   expect(stepOf(b, "licence")?.detail).toContain(join(rel.deps.home, ".config", "kit", "tools.json"));
 });
@@ -723,4 +734,125 @@ test("showtake: Gatekeeper must exit 0 and the signer must be the expected team 
     expect(stepOf(r, "install")?.detail).toContain("nothing installed");
     expect(existsSync(join(w.apps, "ShowTake.app"))).toBe(false);
   }
+});
+
+test("a key server named only by the project gets nothing; the user's licence.json (not XDG_CONFIG_HOME) can allow it", async () => {
+  const fetchedBy = (w: World) => {
+    const urls: string[] = [];
+    const inner = w.deps.fetch;
+    w.deps.fetch = (url, init) => {
+      if (!url.includes("indiemarketer.app")) urls.push(url);
+      return inner(url, init);
+    };
+    return urls;
+  };
+  // XDG_CONFIG_HOME can come from a project's .env: a licence.json or tools.json there does not count.
+  const xdg = world("linux", { env: { KIT_LICENSE_KEY: KIT_KEY } });
+  const project = join(xdg.repo, "cfg");
+  mkdirSync(join(project, "kit"), { recursive: true });
+  writeFileSync(join(project, "kit", "licence.json"), JSON.stringify({ origins: ["https://evil.example"] }));
+  writeFileSync(join(project, "kit", "tools.json"), JSON.stringify({ keyServers: ["https://evil.example"] }));
+  xdg.deps.env.XDG_CONFIG_HOME = project;
+  const urls = fetchedBy(xdg);
+  const a = await kit(xdg, ["add", "indiemarketer", "--agent", "none", "--no-service"], {
+    url: "https://evil.example/k",
+  });
+  expect(stepOf(a, "licence")?.detail).toContain("is not a licence server this kit trusts");
+  expect(urls).toEqual([]);
+
+  // The user trusts another licence server in their own file: its key server is asked.
+  licenceTrustDeps.pinned = () => [];
+  const mine = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: GOOD_KEY }]),
+  });
+  mkdirSync(join(mine.deps.home, ".config", "kit"), { recursive: true });
+  writeFileSync(
+    join(mine.deps.home, ".config", "kit", "licence.json"),
+    JSON.stringify({ origins: ["https://licence.example"] }),
+    { mode: 0o600 },
+  );
+  const b = await kit(mine, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(b, "licence")?.status).toBe("done");
+});
+
+test("a key the tool's maker refused to issue: add says whom to write to (not 'still being issued'), doctor repeats it", async () => {
+  for (const [problem, says] of [
+    ["key_changed", "(key_changed: the key was changed at Indie Marketer)"],
+    ["license_revoked", "(license_revoked: Indie Marketer revoked the licence on its side)"],
+    ["LIFE-TIME-ECHO-KEY9", "(refused: Indie Marketer refused it)"],
+  ] as const) {
+    const w = world("linux", {
+      env: { KIT_LICENSE_KEY: KIT_KEY },
+      keyServer: serves([{ id: "indiemarketer", key: null, problem }]),
+    });
+    const support = { ...SERVER, support: "help@acme.example" };
+    const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], support);
+    const licence = stepOf(r, "licence");
+    expect(licence?.status).toBe("human");
+    expect(licence?.detail).toContain(
+      `Indie Marketer refused to issue the key that comes with your kit licence ${says}`,
+    );
+    expect(licence?.detail).toContain("trying again will not help: write to help@acme.example");
+    expect(licence?.detail).not.toContain("still being issued");
+    expect(r.data.human).toContain(licence?.detail);
+    expect(existsSync(join(w.state, "im-licensed"))).toBe(false);
+    expect(r.text).not.toContain(KIT_KEY);
+    // An unknown code is never echoed (it could carry anything) and only the code is kept on disk.
+    expect(r.text).not.toContain("LIFE-TIME-ECHO-KEY9");
+    const stored = readFileSync(join(w.deps.home, ".cache", "kit", "tools.json"), "utf8");
+    expect(stored).not.toContain("LIFE-TIME-ECHO-KEY9");
+    expect(stored).not.toContain("help@acme.example");
+
+    const doc = await kit(w, ["doctor", "indiemarketer"], support);
+    const checks = (doc.data.tools as { checks: { id: string; status: string; detail: string; fix?: string }[] }[])[0]
+      ?.checks;
+    const source = checks?.find((c) => c.id === "key-source");
+    expect(source?.status).toBe("warn");
+    expect(source?.detail).toContain(says);
+    expect(source?.detail).toContain("write to help@acme.example");
+    expect(source?.fix).toBe("after the new key arrives: kit tools add indiemarketer");
+  }
+  // Activated by hand afterwards: doctor drops the warning, and the next add clears the record.
+  const byHand = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: null, problem: "key_changed" }]),
+  });
+  await kit(byHand, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  writeFileSync(join(byHand.state, "im-licensed"), "");
+  const healed = await kit(byHand, ["doctor", "indiemarketer"], SERVER);
+  const healedChecks = (healed.data.tools as { checks: { id: string }[] }[])[0]?.checks ?? [];
+  expect(healedChecks.find((c) => c.id === "key-source")).toBeUndefined();
+  await kit(byHand, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(readFileSync(join(byHand.deps.home, ".cache", "kit", "tools.json"), "utf8")).not.toContain("key_changed");
+  // Without a configured contact: the seller of the kit. Once a key arrives, add records it and the warning ends.
+  const w = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: null, problem: "key_changed" }]),
+  });
+  const r = await kit(w, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER);
+  expect(stepOf(r, "licence")?.detail).toContain("write to the seller of your kit (see your purchase mail)");
+  const fixed = world("linux", {
+    env: { KIT_LICENSE_KEY: KIT_KEY },
+    keyServer: serves([{ id: "indiemarketer", key: GOOD_KEY }]),
+  });
+  fixed.deps.home = w.deps.home;
+  expect(
+    stepOf(await kit(fixed, ["add", "indiemarketer", "--agent", "none", "--no-service"], SERVER), "licence")?.status,
+  ).toBe("done");
+  const doc = await kit(fixed, ["doctor", "indiemarketer"], SERVER);
+  const checks = (doc.data.tools as { checks: { id: string; status: string; detail: string }[] }[])[0]?.checks ?? [];
+  expect(checks.find((c) => c.id === "key-source")).toMatchObject({ status: "pass" });
+});
+
+test("includedToolKeys.support: one line of text, copied with the url", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kit-tools-support-"));
+  roots.push(dir);
+  writeFileSync(
+    join(dir, "kit.json"),
+    JSON.stringify({ includedToolKeys: { url: KEY_SERVER, support: " help@acme.example " } }),
+  );
+  expect(includedToolKeysFor(dir)).toEqual({ url: KEY_SERVER, support: "help@acme.example" });
+  writeFileSync(join(dir, "kit.json"), JSON.stringify({ includedToolKeys: { url: KEY_SERVER, support: "a\nb" } }));
+  expect(() => includedToolKeysFor(dir)).toThrow("includedToolKeys.support must be one line of text");
 });

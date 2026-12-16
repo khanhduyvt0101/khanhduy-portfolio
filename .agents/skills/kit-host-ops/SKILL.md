@@ -33,7 +33,10 @@ release.
    `backup.ship`) uses the same command.
 5. Forge: the company's Forgejo from `infra/forgejo/` (skill `kit-forge`, `standards/forge.md`): `install.sh`,
    `install.sh --check` clean, uptime and backup monitors in watch, a restore drill passed.
-6. Model retirement: one weekly no-LLM job in the platform repo (standard rule 10) reads the AI vendors' retirement
+6. Hardening: the kit's `host-security` module (`kit/services/host-security/README.md`): `install --dry-run`, install in
+   `observe`, NEW ssh session, `confirm`; after a clean day of `--check`, `enforce` the same way. Set
+   `KIT_HOST_SECURITY_CHECK` (host.env) so the daily `security` job reports drift.
+7. Model retirement: one weekly no-LLM job in the platform repo (standard rule 10) reads the AI vendors' retirement
    pages and their per-model usage metrics for every company project (last two weeks) and reports only models
    retiring within 60 days. Dates that came only by vendor mail go in a small file next to the job. Before switching
    a product to the named successor, make one real call on the product's exact API: a successor can exist on one

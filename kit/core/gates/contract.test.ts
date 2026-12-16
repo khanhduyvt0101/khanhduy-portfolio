@@ -280,6 +280,41 @@ test("gates contract: --affected, an unaffected dependency never skips an affect
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("gates contract: --affected, an unaffected dependency whose outputs are missing (fresh checkout) runs for its dependent", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-gates-affected-outputs-"));
+  try {
+    for (const dir of ["app", "types", "docs"]) mkdirSync(join(root, dir));
+    for (const f of ["app/a.ts", "types/t.json", "docs/d.md"]) writeFileSync(join(root, f), "x");
+    // small Bun scripts: the same on every platform shell
+    const fs = 'import { existsSync, mkdirSync, writeFileSync } from "node:fs";\n';
+    writeFileSync(
+      join(root, "gen.ts"),
+      `${fs}mkdirSync("gen", { recursive: true });\nwriteFileSync("gen/t.d.ts", "t");\n`,
+    );
+    writeFileSync(join(root, "check.ts"), `${fs}process.exit(existsSync("gen/t.d.ts") ? 0 : 2);\n`);
+    const steps: ResolvedStep[] = [
+      // generated, ignored types: only its own inputs make it affected, the typecheck reads what it writes
+      { id: "types", run: "bun gen.ts", cwd: ".", inputs: ["types/**"], outputs: ["gen/t.d.ts"], from: "full" },
+      { id: "typecheck", run: "bun check.ts", cwd: ".", inputs: ["app/**"], after: ["types"], from: "full" },
+      { id: "docs", run: "exit 0", cwd: ".", inputs: ["docs/**"], after: ["types"], from: "full" },
+    ];
+    const run = (changed: string[]) =>
+      runGate({ root, gate: "full", steps, files: listFiles(root), changed, useCache: false, jobs: 1, hosts: null });
+    const line = (o: Awaited<ReturnType<typeof run>>) =>
+      o.results.map((r) => `${r.id}=${r.status}${r.reason ? `:${r.reason}` : ""}`);
+    // no output yet: the affected typecheck needs it, so the types step runs
+    expect(line(await run(["app/a.ts"]))).toEqual(["types=ok", "typecheck=ok", "docs=skipped:unaffected"]);
+    // the output is there now: nothing to do for it again
+    expect(line(await run(["app/a.ts"]))).toEqual([
+      "types=skipped:unaffected",
+      "typecheck=ok",
+      "docs=skipped:unaffected",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("gates contract: a git submodule (a listed directory) is keyed by its checked-out commit, not read", () => {
   const root = mkdtempSync(join(tmpdir(), "kit-gates-sub-"));
   const git = (cwd: string, ...args: string[]) =>

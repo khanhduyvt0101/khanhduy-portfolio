@@ -22,6 +22,7 @@ const JOB_KINDS = [
   "insights",
   "growth",
   "keywords",
+  "security",
   "support",
   "kit-update",
   "extended",

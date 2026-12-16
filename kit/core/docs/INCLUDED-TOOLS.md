@@ -57,12 +57,16 @@ The kit takes, in this order: `--key-stdin` (the key on stdin), `INDIEMARKETER_L
 names a key server (`includedToolKeys: { url }`), the tool's key that came with the kit licence: `add` asks that
 server with `KIT_LICENSE_KEY`, only when the tool is not licensed yet. So with `KIT_LICENSE_KEY` set, `kit tools add
 <name>` needs no key at all. A key the server has not issued yet is said plainly ("still being issued; try again in
-an hour or check your mail").
+an hour or check your mail"). When the tool's maker refused to issue it (the server answers `problem`, e.g.
+`key_changed` or `license_revoked`), `add` says so and whom to write to (`includedToolKeys.support`, else the kit
+seller), since trying again does not help; `kit tools doctor` shows the same until an `add` gets a key.
 
-- The kit licence key goes only to an https key server on the same origin as the kit licence server
-  (`license.validateUrl`), and a redirect is refused, never followed. A key server of your own on another origin is
-  used only when you list its origin in `~/.config/kit/tools.json` (`{ "keyServers": ["https://keys.example.com"] }`;
-  https, or http on loopback only): a setting of the user, never of a project.
+- The kit licence key goes only to a key server whose origin is a trusted kit licence server: built into the kit
+  (an edition pins its own) or listed in `~/.config/kit/licence.json` (`kit license check`, exit 14 otherwise), never
+  one named only by a project's `kit.json` or manifest; a redirect is refused, never followed. A key server of your
+  own on another origin is used only when you list its origin in `~/.config/kit/tools.json` (`{ "keyServers":
+  ["https://keys.example.com"] }`; https, or http on loopback only): a setting of the user, never of a project. Both
+  files are read from the home directory only (`XDG_CONFIG_HOME` can come from a project's `.env`).
 - A tool key reaches the tool on stdin (or its own environment variable for that one process), not on a command
   line; only an older Indie Marketer server whose help shows neither gets it as an argument, and `add` says to
   update it (a server whose help does not answer gets no key: the owner runs `activate --key-stdin`). Installers and other helpers the kit runs get an environment without `KIT_LICENSE_KEY` or any

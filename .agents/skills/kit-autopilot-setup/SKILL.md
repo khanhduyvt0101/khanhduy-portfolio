@@ -25,6 +25,24 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
 - Config holds env names and file paths only. No token, key or secret value in `kit.config.ts`.
 - Times in `schedule` are UTC. Commands of the agent host: read their current docs first. The git host is reached
   only through `kit forge` (GitHub or Forgejo, picked from the repo's origin).
+- Decision layer (`security.md`): the runner decides each run's trust from what it reads and picks its profile; a
+  run fed by outsiders' text merges only clean and its asks never get the operator session. Never widen a job's
+  `inputs` or `protectedPaths: []` to get a merge through; a held PR (`held: decision deny`) is fixed on its PR.
+  Such a run's gate sees allow-listed variables only: a gate step that needs another (never a token) is named in
+  `autopilot.security.treeEnv`; a custom `pr.open`/`pr.merge` names `{branch}`/`{url}` (it runs outside the worktree)
+  and a custom `pr.merge` passes `{head}` (the decided sha) to the forge.
+  Reader sessions (support research) run only in the OS sandbox: on the host set `KIT_SANDBOX_RELAY` (the model
+  credential file) and `KIT_AGENT_CONTAINED` (a Claude Code or Codex driver), run the runner as root, and check with
+  `autopilot sandbox check`; `sandbox_unavailable` / `no_contained_host` runs mean one of those is missing.
+  Untrusted coding runs (bugfix, feature, ...) run in the same sandbox, gate and fix rounds included, for the kinds
+  in host `KIT_SANDBOX_KINDS` (`*` = all; security.md rule 13): list a kind only after `autopilot sandbox check` is
+  ok and its gate passes on the base in the box (no network there: device lanes, dependency changes and
+  `merge: controller` jobs end held on their PR).
+  An untrusted change merges only after a second check: `autopilot.security.secondCheck` (a command) or, unset, a
+  reader review in that sandbox (needs `KIT_AGENT_CONTAINED` + relay); with neither, every such PR is held. Without the
+  sandbox, a tool-less model call works as the command: `bun kit/core/autopilot/scripts/second-check.ts --diff
+  {diff_file} --model <id> --key-env <NAME>` (the key only in the runner's environment). Its
+  secret scan needs the pinned gitleaks on the host (`bun kit/core/gates/src/security/tools.ts install`).
 
 ## Steps
 
@@ -57,7 +75,7 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
    ```ts
    { id: "bugfix", kind: "bugfix", schedule: "13 */6 * * *", maxTurns: 100, timeoutMin: 60 }
    ```
-   - `kind`: `bugfix`, `feature`, `release`, `blog`, `insights`, `growth`, `keywords`, `support`, `kit-update`, `extended` or `custom`.
+   - `kind`: `bugfix`, `feature`, `release`, `blog`, `insights`, `growth`, `keywords`, `security`, `support`, `kit-update`, `extended` or `custom`.
      `support`: daily user-report intake behind its own precheck (skill `kit-support`).
    - `schedule`: `daily HH:MM`, `weekly <day> HH:MM`, `hourly :MM`, `every <n>m` or a cron expression.
      Off-round minutes; spread jobs so that fewer overlap than the host's parallel-job limit and
@@ -70,7 +88,7 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
      runner uses `KIT_HOST_CAPS` (or `autopilot.hostCaps`) when set, else the same detection as `kit gate`; a
      machine without one skips the job.
    - `merge`: `pr`, `auto` or `none`. Unset = the kind's default (`auto` + deploy for `bugfix`, `feature`,
-     `release`, `blog`, `support`, `keywords`, `growth` (no deploy); `none` for `insights`, `extended`; `pr` for `kit-update`, `custom`). Keep the
+     `release`, `blog`, `support`, `security`, `keywords`, `growth` (no deploy); `none` for `insights`, `extended`; `pr` for `kit-update`, `custom`). Keep the
      default; set `pr` only where the owner wants to review (money, pricing) (`autopilot.md` rule 12). Outage path: see
      "Urgent issues: fix at once" below (rule 14; it replaces any separate urgent-issue dispatcher, which must be
      turned off for the product). `deploy: true` only with

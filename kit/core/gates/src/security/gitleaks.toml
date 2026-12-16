@@ -1,0 +1,11 @@
+# Default secret-scan rules of the Kit's security check and daily job, used when the repo has no .gitleaks.toml of
+# its own: gitleaks' built-in rules, minus the vendored Kit (`kit/`), which the Kit's own gate scans (its tests hold
+# fake keys). A repo's own .gitleaks.toml replaces this file (add `[extend] useDefault = true` to keep the rules).
+title = "kit default"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "vendored Kit: scanned in the Kit repo"
+paths = ['''^kit/''']

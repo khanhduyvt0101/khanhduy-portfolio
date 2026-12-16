@@ -209,7 +209,13 @@ describe("follow-up work list", () => {
     const ledger = Ledger.open(s.stateDir);
     try {
       // rule 18: only signal jobs (bugfix, support, release, a person's adhoc hand-off) get agent tasks
-      const legacy = rec({ job: "insights", kind: "support", action: "Operator restores the Watch read token" });
+      // lineage (standard `security.md`): these asks come from runs of internal trust; tainted asks: trust.test.ts
+      const legacy = rec({
+        job: "insights",
+        kind: "support",
+        action: "Operator restores the Watch read token",
+        trust: "internal",
+      });
       const legacyOwner = rec({ job: "support", kind: "support", action: "needs: owner(money) refund R-1?" });
       const retry = rec({
         job: "release",
@@ -225,7 +231,14 @@ describe("follow-up work list", () => {
         outcome: "deploy_failed",
         handoff: "followup",
       });
-      const op = rec({ job: "triage", kind: "bugfix", outcome: "released", action: "grant MCP", handoff: "followup" });
+      const op = rec({
+        job: "triage",
+        kind: "bugfix",
+        outcome: "released",
+        action: "grant MCP",
+        handoff: "followup",
+        trust: "internal",
+      });
       const old = rec({ job: "web", kind: "custom", status: "failed", outcome: "gate_failed", handoff: "followup" });
       const newer = rec({ job: "web", kind: "custom", status: "ok", outcome: "merged" });
       const closed = rec({ job: "x", kind: "custom", outcome: "released", action: "do y", handoff: "followup" });
@@ -297,6 +310,7 @@ describe("follow-up work list", () => {
         outcome: "released",
         action: "verify the blog after the stable release",
         handoff: "followup",
+        trust: "internal", // lineage: an internal run's ask (tainted asks: trust.test.ts)
       });
       ledger.upsertRun(ask);
       const [task] = openTasks(ledger, s).tasks;

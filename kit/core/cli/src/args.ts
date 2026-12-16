@@ -126,7 +126,7 @@ export const COMMANDS: CommandSpec[] = [
     name: "license",
     usage: "kit license check | notice [--write]",
     summary:
-      "Off unless kit.json / the manifest configures a licence: check the key in KIT_LICENSE_KEY (exit 10 no key, 11 not valid, 12 licence file of another order, 13 server unreachable and nothing cached); notice: the configured notice blocks of a kit checkout",
+      "Off unless kit.json / the manifest configures a licence: check the key in KIT_LICENSE_KEY (exit 10 no key, 11 not valid, 12 licence file of another order, 13 server unreachable and nothing cached, 14 licence server not trusted: only origins built into the kit or listed in ~/.config/kit/licence.json get the key); notice: the configured notice blocks of a kit checkout",
     options: [flag("--write", "notice: write the blocks instead of only checking them")],
   },
   {

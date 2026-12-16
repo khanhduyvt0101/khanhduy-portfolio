@@ -51,9 +51,12 @@ export function screenCommand(env: Record<string, string | undefined>): string[]
   return v ? v.split(/\s+/) : null;
 }
 
-export type Screened = { flagged: boolean; labels: string[] };
+export type Screened = { flagged: boolean; labels: string[]; unscreened?: boolean };
 
-/** Rules, then the host command (its errors never flag: the rules already ran). */
+/**
+ * Rules, then the host command. A judge that cannot answer (any exit but 0/3, a timeout, no start) leaves the text
+ * `unscreened`: the caller keeps it away from a session until a later screen answers (fail closed).
+ */
 export async function screenText(
   text: string,
   env: Record<string, string | undefined>,
@@ -61,6 +64,7 @@ export async function screenText(
 ): Promise<Screened> {
   const labels = screenRules(text);
   const cmd = screenCommand(env);
+  let unscreened = false;
   if (cmd) {
     try {
       const p = Bun.spawn([...cmd, product], { stdin: new Blob([text]), stdout: "pipe", stderr: "ignore" });
@@ -69,9 +73,10 @@ export async function screenText(
       const code = await p.exited;
       clearTimeout(timer);
       if (code === 3) labels.push(`judge:${out.split(/\s+/)[0] || "flagged"}`);
+      else if (code !== 0) unscreened = true;
     } catch {
-      // not screened by the judge: the rules decide
+      unscreened = true;
     }
   }
-  return { flagged: labels.length > 0, labels };
+  return { flagged: labels.length > 0, labels, ...(unscreened && !labels.length ? { unscreened } : {}) };
 }

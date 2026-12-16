@@ -60,20 +60,46 @@ export async function supportPrecheck(
       : "";
     if (r.errors.length && !r.waiting.length)
       return { code: 2, line: `support precheck: ${app}: ${r.errors.slice(0, 2).join("; ")}${closed}` };
-    // guard screen of what the agent will read: flagged ids go to the runner (no automatic merge, prompt warning)
+    // guard screen of what the agent will read (standard `security.md` rule 2): a flagged report never reaches a
+    // session. It leaves the queue for a person (status `needs_info`, which the user sees as "received", with the
+    // guard's note) and the rest goes on. Only a report that stays in the queue makes this run hostile (no session,
+    // one digest line): one whose status could not be set, one the host's judge could not screen (it waits for a
+    // later screen), or every waiting report flagged (no work is lost and the digest names them).
     const flagged: string[] = [];
+    const held: string[] = [];
     const labels = new Set<string>();
+    let left = 0;
     for (const w of r.waiting) {
       const subject = typeof w.diagnostics?.email_subject === "string" ? w.diagnostics.email_subject : "";
       const s = await screenText(`${subject}\n${w.message ?? w.message_preview ?? ""}`, env, app);
-      if (s.flagged) {
-        flagged.push(w.id);
-        for (const l of s.labels) labels.add(l);
+      if (s.unscreened) {
+        held.push(w.id);
+        labels.add("unscreened");
+        continue;
       }
+      if (!s.flagged) {
+        left += 1;
+        continue;
+      }
+      for (const l of s.labels) labels.add(l);
+      const note = `guard: possible prompt injection (${s.labels.join(", ")}); for a person`;
+      const moved =
+        env.SUPPORT_PRECHECK_SWEEP !== "0" &&
+        (await admin.setStatus(w.id, "needs_info", note).then(
+          () => true,
+          () => false,
+        ));
+      (moved ? flagged : held).push(w.id);
     }
-    const flagLine = flagged.length ? `\nKIT_UNTRUSTED_FLAGGED: ${flagged.join(" ")} (${[...labels].join(", ")})` : "";
+    const hostile = held.length ? held : left === 0 ? flagged : [];
+    const flagLine = hostile.length ? `\nKIT_UNTRUSTED_FLAGGED: ${hostile.join(" ")} (${[...labels].join(", ")})` : "";
+    const guard =
+      flagged.length || held.length ? `; guard: ${flagged.length} moved to needs_info, ${held.length} held` : "";
     return r.waiting.length
-      ? { code: 0, line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}${flagLine}` }
+      ? {
+          code: 0,
+          line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}${guard}${flagLine}`,
+        }
       : { code: 1, line: `support precheck: nothing waiting for ${app}${closed}${stale}` };
   } catch (error) {
     return { code: 2, line: `support precheck: ${error instanceof Error ? error.message : String(error)}` };

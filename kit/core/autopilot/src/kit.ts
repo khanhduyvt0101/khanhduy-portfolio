@@ -1,3 +1,4 @@
+import { briefingText, trustedRun } from "./trust/briefing.ts";
 import type { Exec, Settings } from "./types.ts";
 import { shell, shellQuote, tail } from "./util.ts";
 
@@ -62,11 +63,19 @@ export async function kit(
   return { code: r.code === 0 ? 1 : r.code, status: "error", reason, data: {}, raw, noJson: true, exit: r.code };
 }
 
-/** Deterministic briefing for the job (0 tokens to produce). A missing briefing never stops the run. */
-export async function briefing(s: Settings, exec: Exec, cwd: string, job: string): Promise<string> {
+/**
+ * Deterministic briefing for the job (0 tokens to produce). A missing briefing never stops the run. `trust` = the
+ * run's trust: a run of operator/internal trust gets outsiders' text (feedback, error titles) as counts only
+ * (`trust/briefing.ts`, standard `security.md` rule 14).
+ */
+export async function briefing(s: Settings, exec: Exec, cwd: string, job: string, trust?: string): Promise<string> {
   const r = await kit(s, exec, cwd, `context --job ${job}`, 120);
-  if (r.code !== 0) return `(briefing unavailable: ${r.reason || `exit ${r.code}`})`;
-  const text = typeof r.data.briefing === "string" ? r.data.briefing : JSON.stringify(r.data);
+  // the reason is the CLI's output tail: never text for an operator/internal run
+  if (r.code !== 0)
+    return trustedRun(trust)
+      ? `(briefing unavailable: exit ${r.code})`
+      : `(briefing unavailable: ${r.reason || `exit ${r.code}`})`;
+  const text = briefingText(r.data, trust);
   return text.length > 12_000 ? `${text.slice(0, 12_000)}\n(briefing cut at 12 kB)` : text;
 }
 
@@ -99,6 +108,10 @@ export interface GateOutcome {
   failure: string;
   /** No verdict within the time it was given (killed): not a failed check. */
   timedOut?: boolean;
+  /** Steps this machine could not run (a missing host capability); with no failed step the verdict is incomplete. */
+  needsHost?: string[];
+  /** Ids of the steps that failed. */
+  failedSteps?: string[];
 }
 
 export async function gate(
@@ -152,6 +165,8 @@ export async function gate(
     needsHuman: r.code >= 2 && r.code <= 4,
     reason: r.reason || `gate ${name}: exit ${r.code}`,
     failure: failed.length ? failed.join("\n") : tail(r.raw, 40, 3000),
+    needsHost: Array.isArray(r.data.needsHost) ? (r.data.needsHost as unknown[]).map(String) : [],
+    failedSteps: steps.filter((x) => x.status === "failed").map((x) => String(x.id)),
   };
 }
 

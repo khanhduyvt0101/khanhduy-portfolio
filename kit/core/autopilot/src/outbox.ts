@@ -387,6 +387,8 @@ export function settlePrecheckFailures(
 /** What `autopilot record` writes: work done outside the runner (a person, another agent, a manual release). */
 export interface AdhocInput {
   summary: string;
+  /** environment to read `KIT_RUN_ID` from (default `process.env`; tests pass their own) */
+  env?: Record<string, string | undefined>;
   /** A job of kit.config (the work counts as that job's run: an ok record clears its failing / needs-you state) or
    * any other word; default `adhoc` (a run of its own that settles nothing by itself). */
   job?: string;
@@ -433,6 +435,14 @@ export function adhocRunId(product: string, at: number, key?: string): string {
  * status and decisions read only these), Watch work transitions for the issues it fixed, and `autopilot close` of
  * the runs it settled. No cost is booked (agent sessions are not product cost). Idempotent with `key`.
  */
+/** The trust of the agent run this command is called from (`KIT_RUN_ID`), as a run-record field; null outside one. */
+function insideRun(ledger: Ledger, env: Record<string, string | undefined>): { trust: string } | null {
+  const id = env.KIT_RUN_ID?.trim();
+  if (!id) return null;
+  const run = ledger.getRun(id);
+  return { trust: run?.trust || "untrusted" };
+}
+
 export function recordAdhoc(
   ledger: Ledger,
   s: Settings,
@@ -483,6 +493,9 @@ export function recordAdhoc(
     commit: a.commit ?? null,
     release: a.release ?? null,
     ...(ask ? { handoff: "followup" } : {}),
+    // Decision layer (`security.md` rule 5): recorded from inside an agent run (`KIT_RUN_ID` of the session), the ask
+    // carries that run's trust, so a run fed by outsiders' text cannot launder its ask into an operator task.
+    ...(insideRun(ledger, a.env ?? process.env) ?? {}),
   };
   ledger.upsertRun(record);
   queueRunEvent(ledger, s, record);

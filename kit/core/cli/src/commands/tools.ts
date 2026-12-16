@@ -12,18 +12,21 @@ import { selfKitRoot } from "../kitsource.ts";
 import { actionRequired, EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { TOOLS, type Tool } from "../tools/catalog.ts";
 import {
+  blockedKeyText,
+  clearKeyProblem,
   fetchIncludedKey,
   type IncludedToolKeysConfig,
   includedToolKeysFor,
   type KeyLookup,
   type KeyServer,
   type KeySource,
+  keyProblemOf,
   keySourceOf,
+  recordKeyProblem,
   recordKeySource,
   SOURCE_WORDS,
 } from "../tools/keys.ts";
 import { agentsFor, type Check, realDeps, type Step, scrub, type ToolDeps } from "../tools/lib.ts";
-import { licenseAt } from "./license.ts";
 
 const USAGE =
   "usage: kit tools list | add <name> [--key-stdin] [--agent claude|codex|all|none] [--no-service] | doctor [name]";
@@ -58,16 +61,10 @@ function keyServerFor(start: string): IncludedToolKeysConfig | null {
   return self ? includedToolKeysFor(self) : null;
 }
 
-/** The key server with the licence server it must share an origin with (tools/keys.ts `keyServerProblem`). */
-function keyServerAt(ctx: Ctx, cwd: string): KeyServer | null {
-  const config = keyServerFor(cwd);
-  return config ? { url: config.url, licenceUrl: licenseAt(ctx.args).config?.validateUrl ?? null } : null;
-}
-
 export async function tools(
   ctx: Ctx,
   deps: ToolDeps = realDeps(resolve(str(ctx.args, "dir") ?? process.cwd())),
-  keyServer: KeyServer | null = keyServerAt(ctx, deps.cwd),
+  keyServer: KeyServer | null = keyServerFor(deps.cwd),
 ): Promise<Result> {
   const [sub, name] = ctx.args.positionals;
   if (sub === "list") {
@@ -155,6 +152,8 @@ export async function tools(
       recordKeySource(deps, tool.name, source);
       licence.detail = `${licence.detail}; key ${SOURCE_WORDS[source]}`;
     }
+    if (used && used.key === undefined && used.problem) recordKeyProblem(deps, tool.name, used.problem);
+    else if (licence?.status === "skipped") clearKeyProblem(deps, tool.name);
     const data = {
       tool: tool.name,
       agents,
@@ -205,7 +204,17 @@ export async function tools(
       }
       const checks = await t.doctor(deps);
       const from = keySourceOf(deps, t.name);
-      if (from)
+      // A refusal recorded by `add` counts only while the tool is not licensed (it may have been activated by hand).
+      const licensed = checks.some((c) => c.id === "licence" && c.status === "pass");
+      const refused = licensed ? null : keyProblemOf(deps, t.name);
+      if (refused)
+        checks.push({
+          id: "key-source",
+          status: "warn",
+          detail: `${blockedKeyText(t.title, refused.problem, keyServer?.support)} (seen ${refused.at.slice(0, 10)})`,
+          fix: `after the new key arrives: kit tools add ${t.name}`,
+        });
+      else if (from)
         checks.push({
           id: "key-source",
           status: "pass",

@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFixes } from "./issues.ts";
+import { ownFolder, ownWrite } from "./trust/own-fs.ts";
 import type { Exec, Job, Settings } from "./types.ts";
 import { render, shell } from "./util.ts";
 
@@ -43,8 +45,10 @@ export async function onNewestBase(
   s: Settings,
   exec: Exec,
   dir: string,
+  /** the base to rebase on, already fetched (a contained run's box has no network): no fetch then */
+  known?: string,
 ): Promise<"same" | "rebased" | "applied" | "conflict"> {
-  const ref = await baseRef(s, exec, dir);
+  const ref = known ?? (await baseRef(s, exec, dir));
   const tip = await out(exec, ["git", "rev-parse", ref], dir);
   if ((await out(exec, ["git", "merge-base", "HEAD", ref], dir)) === tip) return "same";
   const ahead = async () => Number(await out(exec, ["git", "rev-list", "--count", `${ref}..HEAD`], dir));
@@ -141,6 +145,11 @@ export async function addWorktree(
   job: string,
   runId: string,
   resume?: string | string[],
+  /**
+   * A contained run (security.md rule 13): the worktree stays on the base (detached) and the run branch is only a ref
+   * the runner moves to the commits its box brought back; nothing a session wrote is ever checked out here.
+   */
+  detach = false,
 ): Promise<Worktree> {
   const dir = join(s.worktrees.dir, s.product, runId);
   const resumes = resume === undefined ? [] : Array.isArray(resume) ? resume : [resume];
@@ -164,15 +173,19 @@ export async function addWorktree(
       break;
     }
     if (!from) throw new Error(`branch ${branch} of run ${resumes[0]} is gone`);
-    await out(exec, ["git", "worktree", "add", "--quiet", "-B", branch, dir, from], s.repoDir);
-  } else
-    await out(
-      exec,
-      ["git", "worktree", "add", "--quiet", "-b", branch, dir, await baseRef(s, exec, s.repoDir)],
-      s.repoDir,
-    );
-  mkdirSync(join(dir, ".autopilot"), { recursive: true });
-  writeFileSync(join(dir, ".autopilot", ".gitignore"), "*\n");
+    if (detach) {
+      await out(exec, ["git", "branch", "--force", branch, from], s.repoDir);
+      await out(exec, ["git", "worktree", "add", "--quiet", "--detach", dir, `origin/${s.baseBranch}`], s.repoDir);
+    } else await out(exec, ["git", "worktree", "add", "--quiet", "-B", branch, dir, from], s.repoDir);
+  } else {
+    const base = await baseRef(s, exec, s.repoDir);
+    if (detach) {
+      await out(exec, ["git", "branch", "--force", branch, base], s.repoDir);
+      await out(exec, ["git", "worktree", "add", "--quiet", "--detach", dir, base], s.repoDir);
+    } else await out(exec, ["git", "worktree", "add", "--quiet", "-b", branch, dir, base], s.repoDir);
+  }
+  // never through a link the tree carries at `.autopilot` (the runner writes as root; security.md rule 11)
+  ownWrite(join(ownFolder(dir, ".autopilot"), ".gitignore"), "*\n");
   const tree: Worktree = {
     dir,
     branch,
@@ -236,19 +249,27 @@ export function prSubject(subjects: string[]): string {
  * exactly the tree that gets pushed and nothing is lost when the worktree is removed. The commit runs the repo's hooks
  * like any other (hooks are never bypassed; a host git may refuse the skip flag outright).
  */
-export async function collectWork(s: Settings, exec: Exec, dir: string, job: Job, runId: string): Promise<Work> {
-  if (await out(exec, ["git", "status", "--porcelain"], dir)) {
+export async function collectWork(
+  s: Settings,
+  exec: Exec,
+  dir: string,
+  job: Job,
+  runId: string,
+  /** a contained run: the run branch in the runner's repository (its box committed everything already) */
+  ref = "HEAD",
+): Promise<Work> {
+  if (ref === "HEAD" && (await out(exec, ["git", "status", "--porcelain"], dir))) {
     await out(exec, ["git", "add", "-A"], dir);
     await out(exec, ["git", "commit", "--quiet", "-m", `autopilot(${job.id}): uncommitted work of run ${runId}`], dir);
   }
   const has = await exec(["git", "rev-parse", "--verify", "--quiet", `origin/${s.baseBranch}`], { cwd: dir });
-  const range = `${has.code === 0 ? `origin/${s.baseBranch}` : s.baseBranch}..HEAD`;
+  const range = `${has.code === 0 ? `origin/${s.baseBranch}` : s.baseBranch}..${ref}`;
   const commits = Number(await out(exec, ["git", "rev-list", "--count", range], dir));
   const log = commits ? await out(exec, ["git", "log", "--format=%B%x00", range], dir) : "";
   const subjects = commits ? await out(exec, ["git", "log", "--format=%s", "--reverse", range], dir) : "";
   return {
     commits,
-    head: await out(exec, ["git", "rev-parse", "HEAD"], dir),
+    head: await out(exec, ["git", "rev-parse", ref], dir),
     subject: prSubject(subjects.split("\n")),
     issues: parseFixes(log.replaceAll("\0", "\n")),
     lessonsOnly: lessonsOnly(subjects.split("\n")),
@@ -264,9 +285,35 @@ export function pushBudgetS(deadline: number, now = Date.now()): number {
   return Math.max(300, Math.floor((deadline - now) / 1000));
 }
 
+/**
+ * A contained run's push (security.md rule 13): the exact commit its box brought back, from the host worktree (which
+ * holds base files only, so its hooks are the base's), with the lease naming what the forge branch must be ("" = it
+ * must not exist yet).
+ */
+export async function pushExact(
+  exec: Exec,
+  wt: Worktree,
+  p: { sha: string; expect: string },
+  pushTimeoutS = 300,
+): Promise<void> {
+  await out(
+    exec,
+    [
+      "git",
+      "push",
+      "--quiet",
+      `--force-with-lease=refs/heads/${wt.branch}:${p.expect}`,
+      "origin",
+      `${p.sha}:refs/heads/${wt.branch}`,
+    ],
+    wt.dir,
+    pushTimeoutS,
+  );
+}
+
 /** Push a resumed run's branch to its open PR (rebased onto the moved base: with lease, never blind). */
 export async function pushResumed(exec: Exec, wt: Worktree, pushTimeoutS = 300): Promise<void> {
-  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
+  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
 }
 
 /** Push the branch and open the PR with the configured command. Returns the PR URL it printed. */
@@ -278,24 +325,46 @@ export async function openPr(
   runId: string,
   w: Work,
   pushTimeoutS = 300,
+  /** `Kit-Taint` line of a change made from outsiders' input (standard `security.md`), else "". */
+  taintLine = "",
+  /** Where the PR command runs: an untrusted run's worktree is never its cwd (it holds the forge login). */
+  forgeCwd = wt.dir,
+  /** A contained run: push this exact commit to the branch, the lease naming what the forge branch must be now. */
+  pushSha?: { sha: string; expect: string },
+  /** The gate did not pass (held or queued): said in the PR instead of "passed". */
+  notPassed = "",
 ): Promise<string> {
-  if (job.merge === "controller" && (await out(exec, ["git", "rev-parse", "HEAD"], wt.dir)) !== w.head)
-    throw new Error("worktree HEAD changed after the gate");
-  // The run branch belongs to the run. An agent that pushed it already (to ship a beta from it) and the runner's
-  // rebase onto a moved base leave the remote behind the gated tree: a plain push was refused (non-fast-forward) and
-  // failed a finished, gated run as runner_error. The lease still refuses a branch someone else pushed meanwhile.
-  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "-u", "origin", wt.branch], wt.dir, pushTimeoutS);
+  if (pushSha) await pushExact(exec, wt, pushSha, pushTimeoutS);
+  else {
+    if (job.merge === "controller" && (await out(exec, ["git", "rev-parse", "HEAD"], wt.dir)) !== w.head)
+      throw new Error("worktree HEAD changed after the gate");
+    // The run branch belongs to the run. An agent that pushed it already (to ship a beta from it) and the runner's
+    // rebase onto a moved base leave the remote behind the gated tree: a plain push was refused (non-fast-forward) and
+    // failed a finished, gated run as runner_error. The lease still refuses a branch someone else pushed meanwhile.
+    await out(exec, ["git", "push", "--quiet", "--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
+  }
   const body = [
-    `Autopilot job \`${job.id}\` (${job.kind}), run \`${runId}\`. Gate \`${job.gate}\` passed on ${w.head.slice(0, 10)}.`,
+    `Autopilot job \`${job.id}\` (${job.kind}), run \`${runId}\`. ${
+      notPassed
+        ? `Gate \`${job.gate}\` NOT passed on ${(pushSha?.sha ?? w.head).slice(0, 10)}: ${notPassed}`
+        : `Gate \`${job.gate}\` passed on ${(pushSha?.sha ?? w.head).slice(0, 10)}.`
+    }`,
     ...w.issues.map((id) => `Fixes: ${id}`),
+    ...(taintLine ? [taintLine] : []),
   ].join("\n\n");
-  const bodyFile = join(wt.dir, ".autopilot", "pr-body.md");
+  // a private file, not one in the worktree: the session could have put a link where the runner writes
+  const tmp = mkdtempSync(join(tmpdir(), "kit-pr-"));
+  const bodyFile = join(tmp, "pr-body.md");
   writeFileSync(bodyFile, `${body}\n`);
   const title = w.subject || `autopilot(${job.id}): run ${runId}`;
   const cmd = render(s.pr.open, { base: s.baseBranch, branch: wt.branch, title, body_file: bodyFile });
-  const m = /https?:\/\/\S+/.exec(await out(exec, shell(cmd), wt.dir));
-  if (!m) throw new Error("the pr.open command printed no URL");
-  return m[0];
+  try {
+    const m = /https?:\/\/\S+/.exec(await out(exec, shell(cmd), forgeCwd));
+    if (!m) throw new Error("the pr.open command printed no URL");
+    return m[0];
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -320,10 +389,31 @@ export async function mergePr(
   prUrl: string,
   job: Job,
   timeoutS = 300,
+  /** Where the merge command runs: an untrusted run's worktree is never its cwd (it holds the forge login). */
+  forgeCwd = wt.dir,
+  /**
+   * The head the merge decision was made for (`security.md` rule 12): the forge merges this commit or nothing
+   * (`{head}` in `pr.merge`, `KIT_PR_HEAD` for a product's own command). A command without `{head}` gets the branch
+   * on the forge compared first: another head there is never merged.
+   */
+  head = "",
 ): Promise<string> {
   const strategy = job.kind === "bugfix" ? "--rebase" : "--squash";
-  const merge = (st: string) => shell(render(s.pr.merge, { url: prUrl, branch: wt.branch, strategy: st }));
-  const first = await exec(merge(strategy), { cwd: wt.dir, timeoutS });
+  const merge = (st: string) =>
+    shell(render(s.pr.merge, { url: prUrl, branch: wt.branch, strategy: st, head: head || null }));
+  if (head && !s.pr.merge.includes("{head}")) {
+    const remote = await exec(["git", "ls-remote", "origin", `refs/heads/${wt.branch}`], {
+      cwd: forgeCwd,
+      timeoutS: 120,
+    });
+    const at = remote.stdout.trim().split(/\s+/)[0] ?? "";
+    if (remote.code !== 0 || at !== head)
+      throw new Error(
+        `the pull request branch is at ${at.slice(0, 12) || "?"}, not the decided head ${head.slice(0, 12)}`,
+      );
+  }
+  const env = head ? { KIT_PR_HEAD: head } : undefined;
+  const first = await exec(merge(strategy), { cwd: forgeCwd, timeoutS, env });
   const queued = QUEUED.exec(`${first.stdout}\n${first.stderr}`)?.[1]?.trim();
   if (queued) throw new MergeQueued(queued.slice(0, 200));
   if (first.code !== 0) {
@@ -337,7 +427,11 @@ export async function mergePr(
       !/merge-style-not-allowed|rebase merges are not allowed/i.test(why)
     )
       throw new Error(`${merge(strategy).slice(0, 3).join(" ")}: exit ${first.code}: ${why.slice(-300)}`);
-    await out(exec, merge("--squash"), wt.dir, timeoutS);
+    const second = await exec(merge("--squash"), { cwd: forgeCwd, timeoutS, env });
+    if (second.code !== 0)
+      throw new Error(
+        `${merge("--squash").slice(0, 3).join(" ")}: exit ${second.code}: ${(second.stderr || second.stdout).trim().slice(-300)}`,
+      );
   }
   const ref = await baseRef(s, exec, wt.dir);
   await out(exec, ["git", "checkout", "--quiet", "--detach", ref], wt.dir);

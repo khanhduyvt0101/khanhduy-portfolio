@@ -75,3 +75,10 @@ is the common case). Machine choice: `hosts.md`. Procedure: the `kit-host-ops` s
     that the API the product uses does not serve yet.
     Check: the job's last run is under 8 days old and has no unreported finding; a successor is proven with one real
     call on the product's exact API and endpoint before the switch.
+
+11. A host that serves production SHOULD run the kit's `host-security` module (`services/host-security`): firewall for
+    host sockets (observe first, then default deny; Docker-published ports are listed by `--check`, not filtered),
+    SSH keys only, unattended security upgrades, pinned scanners. A firewall or sshd change is undone after
+    `firewall.revertMin` minutes unless `confirm` runs after a NEW ssh session worked.
+    Why: one wrong rule on the only production host locks everyone out; an undo that needs nobody is the safety net.
+    Check: `install.sh --check` exits 0; `install.sh pq-check` names every connection's key exchange.

@@ -53,7 +53,8 @@
           "type": "object",
           "required": ["url"],
           "properties": {
-            "url": { "type": "string", "minLength": 1 }
+            "url": { "type": "string", "minLength": 1 },
+            "support": { "type": "string", "minLength": 1, "maxLength": 200 }
           },
           "additionalProperties": false
         },

@@ -126,6 +126,20 @@ export function clearInfra(s: Settings, job: string): void {
   rmSync(infraPath(s, job), { force: true });
 }
 
+/**
+ * A due retry that may not start now (fleet pause or open breaker, `fleet/state.ts fleetHold`): its next try moves on
+ * by one retry step; false (marker removed) once that falls after the 6 h window, like a busy start that never got in.
+ */
+export function deferRetry(s: Settings, m: BusyMarker, now = Date.now()): boolean {
+  const next = { ...m, next_at: now + RETRY_EVERY_MS };
+  if (next.next_at > m.first_at + RETRY_FOR_MS) {
+    rmSync(markerPath(s, m.job), { force: true });
+    return false;
+  }
+  writeAtomic(markerPath(s, m.job), JSON.stringify(next));
+  return true;
+}
+
 /** This product's busy jobs whose retry is due, oldest first. */
 export function dueRetries(s: Settings, now = Date.now()): BusyMarker[] {
   if (!existsSync(dir(s))) return [];

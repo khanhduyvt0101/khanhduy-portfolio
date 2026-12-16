@@ -154,7 +154,11 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
     Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
 
-17. Self-handling: the owner is asked only for money, identity (a check only he passes: his passkey or
+17. Self-handling: the owner is asked ONLY for extra spending (`needs: owner(money)`: a purchase, a paid plan or
+    service, a budget raise, a paid listing or ad). He approves nothing else: outreach mail and DMs, public posts,
+    drafts, listings and logins are decided by the job against its quality gate and sent (`outreach-send`). The other
+    tags below parse but are agent work: the follow-up job takes them, and a step no agent can pass (his own passkey
+    or Touch ID, a cable) is an `owner-fyi:` summary line in the digest, nothing waits on it. Tags: money, identity (a check only he passes: his passkey or
     biometric/"Verify it's you" prompt, his personal account, ID documents; never a team account's password,
     2FA/TOTP, SMS or email code the host's documented vault, company phone or team mailbox provides, never a form a
     signed-in team session can submit), legal, irreversible destructive and device steps (his hands on a machine:
@@ -218,6 +222,12 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     signal again. Every run counts at dispatch whoever started it (urgent listener, review watcher, a person): its
     unit, trigger pid or job lock holds a lease and the product's writer slot. The status reaches the Hub as one
     `autopilot.fleet` Watch event (on change, else every 15 min) with the scheduler's real job count.
+    Breakers hold at least 1.5 job periods from the last failure (a daily job skips one slot, the next is the
+    trial); `autopilot retry` and the follow-up job's re-runs obey the same pause flags and breakers. Freshness
+    also names each entry whose due slot neither started (`<state>/started/<p>.<job>`, touched at run start) nor
+    was queued or decided ("expected step did not run"), so a job that silently stops shows after its own monitor
+    is purged. A run opened for a named urgent issue claims only that one (`exact`). A lane a fleet product gains
+    later starts in `fleet` (`kit-fleet install`).
     Why: ~180 scheduler jobs raced for 6 leases (83 busy skips in 14 days), each read Watch on its own, and every job
     added a monitor; one admission point fixes the races and keeps every product's history in the same ledger.
     Check: `bun test kit/core/autopilot/fleet.test.ts`; `autopilot fleet diff` is clean before a lane leaves shadow.

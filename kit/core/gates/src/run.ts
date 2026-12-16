@@ -144,7 +144,34 @@ function guardExit(): void {
     });
 }
 
-async function runStep(options: GateOptions, step: ResolvedStep, passDir: string): Promise<StepResult> {
+/**
+ * Dependencies an affected step needs that have nothing to do by their inputs but whose declared `outputs` are not in
+ * this tree (generated, ignored files of a fresh checkout or a sandbox copy): they run, because the dependent reads
+ * what they write. Transitive through such dependencies only. Empty when every step is affected anyway.
+ */
+export function missingOutputDeps(steps: ResolvedStep[], changed: string[] | null, root: string): Set<string> {
+  const forced = new Set<string>();
+  if (!changed) return forced;
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const affected = (step: ResolvedStep) =>
+    !step.inputs?.length || changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
+  const visit = (id: string) => {
+    const dep = byId.get(id);
+    if (!dep || forced.has(id) || !dep.outputs?.length) return;
+    if (dep.outputs.every((path) => existsSync(join(root, path)))) return;
+    forced.add(id);
+    for (const next of dep.after ?? []) visit(next);
+  };
+  for (const step of steps) if (affected(step)) for (const id of step.after ?? []) visit(id);
+  return forced;
+}
+
+async function runStep(
+  options: GateOptions,
+  step: ResolvedStep,
+  passDir: string,
+  forced: Set<string> = new Set(),
+): Promise<StepResult> {
   const { root, gate, changed } = options;
   const done = (status: StepResult["status"], reason?: string): StepResult => ({
     id: step.id,
@@ -165,6 +192,7 @@ async function runStep(options: GateOptions, step: ResolvedStep, passDir: string
   if (
     changed &&
     step.inputs?.length &&
+    !forced.has(step.id) &&
     !changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS))
   )
     return done("skipped", "unaffected");
@@ -273,13 +301,14 @@ async function runWave(
   steps: ResolvedStep[],
   byId: Map<string, StepResult>,
   passDir: string,
+  forced: Set<string>,
 ): Promise<void> {
   const groups = new Map<string, ResolvedStep[]>();
   for (const step of steps) groups.set(step.cwd, [...(groups.get(step.cwd) ?? []), step]);
   const queue = [...groups.values()];
   const worker = async () => {
     for (let group = queue.shift(); group; group = queue.shift()) {
-      for (const step of group) byId.set(step.id, await runStep(options, step, passDir));
+      for (const step of group) byId.set(step.id, await runStep(options, step, passDir, forced));
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, queue.length)) }, worker));
@@ -303,6 +332,7 @@ function blocks(dep: StepResult): boolean {
 
 export async function runGate(options: GateOptions): Promise<GateOutcome> {
   const passDir = passDirectory(options.root);
+  const forced = missingOutputDeps(options.steps, options.changed, options.root);
   const byId = new Map<string, StepResult>();
   const ids = new Set(options.steps.map((step) => step.id));
   const failNow = (step: ResolvedStep, reason: string) =>
@@ -334,7 +364,7 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
           ...(blocker.needs ? { needs: blocker.needs } : {}),
         });
     }
-    await runWave(options, runnable, byId, passDir);
+    await runWave(options, runnable, byId, passDir, forced);
   }
   const results = options.steps.flatMap((step) => byId.get(step.id) ?? []);
   const needs = [...new Set(results.flatMap((r) => r.needs ?? []))].sort();

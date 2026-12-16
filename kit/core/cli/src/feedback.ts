@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { release } from "node:os";
 import { join } from "node:path";
 import { readText, tryReadJson, writeText } from "./fsx.ts";
+import { licenceOriginProblem } from "./licence-trust.ts";
 import { LICENSE_KEY_ENV } from "./license.ts";
 import { KitError } from "./result.ts";
 
@@ -151,6 +152,9 @@ export function newItem(
 function headers(config: FeedbackConfig, env: NodeJS.ProcessEnv, version: string): Record<string, string> {
   const out: Record<string, string> = { accept: "application/json", "user-agent": `kit/${version}` };
   if ((config.auth ?? "license") === "license") {
+    // The key goes only to a trusted licence server origin, never to one named only by the project (licence-trust.ts).
+    const untrusted = licenceOriginProblem(config.url, "feedback server");
+    if (untrusted) throw new KitError(untrusted, 14, { state: "untrusted" });
     const key = env[LICENSE_KEY_ENV]?.trim();
     if (!key)
       throw new KitError(`no licence key: ${LICENSE_KEY_ENV} is not set (feedback is sent with the licence key)`, 10, {
@@ -176,12 +180,16 @@ export async function post(config: FeedbackConfig, item: Item, env: NodeJS.Proce
       headers: { ...head, "content-type": "application/json" },
       body: JSON.stringify(item),
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      // A redirect would carry the key header to the next address: never followed.
+      redirect: "manual",
     });
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     const why = typeof code === "string" ? code : error instanceof Error ? error.name : "network error";
     return { state: "queued", id: item.id, why };
   }
+  if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect")
+    return { state: "refused", id: item.id, http: response.status, error: "redirect (not followed)" };
   const answer = (await response.json().catch(() => ({}))) as { status?: unknown; error?: unknown };
   if (response.ok) return { state: "sent", id: item.id, status: String(answer.status ?? "received") };
   if (response.status === 429 || response.status >= 500)
@@ -279,6 +287,7 @@ export async function serverList(config: FeedbackConfig, env: NodeJS.ProcessEnv)
       method: "GET",
       headers: head,
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: "manual",
     });
     if (response.status === 401 || response.status === 403) {
       const answer = (await response.json().catch(() => ({}))) as { error?: unknown };

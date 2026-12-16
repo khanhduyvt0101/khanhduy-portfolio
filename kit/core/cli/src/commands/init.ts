@@ -6,8 +6,9 @@ import { kitFeedback } from "../feedback.ts";
 import { copyFile, isEmptyDir, tryReadJson, writeText } from "../fsx.ts";
 import { git, isRepo } from "../git.ts";
 import { installModule, installPack } from "../install.ts";
-import { type Kit, loadPack, moduleFiles, resolveKit, SOURCE_NOTE, serviceModule } from "../kitsource.ts";
+import { type Kit, loadPack, moduleFiles, resolveKit, SOURCE_NOTE, selfKitRoot, serviceModule } from "../kitsource.ts";
 import { kitLatestReleaseUrl, kitUpstream } from "../latest-release.ts";
+import { rememberLicenceOrigin } from "../licence-trust.ts";
 import { kitLicense, LICENSE_FILE, requireLicense } from "../license.ts";
 import { syncManaged } from "../managed.ts";
 import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
@@ -100,6 +101,10 @@ export async function init(ctx: Ctx): Promise<Result> {
   const kit = resolveKit(ctx.args, root, null);
   // Only a kit that configures a licence checks one; the licence file travels with the kit checkout.
   const license = kitLicense(kit.root);
+  // First install from the kit checkout this CLI runs from: its licence origin becomes the user's trusted one, once
+  // (licence-trust.ts); a kit given with --kit, or any later project file, cannot change that.
+  const self = selfKitRoot();
+  if (license && self && resolve(self) === resolve(kit.root) && !ctx.dryRun) rememberLicenceOrigin(license.validateUrl);
   await requireLicense(kit.root, license, ctx.offline);
   const product = productFromFlags(ctx, id);
   if (kind === "platform" && !str(ctx.args, "name") && str(ctx.args, "company"))
