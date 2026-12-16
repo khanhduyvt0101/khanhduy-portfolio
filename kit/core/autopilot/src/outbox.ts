@@ -314,7 +314,9 @@ export function closeDecision(
   // a run handed to the follow-up job (an operator ask, a failure being re-run or fixed) is settled the same way
   // a merge handed to the product's validator (`merge_queued`) is settled by the product when it lands
   const settles = local
-    ? runResult(r) === "needs_you" ||
+    ? // a change the decision layer held on its PR (security.md rule 19: closed by the runner, or landed by hand)
+      (r.outcome === "pr_open" && /^held\b/.test(r.detail)) ||
+      runResult(r) === "needs_you" ||
       runResult(r) === "failed" ||
       !!r.handoff ||
       askOf(r) === "operator" ||
@@ -438,7 +440,9 @@ export function adhocRunId(product: string, at: number, key?: string): string {
 /** The trust of the agent run this command is called from (`KIT_RUN_ID`), as a run-record field; null outside one. */
 function insideRun(ledger: Ledger, env: Record<string, string | undefined>): { trust: string } | null {
   const id = env.KIT_RUN_ID?.trim();
-  if (!id) return null;
+  // a session's environment without its run id (unset by the session): not the operator's ask (final review #16).
+  // Not a boundary: whoever can write the ledger can write any trust; it stops accidental laundering only.
+  if (!id) return env.KIT_JOB?.trim() || env.KIT_RUN_PROFILE?.trim() ? { trust: "untrusted" } : null;
   const run = ledger.getRun(id);
   return { trust: run?.trust || "untrusted" };
 }

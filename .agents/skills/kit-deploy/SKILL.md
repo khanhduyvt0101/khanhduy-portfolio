@@ -63,6 +63,16 @@ Rules: `kit/core/docs/standards/deploy.md`.
    rolled back), migration and restore point (or none), health result, open human items. Write
    `Fixes: <ISSUE-ID>` only in the commit or PR; the runner moves issue state.
 
+## Database and other stateful images (deploy.md rule 17)
+
+A release recreates only app services, so a new database image pin waits for the nightly backup job, which ends
+with `bun kit/core/rollout/stateful-cli.ts --service <svc> --apply --state <dir> -- <compose command>` (quiet hour,
+fresh backup, healthy in 60 s or back on the old image). Base OS move (C library changes): sort the same large string
+sample with the database locale in the old and new image (identical), restore the latest backup into a throwaway
+container on the new image and run `pg_amcheck --heapallindexed` (exit 0), do staging first, then after the prod
+recreate `REINDEX INDEX CONCURRENTLY` the indexes on collatable columns and `ALTER DATABASE <db> REFRESH COLLATION
+VERSION` (also `template0`) until Postgres logs no "collation version mismatch". Never move the database major here.
+
 ## Moving to another host (cutover) and removing the old one
 
 1. Inventory everything the old host runs: scheduled jobs, webhooks, DNS records, secrets, monitors, workers,

@@ -22,7 +22,18 @@ const answer = (code: number, status: string, reason: string, data: unknown, nex
 };
 
 if (args[0] === "context")
-  answer(0, "ok", "", { briefing: "## watch\nTop issue DEMO-7: TypeError in checkout (41 users)." });
+  answer(0, "ok", "", {
+    briefing: "## watch\nTop issue DEMO-7: TypeError in checkout (41 users).",
+    // the structured reply the runner reads the run's Watch issues from (security.md rule 17)
+    providers: {
+      // `$FAKE_DIR/no-watch-ids`: the briefing lists no issue (a `Fixes:` trailer then names one the run was not given)
+      watch: {
+        available: true,
+        channel: "watch-errors",
+        data: { urgent: [], open: existsSync(join(dir, "no-watch-ids")) ? [] : [{ short_id: "DEMO-7" }] },
+      },
+    },
+  });
 if (args[0] === "doctor" && args[1] === "release") {
   // `$FAKE_DIR/preflight-fails`: the machine cannot release (one env finding).
   if (existsSync(join(dir, "preflight-fails"))) {
@@ -43,6 +54,14 @@ if (args[0] === "forge" && args[1] === "pr" && args[2] === "view") {
   const file = join(dir, "pr.json");
   if (!existsSync(file)) answer(1, "error", "no-remote: no forge", { error: "no-remote" });
   answer(0, "ok", "", { pr: JSON.parse(readFileSync(file, "utf8")) });
+}
+// `forge pr close`: the PR in pr.json is closed (the call itself is in kit-calls)
+if (args[0] === "forge" && args[1] === "pr" && args[2] === "close") {
+  const file = join(dir, "pr.json");
+  if (!existsSync(file)) answer(1, "error", "no-remote: no forge", { error: "no-remote" });
+  const pr = { ...JSON.parse(readFileSync(file, "utf8")), state: "closed" };
+  writeFileSync(file, JSON.stringify(pr));
+  answer(0, "ok", "", { pr });
 }
 if (args[0] === "forge" && args[1] === "status" && args[2] === "get") {
   const file = join(dir, "gate-status");
@@ -81,6 +100,24 @@ if (args[0] === "gate" && args[1] === "full" && existsSync(join(dir, "gate-queue
     writeFileSync(join(dir, "gate-queue-fails"), `${left - 1}\n`);
     answer(76, "error", "gate full: build queue returned no gate JSON (exit 76)", { gate: "full" });
   }
+}
+// `$FAKE_DIR/gate-host-left`: in the sandbox (KIT_GATE_HOST_STEPS set) the change touches those steps: skipped as
+// `needs host`, no step failed (the gate's "passed, incomplete" verdict, exit 5). `gate-host-left-after`: one more
+// step ordered after them is skipped too (it inherits their `needs`).
+if (args[0] === "gate" && process.env.KIT_GATE_HOST_STEPS && existsSync(join(dir, "gate-host-left"))) {
+  const ids = process.env.KIT_GATE_HOST_STEPS.split(",");
+  const reason = "needs host outside-sandbox";
+  const needs = ["outside-sandbox"];
+  const after = existsSync(join(dir, "gate-host-left-after"))
+    ? [{ id: "e2e", status: "skipped", reason: `after ${ids[0]}: skipped`, needs }]
+    : [];
+  answer(5, "error", `gate ${args[1]} incomplete`, {
+    ok: true,
+    incomplete: true,
+    needs,
+    needsHost: ids.map((id) => `${id} (${reason})`),
+    steps: [...ids.map((id) => ({ id, status: "skipped", reason, needs })), ...after],
+  });
 }
 if (args[0] === "gate") {
   // `$FAKE_DIR/gate-dirties`: a green gate step rewrites a tracked file (generated types), as many times as it says.

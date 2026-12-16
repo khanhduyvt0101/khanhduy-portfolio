@@ -1,10 +1,13 @@
 {
-  "_why": "Scanner versions are pinned by version AND sha256 of the release file (a scanner's release was once replaced with a credential stealer). Raise a version only to a release at least 14 days old, with the new sums from the project's own checksum file; never a moving tag.",
+  "_why": "Tool versions are pinned by version AND sha256 of the release file (a scanner's release was once replaced with a credential stealer). Raise a version only to a release at least 14 days old, with the new sums from the project's own checksum file; never a moving tag.",
   "gitleaks": {
     "version": "8.30.1",
     "url": "https://github.com/gitleaks/gitleaks/releases/download/v{version}/gitleaks_{version}_{os}_{arch}.tar.gz",
     "archive": "tar.gz",
-    "arch": { "x64": "x64", "arm64": "arm64" },
+    "arch": {
+      "x64": "x64",
+      "arm64": "arm64"
+    },
     "sha256": {
       "linux_x64": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
       "linux_arm64": "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
@@ -16,12 +19,67 @@
     "version": "2.7.1",
     "url": "https://github.com/google/osv-scanner/releases/download/v{version}/osv-scanner_{os}_{arch}",
     "archive": "binary",
-    "arch": { "x64": "amd64", "arm64": "arm64" },
+    "arch": {
+      "x64": "amd64",
+      "arm64": "arm64"
+    },
     "sha256": {
       "linux_x64": "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8",
       "linux_arm64": "983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81",
       "darwin_x64": "b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b",
       "darwin_arm64": "b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3"
+    }
+  },
+  "age": {
+    "_why": "age >= 1.3 writes hybrid post-quantum (mlkem768x25519) recipients; distro packages are older (Ubuntu 24.04: 1.1.1). Release files also carry a Sigsum proof signed by the age author's key (verified for this pin).",
+    "version": "1.4.0",
+    "url": "https://github.com/FiloSottile/age/releases/download/v{version}/age-v{version}-{os}-{arch}.tar.gz",
+    "archive": "tar.gz",
+    "bins": {
+      "age": "age/age",
+      "age-keygen": "age/age-keygen"
+    },
+    "arch": {
+      "x64": "amd64",
+      "arm64": "arm64"
+    },
+    "sha256": {
+      "linux_x64": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+      "linux_arm64": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436",
+      "darwin_x64": "1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade",
+      "darwin_arm64": "4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876"
+    }
+  },
+  "grype": {
+    "_why": "Host-only (the host-security vuln scan, never `tools.ts install` on dev machines). The release checksums file is signed (sigstore bundle); verified for this pin with cosign 3.1.4: identity https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/main, issuer https://token.actions.githubusercontent.com.",
+    "version": "0.122.1",
+    "url": "https://github.com/anchore/grype/releases/download/v{version}/grype_{version}_{os}_{arch}.tar.gz",
+    "archive": "tar.gz",
+    "arch": {
+      "x64": "amd64",
+      "arm64": "arm64"
+    },
+    "sha256": {
+      "linux_x64": "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538",
+      "linux_arm64": "819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da",
+      "darwin_x64": "8063aef11b52e6da342068aa6980e92f40b28849eff990c8375a0a8e6b6dfbc5",
+      "darwin_arm64": "8bbb3c01695d1e954875cf9f7403c5d3cdb652caf763867955fad520e3cd6c00"
+    }
+  },
+  "syft": {
+    "_why": "Host-only (the host-security vuln scan, never `tools.ts install` on dev machines). The release checksums file is signed (sigstore bundle); verified for this pin with cosign 3.1.4: identity https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main, issuer https://token.actions.githubusercontent.com.",
+    "version": "1.57.2",
+    "url": "https://github.com/anchore/syft/releases/download/v{version}/syft_{version}_{os}_{arch}.tar.gz",
+    "archive": "tar.gz",
+    "arch": {
+      "x64": "amd64",
+      "arm64": "arm64"
+    },
+    "sha256": {
+      "linux_x64": "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b",
+      "linux_arm64": "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6",
+      "darwin_x64": "73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908",
+      "darwin_arm64": "38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224"
     }
   }
 }

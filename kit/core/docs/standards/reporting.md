@@ -55,7 +55,10 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
    job made and logged, e.g. posting less on a channel: information, never a question, `growth.md` rules 5 and 24),
    one path to the list of runs. Same cap as rule 4. A day
    with none of these sends no digest. It never repeats a message that was already sent. Optional fleet digest
-   (`--fleet`): one line per product that had something, the quiet products on one line.
+   (`--fleet`): one line per product that had something, the quiet products on one line. On Mondays it starts with
+   the speed line, which `report speed` also sends on its own at most once in 6 days: lead time p50 (run start to
+   merged/released), held % and gate p50 of the last 7 days against the week before, `slower` when lead or gate
+   grew by a fifth or held % by 5 points. A safety or quality change that costs speed says why (`speed:`).
    Release streak: when 2 or more of the product's last 3 release attempts (30 days) failed, settled or not, the
    digest's second line says so (`releases failing: 2 of the last 3 (<job> <outcome> <MM-DD>; ...)`); a failure of
    the streak that is new since the last digest alone makes a digest worth sending. The line goes away after clean
@@ -105,10 +108,25 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
 14. One path for alerts: the system that DETECTS a problem sends it, through the seam of rule 1: watch's notifier
     (monitor down after N failures, missed cron or heartbeat check-in, recovery closes it), cashbook (budget,
     guard, kill switch), the runner (failed runs, `needs you`). The hub sends exactly one message, the daily fleet
-    digest of Layer-1 changes (`hub.md`), composed by code from the same pulls and silent when nothing changed. No
+    digest of Layer-1 changes (`hub.md`), composed by code from the same pulls and silent when nothing changed or
+    nothing but an ok headline is left (self-heal lines: only what its fixer did not settle, once each). No
     other script, cron or agent sends alerts, and no model writes or summarises one.
     Why: alerts sent from a hub that received pushed copies went stale, doubled or stayed silent when a pusher died.
     Check: every sender in the platform repo is one of these four; `rg -n -i 'notify|telegram'` finds no other.
+
+15. When several products and host scripts share the owner's chat, one host router owns it: every product's
+    `command` sink and every host script hand their message to it, and nothing else posts there. At once only: a
+    product down, an owner-tagged ask (rule 10, a customer waiting for the owner's answer), an urgent issue not fixed
+    (rule 6) and events the owner asked for by name (a new sale). Everything else waits for the router's summary, at
+    most twice a day, which is a decision list: asks; problems nobody works on, or still open after 24 h; cost
+    increases past a set amount per month. Then two count lines: problems agents are still on (product names
+    only) and problems fixed or gone since the last summary. No releases, routine work, run counts, ids, hashes,
+    paths or links; nothing is sent when the list is empty (the count lines alone never send). A sender check lists
+    every program and message pattern allowed to post to the chat, fails on any other, and hands each new finding
+    to an agent once.
+    Why: owner correction: each new script, timer and job that posted to the shared chat directly, and a summary
+    full of releases, counts and fixed items, made the chat unreadable; the few lines that needed him were lost.
+    Check: the router's sender check exits 0; its summary of a day with only releases and fixed items is empty.
 
 Recommended channel (a capability, not a requirement): one bot in one group chat with one topic per product and
 one for the fleet; each product's `command` sink posts to its own topic, the fleet digest to the fleet topic.

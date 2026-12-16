@@ -36,6 +36,28 @@ release.
 6. Hardening: the kit's `host-security` module (`kit/services/host-security/README.md`): `install --dry-run`, install in
    `observe`, NEW ssh session, `confirm`; after a clean day of `--check`, `enforce` the same way. Set
    `KIT_HOST_SECURITY_CHECK` (host.env) so the daily `security` job reports drift.
+   Post-quantum (`kit/docs/standards/crypto.md`): `install.sh pq-check` must exit 0. Backups that leave the host:
+   pinned age (`/usr/local/lib/kit-security/bin/age-<v>`) to `age-keygen -pq` recipients only, then `pq: true` on
+   that backup. `ssh.pqOnly` only after every ssh client of the host has shown a hybrid `kex: algorithm` (`ssh -vv`);
+   a macOS client needs `KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com` in `~/.ssh/config`.
+   Vulnerability scans (same module, results through that `security` job's digest, only new findings): `vulns` (daily
+   CVE scan of running images + host packages, default on; needs ~10 GB free; first run makes every image SBOM,
+   later runs only new image IDs) and `surface` (weekly; list the site's own names in `surface.domains` and every
+   address they may resolve to, CDN ranges included, in `surface.ips`; `surface.vantage` = an argv that runs a
+   stdin script on another network, e.g. ssh to a second machine, else open ports are not probed). Prove each once:
+   `install.sh scan` / `install.sh surface`, then `--check` lists their items. The support desk's weekly red-team
+   (`support-chat-redteam.timer`) is installed by the desk installer, spend capped by `--max-usd`.
+   Edge HSTS: set `edgeHsts.provider` + `envFile` (the DNS/edge API token file) and every zone of the account gets
+   HSTS daily (`install.sh edge-hsts --dry-run` first: it names zones whose DNS-only names lack HTTPS).
+   Auto-fix (what reaches the owner is only what needs a person): `kit-host-security-heal.timer` (hourly) puts back
+   the confirmed sshd drop-in, firewall file/live table and upgrades config when the config is unchanged since the
+   last `confirm` (a config edit always needs install + confirm; nothing while someone is logged in); prove it once by
+   changing the drop-in, `install.sh heal`, `--check` shows `auto-fixed`. The daily `security` job takes patch fixes
+   and High/Critical same-major minor fixes itself (72 h hold); majors, an unknown open port, a certificate within a
+   week of expiry and a live leaked vendor secret come to the owner (urgent ones at once). Secrets the company issues
+   itself get a `rotate` entry in the site config (README "Secret rotation"); set `KIT_SECURITY_ROTATE` (host.env) to
+   `install.sh rotate leaks --config <file>` so a leaked one is rotated without a person; `install.sh rotate check`
+   clean and one `rotate run <name>` per new entry prove it.
 7. Model retirement: one weekly no-LLM job in the platform repo (standard rule 10) reads the AI vendors' retirement
    pages and their per-model usage metrics for every company project (last two weeks) and reports only models
    retiring within 60 days. Dates that came only by vendor mail go in a small file next to the job. Before switching
@@ -56,6 +78,9 @@ release.
 | autopilot entries only from `kit-fleet` (no product copy of `kit-listen-*`) | `infra/host-runner/<host>.json` | platform repo |
 | no model it calls retires within 60 days (weekly job, standard rule 10) | the job's last report | product repo |
 | repo on the company forge, default branch requires `kit/gate-full` (`kit doctor`: no `forge-*` finding) | forge protection, `fleet.json` repo URL | skill `kit-forge` |
+
+Generic host logic (rule 12): build it in the kit (module verb, template, kit command) and install it from a kit
+checkout with the platform's values only; a company-only tool goes in the platform allowlist with its reason.
 
 A product repo must not carry its own copy of a file another installer writes (a second source of one installed file
 drifts): delete the copy and point to the owner of the file.

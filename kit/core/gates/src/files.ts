@@ -49,8 +49,11 @@ export function changedFiles(root: string, baseRef?: string): string[] | null {
     }
   }
   if (!base) return null;
-  const diff = git(root, ["diff", "--name-only", "-z", base]) ?? "";
-  const untracked = git(root, ["ls-files", "-o", "--exclude-standard", "-z"]) ?? "";
+  // both sides of a rename: moving a file out of a step's inputs changes that step too
+  const diff = git(root, ["diff", "--no-renames", "--name-only", "-z", base]);
+  const untracked = git(root, ["ls-files", "-o", "--exclude-standard", "-z"]);
+  // a list that could not be read is no evidence that a step is unaffected: the caller checks everything
+  if (diff === null || untracked === null) return null;
   const headSha = git(root, ["rev-parse", "HEAD"])?.trim();
   if (!baseRef && base === headSha && !diff.replaceAll("\0", "") && !untracked.replaceAll("\0", "")) return null;
   const all = new Set([...diff.split("\0"), ...untracked.split("\0")].filter(Boolean));

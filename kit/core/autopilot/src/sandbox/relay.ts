@@ -5,6 +5,9 @@
 // dropped. One relay per session; its counters say how many requests went through and whether the upstream said 429.
 // A model request's body is checked too: only the allowed models, no server-side tools (web search/fetch, code
 // execution, MCP servers: the provider would act on the session's behalf outside the box), capped per session and run.
+// One exception per session: a session whose job may reach every public host (`sandbox.hosts: ["*"]`, security.md
+// rule 15) keeps the provider's web search tool, one reviewed version only, called directly by the model (never from
+// provider-run code), capped at `WEB_TOOL_MAX_USES` searches per request.
 
 import { createHash } from "node:crypto";
 import { chmodSync, readFileSync, statSync } from "node:fs";
@@ -26,8 +29,6 @@ export interface RelayConfig {
   maxRunBodyBytes: number;
   /** model ids a request may name (`*` at the end = prefix); empty = any */
   models: string[];
-  /** server-side tool types the provider may run for the session (default none) */
-  serverTools: string[];
   /** cap on a request's `max_tokens` / `max_output_tokens` (0 = the session's own) */
   maxOutputTokens: number;
   /** variables the session gets so its CLI uses the relay (no secrets: placeholders like `kit-relay`) */
@@ -115,7 +116,6 @@ export function loadRelay(file: string, uid = process.getuid?.() ?? -1): RelayCo
     maxRunRequests: num(j.maxRunRequests, Math.max(2000, maxRequests)),
     maxRunBodyBytes: num(j.maxRunBodyBytes, Math.max(768 * 1024 * 1024, maxBodyBytes)),
     models: list(j.models),
-    serverTools: list(j.serverTools),
     maxOutputTokens: num(j.maxOutputTokens, 0),
     env: strings(j.env),
   };
@@ -140,6 +140,23 @@ const CLIENT_TOOLS = new Set(["custom", "function", "local_shell", "shell", "app
 
 /** anthropic-beta flags that switch on provider-run tools or account resources: never passed on. */
 const DROP_BETA = /mcp|code-execution|web-fetch|web-search|files-api|computer-use|skills|container/i;
+
+/**
+ * The provider's web search, exactly the reviewed version (the one Claude Code sends) and its beta flag. Later versions
+ * can have the provider run code to filter results; web fetch is not needed (the agent's own fetch goes through the
+ * egress endpoint and its checks).
+ */
+const WEB_TOOL = "web_search_20250305";
+const WEB_BETA = "web-search-2025-03-05";
+
+/** Searches one request may let the provider run for a web session (each search is billed). */
+export const WEB_TOOL_MAX_USES = 8;
+
+/** What one session may use besides the client's own tools. */
+export interface SessionTools {
+  /** the provider's web search (only for a session that may reach every public host anyway) */
+  webTools?: boolean;
+}
 
 /** Top-level fields that hand the provider an outside resource or a stored state of the account: removed. */
 const DROP_FIELDS = ["mcp_servers", "container", "previous_response_id", "conversation", "prompt", "background"];
@@ -179,9 +196,10 @@ function outsideRef(o: Record<string, unknown>): string | null {
  * goes on (re-serialized: no duplicate-key reading the upstream could take differently).
  */
 export function checkBody(
-  cfg: Pick<RelayConfig, "models" | "serverTools" | "maxOutputTokens">,
+  cfg: Pick<RelayConfig, "models" | "maxOutputTokens">,
   body: ArrayBuffer,
   path = "/v1/messages",
+  tools: SessionTools = {},
 ): { body: ArrayBuffer; stripped: number } | string {
   let j: Record<string, unknown>;
   try {
@@ -199,7 +217,8 @@ export function checkBody(
     const type = o.type;
     if (type === "shell" && o.environment && o.environment.type !== "local") return false;
     return (
-      type === undefined || (typeof type === "string" && (CLIENT_TOOLS.has(type) || cfg.serverTools.includes(type)))
+      type === undefined ||
+      (typeof type === "string" && (CLIENT_TOOLS.has(type) || (!!tools.webTools && type === WEB_TOOL)))
     );
   };
   const choices: Record<string, unknown>[] = [];
@@ -226,12 +245,27 @@ export function checkBody(
       return;
     }
     if (Array.isArray(o.tools)) {
+      if (o.tools.some((t) => !t || typeof t !== "object" || Array.isArray(t))) {
+        refused = "a tool entry that is not an object";
+        return;
+      }
       const keep = o.tools.filter(clientTool);
       for (const t of o.tools)
         if (!keep.includes(t))
           removed.add((t as { name?: unknown; type?: unknown }).name ?? (t as { type?: unknown }).type);
       stripped += o.tools.length - keep.length;
       o.tools = keep;
+      // a kept web search runs at most WEB_TOOL_MAX_USES times per request (each search is billed), called by the
+      // model only: who else may call it is the provider's to decide, so the field goes
+      for (const t of keep) {
+        const w = t as { type?: unknown; max_uses?: unknown; allowed_callers?: unknown };
+        if (w.type !== WEB_TOOL) continue;
+        delete w.allowed_callers;
+        w.max_uses =
+          typeof w.max_uses === "number" && Number.isFinite(w.max_uses) && w.max_uses >= 1
+            ? Math.min(Math.floor(w.max_uses), WEB_TOOL_MAX_USES)
+            : WEB_TOOL_MAX_USES;
+      }
     }
     if (o.tool_choice && typeof o.tool_choice === "object") choices.push(o);
     for (const [k, x] of Object.entries(o)) {
@@ -404,6 +438,7 @@ export function startRelay(
   sock: string,
   uid?: number,
   run: RelayBudget = { requests: 0, bytes: 0 },
+  tools: SessionTools = {},
 ): Relay {
   const first = loadRelay(file, uid);
   const stats: RelayStats = {
@@ -461,7 +496,7 @@ export function startRelay(
           const keep = beta
             .split(",")
             .map((x) => x.trim())
-            .filter((x) => x && !DROP_BETA.test(x));
+            .filter((x) => x && (!DROP_BETA.test(x) || (!!tools.webTools && x.toLowerCase() === WEB_BETA)));
           if (keep.length) headers.set("anthropic-beta", keep.join(","));
           else headers.delete("anthropic-beta");
         }
@@ -472,7 +507,7 @@ export function startRelay(
         if (stats.bytes > first.maxBodyBytes) return deny(413, "byte cap of this session reached");
         if (run.bytes > first.maxRunBodyBytes) return deny(413, "byte cap of this run reached");
         if (body !== undefined && req.method === "POST") {
-          const checked = checkBody(first, body, url.pathname);
+          const checked = checkBody(first, body, url.pathname, tools);
           if (typeof checked === "string") return deny(403, checked);
           stats.stripped += checked.stripped;
           // what goes upstream is the validated value (a rewrite can be longer: it counts)

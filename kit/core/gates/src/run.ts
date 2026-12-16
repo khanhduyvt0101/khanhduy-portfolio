@@ -186,9 +186,7 @@ async function runStep(
       options.hosts ? !options.hosts.includes(cap) : cap in OS_CAPS && OS_CAPS[cap] !== process.platform,
     );
   const remote = missing.length > 0 && Boolean(options.remote);
-  if (missing.length && !remote) return { ...done("skipped", `needs host: ${missing.join(", ")}`), needs: missing };
-
-  let command = step.run;
+  // an unaffected step needs no machine at all: a missing capability makes a run incomplete only for steps it must run
   if (
     changed &&
     step.inputs?.length &&
@@ -196,6 +194,9 @@ async function runStep(
     !changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS))
   )
     return done("skipped", "unaffected");
+  if (missing.length && !remote) return { ...done("skipped", `needs host: ${missing.join(", ")}`), needs: missing };
+
+  let command = step.run;
   if (command.includes("{changed}")) {
     const pool = (changed ?? options.files).filter((f) => existsSync(join(root, f)));
     const relevant = step.inputs?.length ? pool.filter((f) => matchesAny(f, step.inputs ?? [])) : pool;

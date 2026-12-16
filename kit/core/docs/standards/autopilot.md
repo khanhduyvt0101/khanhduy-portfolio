@@ -213,9 +213,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Check: `bun test kit/core/autopilot/signal.test.ts`; `autopilot run feature --dry-run --json` names the precheck.
 19. A host with many products schedules by fleet lanes, not one scheduler job per product job: six lanes (`care`,
     `release`, `growth`, `custom`, `digest`, `platform`) queue the entries whose own cron fired (zero tokens), ONE
-    `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support, one writing run
-    per product), and a separate `reap` settles runs, opens breakers per (product, job, failure class; infra never
-    counts, a release on its first `deploy_failed`) and checks per-product freshness. Ownership is per (product,
+    `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support/platform-lane
+    work, one writing run per product), and a separate `reap` settles runs, opens breakers per (product, job, failure
+    class; infra never counts, a release on its first `deploy_failed`) and checks per-product freshness. Ownership is per (product,
     lane): `legacy` | `shadow` | `fleet` (`<state>/fleet/owners.json`), re-checked at claim time; kit.config
     `autopilot.fleet` opts out. An agent host that shuts down under a session (exit 130) is `interrupted`: retried,
     never a failure. A claimed issue that still hurts real users after the claim, or whose claim went stale, is a

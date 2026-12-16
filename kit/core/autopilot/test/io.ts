@@ -29,11 +29,17 @@ else if (mode === "controller" || mode === "verify-controller") {
   } else {
     assert.equal(KIT_COMMIT, "");
     assert.equal(KIT_PR_HEAD, head);
-    const branch = git("symbolic-ref", "HEAD");
-    assert.equal(git("ls-remote", "origin", branch), `${head}\t${branch}`);
+    // on the run branch (unboxed) or detached at the decided head (a boxed run): the PR branch holds that head
+    const sym = Bun.spawnSync(["git", "symbolic-ref", "-q", "HEAD"]);
+    if (sym.exitCode === 0) {
+      const branch = sym.stdout.toString().trim();
+      assert.equal(git("ls-remote", "origin", branch), `${head}\t${branch}`);
+    } else assert.match(git("ls-remote", "origin", "refs/heads/ap/*"), new RegExp(`^${head}\t`, "m"));
     const base = git("ls-remote", "origin", "refs/heads/main").split("\t")[0];
     assert.equal(base, git("rev-parse", "HEAD^")); // Kit has not merged the PR.
     writeFileSync(file, head);
+    // the gate steps a boxed run left to the controller (security.md rule 13)
+    if (process.env.KIT_HOST_STEPS) writeFileSync(`${file}.host-steps`, process.env.KIT_HOST_STEPS);
     if (words[0] === "refused") process.exit(9);
     else if (words[0] === "malformed") console.log(head.slice(0, 12));
     else if (words[0] === "unmerged") console.log(head);

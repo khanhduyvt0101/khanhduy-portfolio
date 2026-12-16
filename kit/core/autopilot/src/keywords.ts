@@ -347,6 +347,20 @@ export function hostSetting(name: string, env: Record<string, string | undefined
   return undefined;
 }
 
+/**
+ * The vendor-neutral part of paid keyword data use, sent with the host's notes: how a boxed run uses a keyword-data
+ * service through the runner's relay (security.md rule 22) and the limits that hold either way. The host's notes keep
+ * only its own choices (vendor endpoints, its agent tool, its cost books, cache paths).
+ */
+export const KEYWORD_DATA_RULES =
+  "Boxed run (your prompt lists a keyword-data service with its `$KIT_SERVICE_<NAME>_URL`): call only the endpoints " +
+  "the prompt lists, with no auth header and no query string. The runner adds the login, caps the run (USD in the " +
+  "prompt) and books every cost: do not call the vendor's balance endpoint, a cost tool, `keywords.ts spend` or a " +
+  "cache folder; a 403 = cap reached or not allowed: stop paid calls. Otherwise follow `guide`. Always: small fixed " +
+  "limits (20-50 rows, one seed per suggestions call, every shortlisted keyword in one overview call), no pagination; " +
+  "an empty answer is missing data (null), not zero volume; report the total cost in the summary; never print " +
+  "credentials.";
+
 export const DATA_OPS = ["ideas", "volume", "serp"] as const;
 export type DataOp = (typeof DATA_OPS)[number] | "suggest";
 /**
@@ -365,6 +379,7 @@ export function dataBrief(d: DataDeps): Record<string, unknown> {
     return {
       source: "host data tool: follow `guide`; after each paid call run `keywords.ts spend --add <usd> --op <what>`",
       budget,
+      rules: KEYWORD_DATA_RULES,
       guide: readFileSync(guide, "utf8").slice(0, 3000),
     };
   return { source: "none on this host: search numbers and `keywords.ts suggest` only", budget };

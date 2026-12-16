@@ -28,22 +28,50 @@ export type TriageReport = {
 
 export type Verdict = { close: "internal_test" | "spam"; note: string } | null;
 
+/**
+ * What a change expects of the report (a boxed support run): the status it read and, for a reply, the newest message
+ * of the thread (`none` = no message yet). The service refuses the change with 409 when the report moved on (headers
+ * `x-expect-status` / `x-expect-last-message`; a service without them ignores the headers, so the caller still
+ * checks first). `feedbackctl` cannot send them: the caller's own check is all it gets.
+ */
+export interface Expect {
+  status?: string;
+  lastMessage?: string;
+}
+
 /** One admin connection to the Feedback service: its HTTP admin API, or the host's `feedbackctl`. */
 export interface FeedbackAdmin {
   list(app: string): Promise<TriageReport[]>;
   show(id: string): Promise<TriageReport>;
-  setStatus(id: string, status: string, note: string): Promise<void>;
+  setStatus(id: string, status: string, note: string, expect?: Expect): Promise<void>;
   /** the report with every mail in and out (`GET /feedback/:id/thread`; a boxed support run's prefetch) */
   thread(id: string): Promise<{
     report: TriageReport & Record<string, unknown>;
     do_not_contact?: boolean;
     can_email?: boolean | string;
-    messages: { direction: string; subject?: string | null; body?: string | null; created_at?: number }[];
+    messages: {
+      id?: string;
+      direction: string;
+      subject?: string | null;
+      body?: string | null;
+      created_at?: number;
+    }[];
   }>;
-  /** mail the reporter (a boxed support run's checked `reply` effect) */
-  reply(id: string, text: string): Promise<void>;
+  /** mail the reporter (a boxed support run's checked `reply` effect); the new message's id when the service says it */
+  reply(id: string, text: string, expect?: Expect): Promise<{ message?: string } | undefined>;
   /** link the report to a bug id */
-  link(id: string, bug: string): Promise<void>;
+  link(id: string, bug: string, expect?: Expect): Promise<void>;
+}
+
+const REFUSED = new Set([400, 403, 404, 409, 422]);
+
+/** The Feedback service refused a call before acting (its JSON 400/403/404/409/422): nothing was done. */
+export class FeedbackRefused extends Error {
+  // the autopilot runner matches it by name (core/autopilot/src/support-box.ts): it may not import this module
+  override readonly name = "FeedbackRefused";
+  constructor(readonly status: number) {
+    super(`feedback service answered ${status}`);
+  }
 }
 
 export const STALE_MS = 48 * 3600_000;
@@ -179,47 +207,75 @@ export function apiAdmin(
 ): FeedbackAdmin {
   const root = base.replace(/\/+$/, "");
   const headers = { authorization: `Bearer ${token}`, "x-actor": actor };
-  const call = async (path: string, init: RequestInit = {}) => {
+  const call = async (path: string, init: RequestInit = {}, expect: Expect = {}) => {
     const res = await fetcher(`${root}${path}`, {
       ...init,
-      headers: { ...headers, ...(init.body ? { "content-type": "application/json" } : {}) },
+      headers: {
+        ...headers,
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        ...(expect.status ? { "x-expect-status": expect.status } : {}),
+        ...(expect.lastMessage ? { "x-expect-last-message": expect.lastMessage } : {}),
+      },
       signal: AbortSignal.timeout(20_000),
     });
+    // the service's own refusals, given before it acts (bad request, not allowed, no such report, moved on):
+    // the caller knows nothing was done. Any other failure may have acted (a timeout, a 5xx, a proxy's answer).
+    if (REFUSED.has(res.status)) {
+      // only the service's own error body (`{error: {code}}`), never a proxy's page
+      const body = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+      if (typeof body?.error?.code === "string") throw new FeedbackRefused(res.status);
+      throw new Error(`feedback service answered ${res.status}`);
+    }
     if (!res.ok) throw new Error(`feedback service answered ${res.status}`);
     return res.json() as Promise<Record<string, unknown>>;
   };
   return {
     async list(app) {
-      const body = await call(`/admin/v1/feedback?app=${encodeURIComponent(app)}&status=open&limit=100`);
-      if (!Array.isArray(body.reports)) throw new Error("unexpected answer (no reports)");
-      return body.reports as TriageReport[];
+      // up to 3 pages (newest first): older open reports are not cut off by 100 newer ones
+      const out: TriageReport[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 3; page++) {
+        const body = await call(
+          `/admin/v1/feedback?app=${encodeURIComponent(app)}&status=open&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        );
+        if (!Array.isArray(body.reports)) throw new Error("unexpected answer (no reports)");
+        out.push(...(body.reports as TriageReport[]));
+        cursor = typeof body.next_cursor === "string" ? body.next_cursor : null;
+        if (!cursor) break;
+      }
+      return out;
     },
     async show(id) {
       const body = await call(`/admin/v1/feedback/${encodeURIComponent(id)}`);
       return (body.report ?? body) as TriageReport;
     },
-    async setStatus(id, status, note) {
-      await call(`/admin/v1/feedback/${encodeURIComponent(id)}/status`, {
-        method: "POST",
-        body: JSON.stringify({ status, note }),
-      });
+    async setStatus(id, status, note, expect) {
+      await call(
+        `/admin/v1/feedback/${encodeURIComponent(id)}/status`,
+        { method: "POST", body: JSON.stringify({ status, note }) },
+        expect,
+      );
     },
     async thread(id) {
       const body = await call(`/admin/v1/feedback/${encodeURIComponent(id)}/thread`);
       if (!body.report || !Array.isArray(body.messages)) throw new Error("unexpected answer (no thread)");
       return body as Awaited<ReturnType<FeedbackAdmin["thread"]>>;
     },
-    async reply(id, text) {
-      await call(`/admin/v1/feedback/${encodeURIComponent(id)}/reply`, {
-        method: "POST",
-        body: JSON.stringify({ text }),
-      });
+    async reply(id, text, expect) {
+      const body = await call(
+        `/admin/v1/feedback/${encodeURIComponent(id)}/reply`,
+        { method: "POST", body: JSON.stringify({ text }) },
+        expect,
+      );
+      const m = (body.message as { id?: unknown } | undefined)?.id;
+      return typeof m === "string" ? { message: m } : {};
     },
-    async link(id, bug) {
-      await call(`/admin/v1/feedback/${encodeURIComponent(id)}/link`, {
-        method: "POST",
-        body: JSON.stringify({ bug_id: bug }),
-      });
+    async link(id, bug, expect) {
+      await call(
+        `/admin/v1/feedback/${encodeURIComponent(id)}/link`,
+        { method: "POST", body: JSON.stringify({ bug_id: bug }) },
+        expect,
+      );
     },
   };
 }
@@ -259,6 +315,7 @@ export function cliAdmin(bin: string, actor = "autopilot-triage"): FeedbackAdmin
     },
     async reply(id, text) {
       await run(["reply", id, "--text", text]);
+      return {};
     },
     async link(id, bug) {
       await run(["link", id, bug]);

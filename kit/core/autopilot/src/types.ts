@@ -83,7 +83,27 @@ export interface JobConfig {
    * name globs on 443 through the runner's egress endpoint (`*` = any public name; TLS end to end, no credential).
    * Default: the kind's (`growth`, `blog`: `["*"]`), else none.
    */
-  sandbox?: { hosts?: string[] };
+  /**
+   * What a boxed session may reach besides the model (security.md rules 15, 20): public `hosts` through the egress
+   * endpoint, and `prefetch`, a command the runner runs before the session (main checkout, the runner's environment)
+   * whose output the session gets in its prompt as data.
+   */
+  sandbox?: {
+    hosts?: string[];
+    prefetch?: string;
+    /**
+     * Credentialed APIs the job's first boxed session may call through the runner (security.md rule 22): id ->
+     * upstream, credential env names, allowed endpoints and caps. The credential never enters the box.
+     */
+    services?: Record<string, ServiceSpec>;
+  };
+  /**
+   * Typed effects (standard `security.md` rule 21): actions that leave the run (a mail, a store update, a listing)
+   * which the session only REQUESTS in `.autopilot/effects.json` (`[{op, args}]`). After the run the runner checks
+   * each request against this table and carries out the allowed ones with the operator's command, outside the box
+   * and with the runner's credentials; the session never holds them. Keys are op names.
+   */
+  effects?: Record<string, EffectSpec>;
   /**
    * Zero-token check before anything else: one command in the repo. A non-zero exit means "nothing to do": no
    * worktree, no agent session, no ledger row, no report, exit 0. Unset = always run, except kinds `bugfix` and
@@ -206,10 +226,24 @@ export interface AutopilotConfig {
      */
     secondCheck?: string | null;
     /**
+     * Shadow first stage of the second check: a command (`{diff_file}` `{run_id}` `{trust}`) that prints
+     * `{"scores": {"<category>": p}}` for the reviewed diff (`scripts/first-stage.ts`). Recorded next to the second
+     * check's verdict in `<stateDir>/first-stage.jsonl`; never changes a decision. Unset = off (also host
+     * `KIT_SECOND_CHECK_FIRST_STAGE`).
+     */
+    firstStage?: string | null;
+    /**
      * Variable names (besides `trust/env.ts` TREE_ENV) a command in an untrusted run's worktree may see: its gate,
      * git hooks and installs run code the session wrote, so they never get the runner's whole environment.
      */
     treeEnv?: string[];
+    /**
+     * Gate steps that run only outside the OS sandbox (a host file, a host user, a device; standard `security.md`
+     * rule 13): a boxed run never runs them, neither in the box nor on this machine. A change that touches their
+     * inputs stays on its PR (held); a change that does not gates fully in the box. Steps whose `host` capabilities
+     * the box lacks (docker, xcode, ...) are treated the same without being listed.
+     */
+    hostSteps?: string[];
   };
   agent?: {
     command: string;
@@ -316,7 +350,9 @@ export interface AutopilotConfig {
    * prompt; default `$KIT_BLOG_IMAGE_CMD`, else `KIT_BLOG_IMAGE_CMD=` in the host file `$KIT_HOST_ENV`
    * (`/etc/kit/host.env`); `""` = none (real screenshots and the OG image only).
    */
-  blog?: { imageCommand?: string };
+  /** `imageDirs`: repo-relative folder prefixes under which a BOXED blog run's image brief may name its post and web
+   * folders; the runner makes those images after the session (`blog.md` rule 10). None = no generated images there. */
+  blog?: { imageCommand?: string; imageDirs?: string[] };
 }
 
 export interface TriggerConfig {
@@ -352,7 +388,9 @@ export interface Job
   /** A stricter profile from kit.config, else unset (the trust decides). */
   profile?: "contained" | "reader";
   /** What a boxed session may reach besides the model (`JobConfig.sandbox`, kind default). */
-  sandbox: { hosts: string[] };
+  /** Typed effects the session may request (`JobConfig.effects`, checked); empty = none. */
+  effects: Record<string, EffectSpec>;
+  sandbox: { hosts: string[]; prefetch?: string; services: Record<string, ServiceSpec> };
   /** Fleet lane from kit.config (`JobConfig.lane`), else unset (the kind decides). */
   lane?: string;
   /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
@@ -421,8 +459,18 @@ export interface Settings {
   search: { schedule: string | null; command: string; submit: string | null } | null;
   /** Blog image command (`AutopilotConfig.blog.imageCommand`), or null for none. */
   blogImageCommand: string | null;
+  /** Folder prefixes for runner-made images (`AutopilotConfig.blog.imageDirs`) and the image unit's host binds
+   * (`KIT_BLOG_IMAGE_BINDS`, env or host file). */
+  blogImageDirs: string[];
+  blogImageBinds: string;
   /** Decision layer (standard `security.md`): canary files (config + host `KIT_CANARY_FILES`) and the second check. */
-  security: { canaryFiles: string[]; secondCheck: string | null; treeEnv: string[] };
+  security: {
+    canaryFiles: string[];
+    secondCheck: string | null;
+    firstStage: string | null;
+    treeEnv: string[];
+    hostSteps: string[];
+  };
   /** The host's second-opinion advisor (`advisor.ts`), or null for none. */
   advisor: Advisor | null;
 }
@@ -496,3 +544,64 @@ export type Exec = (
     reap?: boolean;
   },
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+/** One string field of an effect's args (security.md rule 21). Unknown fields are refused. */
+export interface EffectField {
+  /** longest allowed value in characters (required: also bounds `pattern`) */
+  max: number;
+  /** the request must name it */
+  required?: boolean;
+  /** newlines allowed (a mail body); every other field is one line */
+  multiline?: boolean;
+  /** an anchored regular expression the whole value must match */
+  pattern?: string;
+  /** one mail address; a list = only those domains */
+  email?: true | string[];
+  /** one https URL without credentials; a list = only hosts matching those globs (`*.name`) */
+  url?: true | string[];
+}
+
+/** One declared effect op (`JobConfig.effects`). */
+export interface EffectSpec {
+  /** the operator's command (one shell line from kit.config.ts); gets the args as JSON on stdin, never in its line */
+  run: string;
+  /** requests of this op per run (default 1, at most 20) */
+  max?: number;
+  /** carried out per product and UTC day at most (counted from the effects log) */
+  perDay?: number;
+  /** args whose values make a request unique: the same values are carried out once, ever (default: all args);
+   * `$day` adds the runner's UTC day (once per day) */
+  key?: string[];
+  /** `merged`: only when the run's change merged (default: any run that ended ok and not held) */
+  when?: "ok" | "merged";
+  /** the args the op takes */
+  args: Record<string, EffectField>;
+}
+
+/** One credentialed service of a boxed session (`JobConfig.sandbox.services`, security.md rule 22). */
+export interface ServiceSpec {
+  /** https base URL of the API (no path query) */
+  url: string;
+  /** where the credential comes from (env names of the runner; never values) */
+  auth:
+    | { basic: [string, string] }
+    | { bearer: string }
+    | { header: string; env: string }
+    /** a runner command that prints the header's whole value (e.g. read from a secrets store); run per session */
+    | { header: string; command: string };
+  /** `METHOD /path` entries (`*` = one plain path segment); nothing else passes */
+  allow: string[];
+  /** requests per run (default 30, at most 500) */
+  maxRequests?: number;
+  /** one request body in bytes (default 8192, at most 65536) */
+  maxBodyBytes?: number;
+  /** one answer in bytes (default 2 MiB, at most 16 MiB) */
+  maxResponseBytes?: number;
+  /** stop once the answers' `costField` adds up to this (the vendor's own price per call) */
+  maxCostUsd?: number;
+  costField?: string;
+  /** body keys refused anywhere (case-insensitive): callback/postback URLs and the like */
+  denyKeys?: string[];
+  /** run by the runner after the session when the run spent anything: env KIT_SERVICE_COST, KIT_SERVICE_REQUESTS */
+  book?: string;
+}

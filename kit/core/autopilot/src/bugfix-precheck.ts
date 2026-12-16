@@ -68,7 +68,10 @@ export async function bugfixPrecheck(
         line: `bugfix precheck: ${open.length} real-user issue(s): ${open
           .slice(0, 5)
           .map((i) => `${i.id} (${i.users} user${i.users === 1 ? "" : "s"})`)
-          .join(", ")}${notes.length ? `; ${notes.join("; ")}` : ""}`,
+          .join(", ")}${notes.length ? `; ${notes.join("; ")}` : ""}\nKIT_INPUT_ISSUES: ${open
+          .slice(0, 50)
+          .map((i) => i.id)
+          .join(" ")}`,
       };
   }
   let feedback: Awaited<ReturnType<typeof openReports>>;

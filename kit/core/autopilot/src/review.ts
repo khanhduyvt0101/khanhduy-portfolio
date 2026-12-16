@@ -160,6 +160,8 @@ export async function reviewInBox(
         product: s.product,
         worktree: dir,
         env,
+        // a hold written before a timeout still holds (only a session that ended well may say ok)
+        salvage: ["answer.json"],
       });
       const a = await runAgent({ ...s, agent: { ...s.agent, command } }, box.exec, {
         dir,
@@ -174,10 +176,13 @@ export async function reviewInBox(
       // a hold counts whatever the exit; an ok only from a session that ended well (not one that wrote ok, then failed)
       if (r.code === 3 || (r.code === 0 && a.code === 0))
         return { ...r, note: `review session exit ${a.code}, attempt ${attempt}` };
-      // a session that ended well with no valid answer is a verdict-less review (held); a failed one (timeout, crash)
-      // is the machine's: tried once more, then the run waits and is resumed (`infra`)
-      last = { code: 1, note: `review session exit ${a.code}: no valid answer`, infra: a.code !== 0 };
-      if (a.code === 0) return last;
+      // a session that ended with no valid answer is a verdict-less review (held): also one the model ended in an
+      // error (exit 1: an error result, its turn limit), which a steered reviewer can do on purpose (a retry loop would
+      // keep the PR waiting); only the machine's failures (timeout, temporary, killed, cannot run) are tried once
+      // more (a quota signal too), then the run waits and is resumed (`infra`)
+      const machine = a.code === null || a.code === 124 || a.code === 75 || a.code >= 126 || !!a.quota;
+      last = { code: 1, note: `review session exit ${a.code}: no valid answer`, infra: machine };
+      if (!machine) return last;
     } catch (e) {
       last = {
         code: 1,

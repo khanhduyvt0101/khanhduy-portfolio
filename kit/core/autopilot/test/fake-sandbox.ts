@@ -6,7 +6,7 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BoxFactory, cloneAt, copyBack } from "../src/sandbox/box.ts";
+import { BACK, type BoxFactory, cloneAt, copyBack } from "../src/sandbox/box.ts";
 import { type ContainedFactory, importWork, takeBundle } from "../src/sandbox/contained.ts";
 import { postlude } from "../src/sandbox/inner.ts";
 import { realExec } from "../src/util.ts";
@@ -31,7 +31,11 @@ export const fakeBox =
         join(fakeDir, "sandbox.jsonl"),
         `${JSON.stringify({ dir: o.worktree, command: cmd.at(-1), profile: opts.env?.KIT_RUN_PROFILE })}\n`,
       );
-      return realExec(cmd, { ...opts, cwd: o.worktree });
+      const r = await realExec(cmd, { ...opts, cwd: o.worktree });
+      // like the real box: a session that timed out brings back only what the caller salvages
+      if (r.code === 124)
+        for (const f of BACK) if (!o.salvage?.includes(f)) rmSync(join(o.worktree, ".autopilot", f), { force: true });
+      return r;
     },
   });
 

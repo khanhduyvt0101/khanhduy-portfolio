@@ -22,7 +22,7 @@ import {
 import { retryBusy, runJob } from "./pipeline.ts";
 import { runReleaseHooks } from "./release-hooks.ts";
 import { sweepReleased } from "./release-sweep.ts";
-import { digest, fleetDigest, flushReports, reportNoStart } from "./report.ts";
+import { digest, fleetDigest, flushReports, reportNoStart, speedLine, speedReport } from "./report.ts";
 import { acquireReleaseLock, catchUp, listen, pausedBy, quotaPausedUntil, releaseWaitS, trigger } from "./trigger.ts";
 import { EXIT, type Settings } from "./types.ts";
 import { realExec } from "./util.ts";
@@ -52,6 +52,10 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
                             busy retry (every 30 min)
   sandbox check             can this host run reader sessions in the OS sandbox (root, systemd, relay file, enforcing
                             host; security.md rule 10): prints the unit's properties, exit 1 with the reason if not
+  sandbox relay init --provider claude-plan|anthropic|openai [--out <file>] [--models a,b] [--stdin] [--check]
+                            write the relay file (0600) from the provider's env var (CLAUDE_CODE_OAUTH_TOKEN of
+                            \`claude setup-token\`, ANTHROPIC_API_KEY, OPENAI_API_KEY) or stdin; never printed; an
+                            identical file is left alone; --check: exit 0 same, 1 differs or missing, writes nothing
   decide --head <sha> [--trust untrusted|hostile] [--job <id>]  the merge decision of a change made outside the
                             runner from outsiders' text (security.md rule 4, second check incl.): exit 0 = may merge, 3 = held
   retry                     start again the scheduled jobs whose start found every agent lease taken (\`skipped /
@@ -65,6 +69,8 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
                             next sync without them enables them again). Exit 1
                             when a monitor could not be updated (or watch lacks the endpoint)
   report digest [--fleet]   send the daily digest of this product (or one line per product of this machine)
+  report speed [--dry-run]  the fleet's delivery speed, last 7 days vs the week before (lead time p50, held %, gate
+                            p50) as one report, at most once in 6 days (schedule it weekly); --dry-run only prints it
   status                    runs of the last 24 h, outbox backlog, held reports
   outbox flush              deliver the outbox now (exit 1 when something could not be delivered)
   ledger [--since <ISO>]    run history as JSON
@@ -97,7 +103,9 @@ function parse(argv: string[]) {
     const a = argv[i] ?? "";
     if (!a.startsWith("--")) pos.push(a);
     else if (a.includes("=")) flags[a.slice(2, a.indexOf("="))] = a.slice(a.indexOf("=") + 1);
-    else if (["json", "dry-run", "help", "fleet", "prune", "off", "shadow", "write"].includes(a.slice(2)))
+    else if (
+      ["json", "dry-run", "help", "fleet", "prune", "off", "shadow", "write", "stdin", "check"].includes(a.slice(2))
+    )
       flags[a.slice(2)] = "1";
     else flags[a.slice(2)] = argv[++i] ?? "";
   }
@@ -184,6 +192,22 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
       (s) => schedule(s).data as { entries: { id: string; cron: string; timeoutS: number }[] },
     );
     return r.code === 0 ? ok(r.data, r.human) : { ...fail(r.human, r.code, r.data), human: r.human };
+  }
+  if (cmd === "sandbox" && arg === "relay") {
+    // host-wide like the fleet commands: the relay file of this machine, from the operator's own model login
+    if (pos[2] !== "init")
+      return fail("usage: autopilot sandbox relay init --provider <p> [--out f] [--stdin] [--check]");
+    const { relayCheck, relayInit } = await import("./sandbox/relay-init.ts");
+    try {
+      if (flags.check) {
+        const r = await relayCheck(flags);
+        return r.ok ? ok({ file: flags.out || "/etc/kit/sandbox-relay.json", drift: false }, r.human) : fail(r.human);
+      }
+      const human = await relayInit(flags);
+      return ok({ file: flags.out || "/etc/kit/sandbox-relay.json" }, human);
+    } catch (e) {
+      return fail(e instanceof Error ? e.message : String(e));
+    }
   }
   const s = await loadSettings(resolve(flags.repo ?? process.cwd()));
   if (cmd === "release") {
@@ -273,12 +297,19 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
     const { boxConfig, boxProblem, describeBox } = await import("./sandbox/box.ts");
     const c = boxConfig(s);
     const problem = boxProblem(c);
-    const { sandboxKinds } = await import("./sandbox/contained.ts");
-    const kinds = [...sandboxKinds()].join(",") || "(none: KIT_SANDBOX_KINDS; contained runs are not boxed)";
-    const human = `${describeBox(c, process.env)}\nenforcing host: ${s.agent.contained ?? "(none: agent.contained / KIT_AGENT_CONTAINED)"}\ncontained kinds boxed: ${kinds}`;
+    const { legacySandboxKinds, unboxedKinds } = await import("./sandbox/contained.ts");
+    const unboxed = [...unboxedKinds()].join(",");
+    const kinds = unboxed
+      ? `all but ${unboxed} (KIT_CONTAINED_UNBOXED in the product's env files or the host file: those run without the box, one digest line each)`
+      : "all (no KIT_CONTAINED_UNBOXED)";
+    const legacy = legacySandboxKinds()
+      ? `\nwarning: KIT_SANDBOX_KINDS=${legacySandboxKinds()} is ignored now (every contained kind is boxed); use KIT_CONTAINED_UNBOXED for a kind this host cannot box yet`
+      : "";
+    const human = `${describeBox(c, process.env)}\nenforcing host: ${s.agent.contained ?? "(none: agent.contained / KIT_AGENT_CONTAINED; contained runs are skipped)"}\ncontained kinds boxed: ${kinds}${legacy}`;
+    const lever = { unboxed: [...unboxedKinds()], legacySandboxKinds: legacySandboxKinds() || null };
     return problem || !s.agent.contained
-      ? { ...fail(problem || "no enforcing agent host", EXIT.error, { problem }), human }
-      : ok({ problem: "" }, human);
+      ? { ...fail(problem || "no enforcing agent host", EXIT.error, { problem, ...lever }), human }
+      : ok({ problem: "", ...lever }, human);
   }
   if (cmd === "retry") {
     const retried = await retryBusy(s);
@@ -330,6 +361,14 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
       await flushReports(ledger, s, s.product);
       const d = flags.fleet ? await fleetDigest(ledger, s) : await digest(ledger, s);
       return ok({ ...d, ...(delivery && { delivery }) }, d.sent ? d.text : "digest: nothing worth a message");
+    }
+    if (cmd === "report" && arg === "speed") {
+      if (flags["dry-run"]) {
+        const line = speedLine(ledger, s, Date.now());
+        return ok({ sent: false, ...line }, line.text);
+      }
+      const d = await speedReport(ledger, s);
+      return ok(d, d.sent ? d.text : `speed: already reported this week; ${d.text}`);
     }
     if (cmd === "status") {
       const runs = ledger.listRuns(Date.now() - 86400_000, 50, s.product);

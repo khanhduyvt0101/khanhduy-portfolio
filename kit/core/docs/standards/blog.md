@@ -69,5 +69,23 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
 9. Nothing publishes past a failed gate. Before a post or refresh ships, the pre-publish checklist (skill
    reference) passes: content, markup and the image command's check of the post (manifest valid, files present,
    sizes, alt per language, no text baked into generated images, metadata present, every generated image looked
-   at and approved). A failure is fixed in the run or the post waits.
+   at and approved; runner-made images of rule 10: approved by the runner's checks). A failure is fixed in the run or
+   the post waits.
    Check: the run summary carries the image check's result line.
+
+10. A boxed blog run gets its images from the runner. The image command drives a generator on the operator's login,
+   so it never runs in the box: the session writes the post and an image brief (`result.json` `images`: post and
+   web folder under the job's `blog.imageDirs`, id, kind `hero` or `illustration`, a scene of plain words, alt per
+   language, optional caption and text/arrow/box overlays; at most 6), and draws diagrams in code. After the session
+   and before the gate the runner checks every field (folders, shapes, sizes, control and bidi characters, runner
+   secrets, canaries), refuses briefs of a run that changed a `brand/` folder or the post's `images.json`/`raw/`,
+   checks the tree out at the run's head with hooks and filters off, asks the command's `quota` first (exit 75 = none
+   this run), and runs `gen`, `check` and `approve` in a transient unit (read-only system, empty home with only the
+   host's `KIT_BLOG_IMAGE_BINDS`, writable only its work folder, `KIT_BLOG_IMAGE_RUNNER=1`). An image stays only when
+   the command's check passes with OCR (no baked text); its approval is recorded as runner checks, never as a look.
+   Only new image files and the post's manifest are committed onto the run branch; then the normal gate, second
+   check, merge and deploy run. Caps: 6 per run, 12 per product per UTC day, 420 s per image, 900 s per run. An image
+   not made is left out (the gate's fix round drops its reference; a later run asks again).
+   Why: the blog jobs ran unboxed only because the session drove the generator; the brief is session text, so only
+   deterministic code reads it, and the generator sees nothing but a fixed template around plain words.
+   Check: `core/autopilot/blog-images.test.ts`, `core/autopilot/blog.test.ts`.

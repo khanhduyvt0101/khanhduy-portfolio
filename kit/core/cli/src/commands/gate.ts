@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { GateStep } from "../../../config/src/index.ts";
@@ -463,6 +463,29 @@ function offloadedResult(gate: string, code: number, stdout: string): Result {
   return fail(`gate ${gate}: build queue returned no gate JSON (exit ${code})`, code || EXIT.internal, { gate });
 }
 
+/**
+ * Inside a build-queue job ($BUILDQ_OUT set), the first failed gate leaves its step and exit code as the job's
+ * summary (buildq f309: `.buildq-summary.json`, shown by build-run at the end), so a caller reading a failed pre-push
+ * or check job sees which gate step failed without reading the logs. The first failure wins (a later hook's gate does
+ * not overwrite it); never written for a pass.
+ */
+export function noteJobSummary(
+  gate: string,
+  step: string | undefined,
+  code: number,
+  failed: string[],
+  env: Record<string, string | undefined> = process.env,
+): void {
+  const out = env.BUILDQ_OUT;
+  if (!out || !existsSync(out)) return;
+  const file = join(out, ".buildq-summary.json");
+  if (existsSync(file)) return;
+  const note = `gate ${gate} failed: ${failed.join(", ")}`.slice(0, 200);
+  try {
+    writeFileSync(file, JSON.stringify({ step: `gate ${gate}: ${step ?? "?"}`.slice(0, 80), exit: code, note }));
+  } catch {}
+}
+
 function recordGateProof(root: string, key: string, gate: string): void {
   recordPass(root, key, { step: `gate-proof:${gate}`, gate, seconds: 0 });
 }
@@ -561,6 +584,22 @@ export function onlySteps(steps: ResolvedStep[], ids: string[]): ResolvedStep[] 
     .map((step) => (step.after ? { ...step, after: step.after.filter((id) => keep.has(id)) } : step));
 }
 
+/** The capability of steps that run only outside the autopilot's OS sandbox: no machine declares it. */
+export const OUTSIDE_SANDBOX = "outside-sandbox";
+
+/**
+ * In the autopilot's OS sandbox (`KIT_GATE_HOST_STEPS`, set by the runner from the base's `security.hostSteps`): those
+ * steps need a capability the box never has, so an affected one is skipped as `needs host` (the PR is held) and an
+ * unaffected one as `unaffected`. Never set elsewhere.
+ */
+export function outsideSandbox(steps: ResolvedStep[], env: Record<string, string | undefined> = process.env) {
+  const ids = new Set((env.KIT_GATE_HOST_STEPS ?? "").split(",").filter(Boolean));
+  if (!ids.size) return steps;
+  return steps.map((step) =>
+    ids.has(step.id) ? { ...step, host: [...[step.host ?? []].flat(), OUTSIDE_SANDBOX], dispatch: false } : step,
+  );
+}
+
 /** `kit gate fast|full|deploy|extended`. */
 export async function gate(ctx: Ctx): Promise<Result> {
   const name = ctx.args.positionals[0] as GateName;
@@ -568,8 +607,10 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const root = findRoot(ctx.args);
   const manifest = loadManifest(root);
   const collected = await collectSteps(root, manifest, name);
-  const { jobs, remote, remoteWaitSec, unknownOverrides } = collected;
-  let steps = collected.steps;
+  const { jobs, remoteWaitSec, unknownOverrides } = collected;
+  // in the autopilot's OS sandbox a step this box cannot run is reported (the run is held), never wrapped: no network
+  const remote = process.env.KIT_GATE_SANDBOX === "1" ? undefined : collected.remote;
+  let steps = outsideSandbox(collected.steps);
   // --platform a,b: the packs being released. It narrows --strict only; every step still runs.
   const platforms = (str(ctx.args, "platform") ?? "").split(",").filter(Boolean);
   const unknown = platforms.filter((id) => !manifest.platforms[id]);
@@ -786,6 +827,7 @@ export async function gate(ctx: Ctx): Promise<Result> {
   };
   const failed = outcome.results.filter((r) => r.status === "failed").map((r) => lacks(r.id));
   if (!outcome.ok) {
+    noteJobSummary(name, outcome.results.find((r) => r.status === "failed")?.id, EXIT.checks, failed);
     const status = await publish("failure", `gate ${name} failed: ${failed.join(", ")}; ${took()}`);
     return fail(`gate ${name} failed: ${failed.join(", ")}`, EXIT.checks, { ...data, ...(status ? { status } : {}) }, [
       `kit gate ${name} --json`,

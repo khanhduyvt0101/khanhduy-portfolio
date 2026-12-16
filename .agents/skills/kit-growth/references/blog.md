@@ -127,6 +127,16 @@ a loop. `POST_DIR` is one folder per post beside the content (for example `conte
 Look at every generated image before `approve`: subject right, palette on brand, no letters, no artefacts, nothing
 misleading. Wrong: `edit` once or twice, then `regen`.
 
+**Boxed runs** (standard rule 10; "This run" says the runner makes the images): no image command in the session.
+Write the brief into `.autopilot/result.json` `images`, one entry per image:
+`{"post": "<content dir>/<slug>", "out": "<public dir>/<slug>", "lang": "en", "langs": ["en"], "id": "hero",
+"kind": "hero", "scene": "<plain words>", "alt": {"en": "..."}, "caption": "Illustration (AI-generated)"}`. Only
+`hero` and `illustration`; diagrams as SVG/HTML drawn in code; real captures only when the box can make them
+(a real output of a script). Reference each image by id as the site does. The runner makes them before the gate;
+the run file has one `[images]` line per id (made, dropped, not made). A refresh never edits `images.json` or
+`raw/`: an image to redo gets a new id in the brief. Setup per product: `blog.imageDirs` in kit.config.ts (the
+content and public prefixes), host `KIT_BLOG_IMAGE_BINDS`.
+
 **Manifest** `POST_DIR/images.json` (committed with the post; the source of truth for later runs):
 
 ```json

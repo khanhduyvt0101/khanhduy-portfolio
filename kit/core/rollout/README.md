@@ -101,6 +101,24 @@ failure makes `rollout()` switch the pin back to the previous image. With no pin
 container's image; none running means a first deploy. Health must report the SHA only when `--release` is given.
 Build or pull the image before the call. `run` injects the command runner (tests use a fake).
 
+## Stateful services (database image pins)
+
+A release recreates only its app services (`up --no-deps <app>`), so a new pin of the database image never takes
+effect on its own (deploy.md rule 17). `stateful-cli.ts` closes that gap with the product's own compose command:
+
+```sh
+bun kit/core/rollout/stateful-cli.ts --service postgres                         # exit 3 + one line per drift
+bun kit/core/rollout/stateful-cli.ts --service postgres --apply --state /var/lib/<product>-stateful \
+  [--max-down 60] -- sh deploy/compose.sh production                            # the product's compose wrapper
+```
+
+`--apply` pulls a missing pin, runs `up -d --no-deps --no-build --pull never <svc>` and waits for the container's
+health (or running state without a healthcheck) within `--max-down` seconds. Not healthy in time: the pinned ref
+points at the image the container ran for one forced recreate, then back at the new image, and that image ID is
+written to `<state>/stateful-<svc>.failed`, so the next night skips it (exit 3) until the pin changes. Call it right
+after the nightly backup (quiet hour, fresh backup). Set `stop_grace_period` on a database service so a clean shutdown
+fits in it. Exit codes: 0 nothing to do or applied, 1 usage/tool failure, 3 drift left, 5 not healthy in time.
+
 ## Static assets under per-request splits
 
 Use `mergeImmutableAssets` in both directions on disposable artifacts, retaining earlier hashed chunks, CSS and fonts.

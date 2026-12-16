@@ -90,3 +90,25 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
     Why: a full copy reads every file; on a busy disk it ran 16-34 minutes, stalled the service's own reads and once
     outran the deploy's timeout, while the replica already held every commit since the last verified backup.
     Check: the deploy log names the backup it relied on (time, verification) or the backup it took.
+16. Every public web name sends HSTS with `max-age` of at least one year from the layer that terminates TLS for
+    browsers: the CDN's zone setting when the CDN proxies the name (one setting covers every name of the zone, so a
+    new product's names get it with the zone), else the reverse proxy (Caddy `header Strict-Transport-Security`).
+    `includeSubDomains` only when every name in the zone that a browser may open answers valid HTTPS (a webmail or
+    mail-tracking name without a certificate breaks); `preload` never by default (it cannot be undone quickly).
+    Why: without HSTS the first plain-HTTP request can be downgraded; the weekly surface scan found 18 of 20 names
+    without it.
+    Check: `curl -sI https://<name>` shows `strict-transport-security: max-age=31536000`; the host-security surface
+    scan has no `surface.hsts` item.
+17. A stateful compose service (database, cache, queue) whose image pin changes (patch tag, digest, base OS) MUST be
+    applied by the product's normal maintenance path, not left to a manual step: the nightly backup job, in the
+    product's quiet hour and right after its verified backup, ends with `bun kit/core/rollout/stateful-cli.ts
+    --service <svc> --apply --state <dir> -- <the product's compose command>` (recreate with `--no-deps`, healthy
+    within 60 s or back on the image it ran, that pin then not retried). A release that recreates only its app
+    services keeps reporting the drift (`stateful-cli.ts` without `--apply`, exit 3). A move that changes the C
+    library (base OS) first proves the text collation unchanged (same sort in both images, `pg_amcheck` on a restore
+    with the new image) and, when Postgres reports a new collation version, rebuilds the text indexes and refreshes
+    the version (`kit-deploy`); a same-major database image only.
+    Why: a release recreated only the app slots, so a pinned database image with security fixes stayed unapplied
+    for days while the repo and the scan said it was patched.
+    Check: `stateful-cli.ts --service <svc> -- <compose command>` prints that each service runs its pinned image;
+    the backup job's log names the apply line.

@@ -1,4 +1,5 @@
 import { briefingText, trustedRun } from "./trust/briefing.ts";
+import { briefingIssueIds } from "./trust/issue-scope.ts";
 import type { Exec, Settings } from "./types.ts";
 import { shell, shellQuote, tail } from "./util.ts";
 
@@ -66,17 +67,33 @@ export async function kit(
 /**
  * Deterministic briefing for the job (0 tokens to produce). A missing briefing never stops the run. `trust` = the
  * run's trust: a run of operator/internal trust gets outsiders' text (feedback, error titles) as counts only
- * (`trust/briefing.ts`, standard `security.md` rule 14).
+ * (`trust/briefing.ts`, standard `security.md` rule 14). `ids`: the Watch issues it listed (rule 17).
  */
-export async function briefing(s: Settings, exec: Exec, cwd: string, job: string, trust?: string): Promise<string> {
+export async function briefingOf(
+  s: Settings,
+  exec: Exec,
+  cwd: string,
+  job: string,
+  trust?: string,
+): Promise<{ text: string; ids: string[] }> {
   const r = await kit(s, exec, cwd, `context --job ${job}`, 120);
   // the reason is the CLI's output tail: never text for an operator/internal run
   if (r.code !== 0)
-    return trustedRun(trust)
-      ? `(briefing unavailable: exit ${r.code})`
-      : `(briefing unavailable: ${r.reason || `exit ${r.code}`})`;
+    return {
+      text: trustedRun(trust)
+        ? `(briefing unavailable: exit ${r.code})`
+        : `(briefing unavailable: ${r.reason || `exit ${r.code}`})`,
+      ids: [],
+    };
   const text = briefingText(r.data, trust);
-  return text.length > 12_000 ? `${text.slice(0, 12_000)}\n(briefing cut at 12 kB)` : text;
+  return {
+    text: text.length > 12_000 ? `${text.slice(0, 12_000)}\n(briefing cut at 12 kB)` : text,
+    ids: briefingIssueIds(r.data),
+  };
+}
+
+export async function briefing(s: Settings, exec: Exec, cwd: string, job: string, trust?: string): Promise<string> {
+  return (await briefingOf(s, exec, cwd, job, trust)).text;
 }
 
 /**
@@ -110,6 +127,11 @@ export interface GateOutcome {
   timedOut?: boolean;
   /** Steps this machine could not run (a missing host capability); with no failed step the verdict is incomplete. */
   needsHost?: string[];
+  /**
+   * A structured "passed, incomplete" verdict (no failed step, steps left for a missing capability): the ids of every
+   * step left unchecked, the ones the machine lacked a capability for and the ones skipped after them.
+   */
+  unchecked?: string[];
   /** Ids of the steps that failed. */
   failedSteps?: string[];
 }
@@ -166,6 +188,9 @@ export async function gate(
     reason: r.reason || `gate ${name}: exit ${r.code}`,
     failure: failed.length ? failed.join("\n") : tail(r.raw, 40, 3000),
     needsHost: Array.isArray(r.data.needsHost) ? (r.data.needsHost as unknown[]).map(String) : [],
+    ...(r.code === 5 && r.data.incomplete === true && r.data.ok === true
+      ? { unchecked: steps.filter((x) => Array.isArray(x.needs) && x.needs.length).map((x) => String(x.id)) }
+      : {}),
     failedSteps: steps.filter((x) => x.status === "failed").map((x) => String(x.id)),
   };
 }

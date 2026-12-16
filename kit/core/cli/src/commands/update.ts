@@ -9,7 +9,7 @@ import { kitFeedback } from "../feedback.ts";
 import { copyFile, hashFile, normalizeJson, tryReadJson, walk, writeJson } from "../fsx.ts";
 import { isLocalUpstream } from "../git.ts";
 import { packCopyPath } from "../install.ts";
-import { fetchKit, fetchRef, type Kit, loadKit, upstreamVersions } from "../kitsource.ts";
+import { fetchKit, fetchRef, type Kit, loadKit, signedKit, upstreamVersions } from "../kitsource.ts";
 import { checkLatestRelease, kitLatestReleaseUrl, kitUpstream, updateCheckUrl, updateLine } from "../latest-release.ts";
 import { kitLicense, requireLicense } from "../license.ts";
 import { syncManaged, templateDir } from "../managed.ts";
@@ -96,6 +96,9 @@ function targetKit(ctx: Ctx, root: string, manifest: Manifest): Kit | null {
     if (!target || compareVersions(target, version) <= 0) return null;
     kit = fetchKit(root, manifest.kit, target, ctx.offline);
   }
+  // with release keys pinned in this CLI, the target is used only when signed by one of them (before any of its code
+  // runs: the re-exec below starts the target's CLI); checked on every load, a cached checkout too
+  signedKit(kit, root);
   const newer = compareVersions(kit.version, version);
   // An explicit checkout of the same version at another commit is a target too: the product took the kit before
   // that version was tagged; buildPlan then offers the notes added since the installed commit.

@@ -162,6 +162,29 @@ describe("forgejo driver (mocked fetch)", () => {
     expect(m.calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });
 
+  test("pr close: a comment, then closed, the branch deleted; a merged PR is left as it is", async () => {
+    let closed = false;
+    const m = mockFetch({
+      "GET /repos/acme/app/pulls/3": () => [200, closed ? apiPr({ state: "closed" }) : apiPr()],
+      "POST /repos/acme/app/issues/3/comments": () => [201, {}],
+      "PATCH /repos/acme/app/pulls/3": () => {
+        closed = true;
+        return [201, apiPr({ state: "closed" })];
+      },
+      "GET /repos/acme/app/branches/ap%2Ffix": () => [200, { name: "ap/fix", commit: { id: "a".repeat(40) } }],
+      "DELETE /repos/acme/app/branches/ap%2Ffix": () => [204, undefined],
+    });
+    const d = new ForgejoDriver(FJ, "t", m.fn);
+    expect((await d.prClose("3", { comment: "held", deleteBranch: true })).state).toBe("closed");
+    // the branch is deleted only while it is still at the PR's head
+    expect(m.calls.map((c) => c.method)).toEqual(["GET", "POST", "PATCH", "GET", "GET", "DELETE"]);
+    expect(m.calls[1]?.body).toEqual({ body: "held" });
+    expect(m.calls[2]?.body).toEqual({ state: "closed" });
+    // closed already: nothing more is sent
+    expect((await d.prClose("3", {})).state).toBe("closed");
+    expect(m.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+  });
+
   test("squash merge keeps the branch's and the PR body's Fixes: trailers in the commit message", async () => {
     const m = mockFetch({
       "GET /repos/acme/app/pulls/3": () => [200, apiPr({ body: "Gate passed.\n\nFixes: APP-7" })],

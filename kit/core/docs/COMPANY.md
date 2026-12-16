@@ -69,8 +69,8 @@ skill that holds the procedure; this page is the order and the map. `KIT` = a ch
 
 ## Operating layer you build yourself
 
-The kit ships no templates for this layer, on purpose: it differs per company and is small (the forge is the one
-exception: `infra/forgejo`, because every company needs the same one). Build each piece in the
+The kit ships no templates for this layer, on purpose: it differs per company and is small (exceptions, because
+every company needs the same one: the forge `infra/forgejo` and the nightly Kit sync `infra/host-runner/kit-fleet-sync`). Build each piece in the
 company repo `infra/` in your own way, as plain as it can be, and judge it by the goal and must-haves below.
 
 ### Owner reports
@@ -87,6 +87,9 @@ company repo `infra/` in your own way, as plain as it can be, and judge it by th
   up next night; each product is gated and merged like any change (skill `kit-update`); only failures are reported.
 - **Pitfalls:** merging while a release runs (the release ships a tree nobody gated); a red Kit main blocks every
   product, so keep Kit's own full check green before the sync starts.
+- **Template:** `infra/host-runner/kit-fleet-sync` with your values in `infra/host-runner/fleet-sync.json` (from
+  `fleet-sync.example.json`: Kit and platform repos, report router, per-product release guards, timers):
+  `infra/host-runner/kit-fleet-sync install --config infra/host-runner/fleet-sync.json`, then `--check` clean.
 
 ### Backups
 - **Goal:** losing the host loses no data.

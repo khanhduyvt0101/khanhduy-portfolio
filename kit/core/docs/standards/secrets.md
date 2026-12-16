@@ -49,10 +49,23 @@ apps (inventory, expiry, rotation, how they reach the signing host): skill `kit-
    Why (8-9): owner rules: passwords pasted in chat leak; unused keys stay live and exposed.
    Check: review; the key audit lists names only.
 
+10. Every secret the company issues itself (a service's client secrets, API and read tokens, the forge bot token,
+   generated keys) MUST have a rotation entry on the host that holds it (host-security module, `rotate.entries`):
+   how a new value is issued, every place it lives, how each consumer reloads, a verify request, how the old one is
+   revoked. A rotation needs no person: `install.sh rotate run <name>` changes every place, reloads, verifies the new
+   value is accepted and the old one refused, and puts everything back if the new one fails before the old one is
+   revoked. Secrets issued by someone else (payment, AI, store and cloud vendors) are not entries; their step is a
+   `rotate.vendorSteps` line.
+   Why: a leaked secret is only harmless once it is rotated, and an unwritten rotation is slow and misses consumers;
+   a copy nobody listed stays on the old value and breaks later.
+   Check: `install.sh rotate check` exits 0 (every place holds one value, no copy outside the listed places).
+
 ## Secret scanning
 
 - `kit gate full` scans every commit the change adds with gitleaks and fails on a finding (`gates.md`, Security
   check); old commits never fail a gate.
-- The daily `security` job scans new commits and agent session logs (`KIT_SECURITY_LOG_DIRS`) and reports, never
-  rotates: a value whose sha256 matches a live secret of the host (`KIT_SECURITY_SECRET_HASHES`, written by the
-  host-security module) is one urgent message; everything else is a digest line.
+- The daily `security` job (kind default: 05:MM UTC, the minute is the product's own so a host's scans never start together) scans new commits and agent session logs (`KIT_SECURITY_LOG_DIRS`): a value in git whose
+  sha256 matches a live secret of the host (`KIT_SECURITY_SECRET_HASHES`, written by the host-security module) is a
+  live leak. With `KIT_SECURITY_ROTATE` set (the module's `install.sh rotate leaks`), a leaked secret that has a
+  rotation entry (rule 10) is rotated at once and is one "auto-fixed" digest line with the evidence; any other live
+  leak is one urgent message naming its issuer's step. Everything else is a digest line.

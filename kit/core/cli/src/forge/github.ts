@@ -163,6 +163,16 @@ export class GitHubDriver implements Driver {
     }
   }
 
+  async prClose(ref: string, o: { comment?: string; deleteBranch?: boolean }): Promise<PrInfo> {
+    const before = await this.prView(ref);
+    if (before.state !== "open") return before;
+    const args = ["pr", "close", ref, ...this.r()];
+    if (o.comment) args.push("--comment", o.comment);
+    if (o.deleteBranch) args.push("--delete-branch");
+    this.gh(args);
+    return { ...before, state: "closed" };
+  }
+
   async statusSet(sha: string, o: StatusSet): Promise<void> {
     const f = (k: string, v?: string) => (v === undefined ? [] : ["-f", `${k}=${v}`]);
     this.gh([

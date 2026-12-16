@@ -4,9 +4,19 @@ import { join, resolve } from "node:path";
 import { resolveEnvironment } from "../../config/src/environment.ts";
 import { hostCaps } from "../../gates/src/host.ts";
 import { advisorOf } from "./advisor.ts";
+import { effectPattern, safePattern } from "./effects.ts";
 import { isLane } from "./fleet/lanes.ts";
 import { hostSetting } from "./keywords.ts";
-import { type AutopilotConfig, JOB_KINDS, type Job, type JobConfig, type JobKind, type Settings } from "./types.ts";
+import {
+  type AutopilotConfig,
+  type EffectSpec,
+  JOB_KINDS,
+  type Job,
+  type JobConfig,
+  type JobKind,
+  type ServiceSpec,
+  type Settings,
+} from "./types.ts";
 import { protectedPathsOf } from "./untrusted.ts";
 import { shellQuote } from "./util.ts";
 
@@ -107,6 +117,22 @@ const KIND_DEFAULTS: Record<JobKind, Partial<JobConfig>> = {
 };
 
 /**
+ * A fixed-time kind default (`daily HH:MM`, `weekly DAY HH:MM`: security, growth, keywords) at a minute of the
+ * product's own within that hour: with the default every product of a host started the same kind in the same minute
+ * (17 security scans at 05:20 held every lease of a shared host for an hour, so the 10-minute jobs of other lanes
+ * waited past their queue time and Watch reported them missed). A job that sets its own `schedule` keeps it.
+ */
+export function spreadDefault(job: Job, raw: JobConfig | JobKind, product: string): Job {
+  const own = typeof raw === "object" && "schedule" in raw;
+  const def = KIND_DEFAULTS[job.kind].schedule;
+  if (own || !def || job.schedule !== def || !/^(daily|weekly) /.test(def)) return job;
+  const [, hour, , , dow] = toCron(def).split(" ");
+  let h = 0;
+  for (const ch of product) h = (h * 31 + ch.charCodeAt(0)) % 3600;
+  return { ...job, schedule: `${h % 60} ${hour} * * ${dow}` };
+}
+
+/**
  * Real-signal gates (`autopilot.md` rule 18): a `bugfix` or `feature` job without a precheck of its own opens an agent
  * only on a real user's signal (`bugfix-precheck.ts`: a watch issue that hit a real user or a user's bug report;
  * `feature-precheck.ts`: a user's request). Set only when the vendored file exists, so a checkout without it keeps
@@ -176,12 +202,106 @@ export const LEAN_TOOLSETS: readonly string[] = ["terminal", "file"];
  */
 const SANDBOX_HOSTS: Partial<Record<JobKind, string[]>> = { growth: ["*"], blog: ["*"] };
 
+/** `security.hostSteps`, checked: gate step ids only (they travel comma-separated into the box); else a config error. */
+function hostStepIds(ids: readonly unknown[]): string[] {
+  for (const id of ids)
+    if (typeof id !== "string" || !/^[\w.:@/-]+$/.test(id))
+      throw new Error(`autopilot security.hostSteps entry ${JSON.stringify(id)} is not a gate step id`);
+  return [...(ids as string[])];
+}
+
 /** A job's `sandbox.hosts`, checked: `*`, `*.<name>` or a DNS name; anything else is a config error. */
 function sandboxHosts(id: string, hosts: readonly string[]): string[] {
   for (const h of hosts)
     if (!(h === "*" || /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h)))
       throw new Error(`autopilot job ${id}: sandbox.hosts entry ${JSON.stringify(h)} is not *, *.<name> or a name`);
   return [...new Set(hosts)];
+}
+
+/** A job's `effects` table, checked (security.md rule 21); anything malformed is a config error. */
+function effectSpecs(id: string, raw: Record<string, EffectSpec>): Record<string, EffectSpec> {
+  const bad = (what: string): never => {
+    throw new Error(`autopilot job ${id}: effects ${what}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad("must be an object of ops");
+  const out: Record<string, EffectSpec> = {};
+  for (const [op, e] of Object.entries(raw)) {
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(op) || op in {}) bad(`op name ${JSON.stringify(op)} is not [a-z0-9-]`);
+    if (!e || typeof e.run !== "string" || !e.run.trim()) bad(`${op}: run must be a command`);
+    const max = e.max ?? 1;
+    if (!Number.isInteger(max) || max < 1 || max > 20) bad(`${op}: max must be 1-20`);
+    if (e.perDay !== undefined && (!Number.isInteger(e.perDay) || e.perDay < 1)) bad(`${op}: perDay must be >= 1`);
+    if (e.when !== undefined && e.when !== "ok" && e.when !== "merged") bad(`${op}: when must be ok or merged`);
+    if (!e.args || typeof e.args !== "object" || !Object.keys(e.args).length) bad(`${op}: args must name its fields`);
+    for (const [name, f] of Object.entries(e.args)) {
+      if (!/^[a-z][a-z0-9_]{0,40}$/.test(name) || name in {})
+        bad(`${op}: field ${JSON.stringify(name)} is not [a-z0-9_]`);
+      if (!f || !Number.isInteger(f.max) || f.max < 1 || f.max > 20_000) bad(`${op}.${name}: max must be 1-20000`);
+      if (f.pattern !== undefined) {
+        try {
+          effectPattern(f.pattern);
+        } catch {
+          bad(`${op}.${name}: pattern is not a regular expression`);
+        }
+        // a pattern runs on session text: short values and shapes that cannot backtrack without bound
+        if (f.max > 500) bad(`${op}.${name}: a field with a pattern has max <= 500`);
+        if (!safePattern(f.pattern))
+          bad(`${op}.${name}: pattern may not quantify a group or use backreferences or lookaround`);
+      }
+    }
+    // `$day` = the runner's UTC day: a repeatable request (a pause, a status change) is once per day, not once ever
+    for (const k of e.key ?? []) if (k !== "$day" && !(k in e.args)) bad(`${op}: key ${k} is not one of its args`);
+    out[op] = { ...e, max };
+  }
+  return out;
+}
+
+/** A job's `sandbox.services`, checked (security.md rule 22); anything malformed is a config error. */
+function serviceSpecs(id: string, raw: Record<string, ServiceSpec>): Record<string, ServiceSpec> {
+  const bad = (what: string): never => {
+    throw new Error(`autopilot job ${id}: sandbox.services ${what}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad("must be an object of services");
+  const ENV = /^[A-Z][A-Z0-9_]{0,63}$/;
+  const num = (v: number | undefined, max: number, what: string) => {
+    if (v !== undefined && !(Number.isFinite(v) && v > 0 && v <= max)) bad(`${what} must be > 0 and <= ${max}`);
+  };
+  for (const [sid, sp] of Object.entries(raw)) {
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(sid) || sid in {}) bad(`id ${JSON.stringify(sid)} is not [a-z0-9-]`);
+    let u: URL | null = null;
+    try {
+      u = new URL(sp?.url ?? "");
+    } catch {
+      bad(`${sid}: url is not a URL`);
+    }
+    if (!u || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || sp.url.endsWith("/"))
+      bad(`${sid}: url must be https://host[/path] without credentials, query or trailing slash`);
+    const a = sp.auth as Record<string, unknown> | undefined;
+    const ok =
+      !!a &&
+      ((Array.isArray(a.basic) && a.basic.length === 2 && a.basic.every((n) => typeof n === "string" && ENV.test(n))) ||
+        (typeof a.bearer === "string" && ENV.test(a.bearer)) ||
+        (typeof a.header === "string" &&
+          /^[A-Za-z][A-Za-z0-9-]{0,40}$/.test(a.header) &&
+          ((typeof a.env === "string" && ENV.test(a.env)) ||
+            (typeof a.command === "string" && a.command.trim() !== ""))));
+    if (!ok) bad(`${sid}: auth must be {basic: [ENV, ENV]}, {bearer: ENV}, {header, env} or {header, command}`);
+    if (!Array.isArray(sp.allow) || !sp.allow.length) bad(`${sid}: allow must list endpoints`);
+    for (const e of sp.allow)
+      if (typeof e !== "string" || !/^(GET|POST|PUT|PATCH|DELETE) \/[A-Za-z0-9_*./-]*$/.test(e) || e.includes(".."))
+        bad(`${sid}: allow entry ${JSON.stringify(e)} is not "METHOD /path"`);
+    num(sp.maxRequests, 500, `${sid}.maxRequests`);
+    num(sp.maxBodyBytes, 65536, `${sid}.maxBodyBytes`);
+    num(sp.maxResponseBytes, 16 * 1024 * 1024, `${sid}.maxResponseBytes`);
+    num(sp.maxCostUsd, 100, `${sid}.maxCostUsd`);
+    if (sp.maxCostUsd !== undefined && !sp.costField) bad(`${sid}: maxCostUsd needs costField`);
+    if (sp.costField !== undefined && !/^[a-z_][a-z0-9_]{0,40}$/i.test(sp.costField))
+      bad(`${sid}: costField is a key name`);
+    for (const k of sp.denyKeys ?? []) if (typeof k !== "string" || !k) bad(`${sid}: denyKeys are key names`);
+    if (sp.book !== undefined && (typeof sp.book !== "string" || !sp.book.trim()))
+      bad(`${sid}: book must be a command`);
+  }
+  return { ...raw };
 }
 
 export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string[] = LEAN_TOOLSETS): Job {
@@ -206,6 +326,9 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     );
   if (d.profile !== undefined && d.profile !== "contained" && d.profile !== "reader")
     throw new Error(`autopilot job ${j.id}: profile must be contained or reader (a job can only ask for less power)`);
+  // support reads its reports itself (one box per report, security.md rule 16); a shared prefetch would mix users' text
+  if (d.sandbox?.prefetch?.trim() && (j.kind === "support" || j.kind === "support-research"))
+    throw new Error(`autopilot job ${j.id}: sandbox.prefetch is not for kind ${j.kind}`);
   if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
     throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
@@ -231,7 +354,12 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
     protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths, inputs: d.inputs })],
-    sandbox: { hosts: sandboxHosts(j.id, d.sandbox?.hosts ?? SANDBOX_HOSTS[j.kind] ?? []) },
+    effects: effectSpecs(j.id, d.effects ?? {}),
+    sandbox: {
+      hosts: sandboxHosts(j.id, d.sandbox?.hosts ?? SANDBOX_HOSTS[j.kind] ?? []),
+      ...(d.sandbox?.prefetch?.trim() ? { prefetch: d.sandbox.prefetch.trim() } : {}),
+      services: serviceSpecs(j.id, d.sandbox?.services ?? {}),
+    },
     ...(d.lane ? { lane: d.lane } : {}),
     ...(d.inputs?.length ? { inputs: [...d.inputs] } : {}),
     ...(d.profile ? { profile: d.profile } : {}),
@@ -276,7 +404,7 @@ export function resolveSettings(
   const product = productId(repoDir, a.product);
   if (!ID.test(product)) throw new Error(`autopilot: product id must match [a-z0-9-]: ${product}`);
   const toolsets = a.agent?.toolsets ?? LEAN_TOOLSETS;
-  const jobs = (a.jobs ?? []).map((j) => signalGate(resolveJob(j, toolsets), j, repoDir));
+  const jobs = (a.jobs ?? []).map((j) => signalGate(spreadDefault(resolveJob(j, toolsets), j, product), j, repoDir));
   const stateDir = resolve(
     a.stateDir ?? env.KIT_AUTOPILOT_STATE ?? join(homedir(), ".local", "state", "kit-autopilot"),
   );
@@ -381,13 +509,17 @@ export function resolveSettings(
           }
         : null,
     blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
+    blogImageDirs: (a.blog?.imageDirs ?? []).filter((d) => typeof d === "string" && d.trim()).map((d) => d.trim()),
+    blogImageBinds: hostSetting("KIT_BLOG_IMAGE_BINDS", env) ?? "",
     security: {
       canaryFiles: [
         ...(a.security?.canaryFiles ?? []),
         ...(hostSetting("KIT_CANARY_FILES", env) ?? "").split(":").filter(Boolean),
       ],
       secondCheck: a.security?.secondCheck ?? (hostSetting("KIT_SECOND_CHECK", env) || null),
+      firstStage: a.security?.firstStage ?? (hostSetting("KIT_SECOND_CHECK_FIRST_STAGE", env) || null),
       treeEnv: a.security?.treeEnv ?? [],
+      hostSteps: hostStepIds(a.security?.hostSteps ?? []),
     },
     advisor: advisorOf(env),
     ...(a.fleet ? { fleet: a.fleet } : {}),

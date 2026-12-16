@@ -1,10 +1,11 @@
 import { existsSync, rmSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Args, str } from "./args.ts";
 import { readJson, readText, subdirs, tryReadJson, walk } from "./fsx.ts";
 import { expandHome, git, headCommit, isLocalUpstream } from "./git.ts";
 import type { Manifest } from "./manifest.ts";
+import { RELEASE_EXIT, releaseKeyDeps, verifyTree } from "./release-sign.ts";
 import { KitError } from "./result.ts";
 import { isVersion, sortVersions } from "./semver.ts";
 
@@ -252,9 +253,26 @@ export function fetchKit(productRoot: string, origin: KitOrigin, version: string
     throw new KitError(`${tag} is not cached and --offline forbids fetching ${upstream}`);
   rmSync(dir, { recursive: true, force: true });
   const source = cloneSource(upstream);
-  const run = git(["-c", "advice.detachedHead=false", "clone", "--quiet", "--branch", tag, source, dir]);
+  // byte for byte as released (the release signature covers the bytes): no line-ending conversion
+  const run = git([
+    "-c",
+    "advice.detachedHead=false",
+    "-c",
+    "core.autocrlf=false",
+    "clone",
+    "--quiet",
+    "--branch",
+    tag,
+    source,
+    dir,
+  ]);
   if (!run.ok) throw new KitError(`cannot fetch ${tag} from ${upstream}: ${run.err.split("\n").pop()}`, 2);
-  return loadKit(dir);
+  const kit = loadKit(dir);
+  if (kit.version !== version) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new KitError(`${tag} holds kit ${kit.version}, not ${version}`, 2);
+  }
+  return kit;
 }
 
 /**
@@ -270,7 +288,7 @@ export function fetchRef(productRoot: string, origin: KitOrigin, ref: string, of
   const dir = join(productRoot, ".kit", "cache", "upstream", "ref");
   rmSync(dir, { recursive: true, force: true });
   const source = cloneSource(upstream);
-  const clone = git(["clone", "--quiet", "--no-checkout", source, dir]);
+  const clone = git(["-c", "core.autocrlf=false", "clone", "--quiet", "--no-checkout", source, dir]);
   if (!clone.ok) throw new KitError(`cannot fetch ${upstream}: ${clone.err.split("\n").pop()}`, 2);
   // a branch is checked out as the upstream has it (origin/<ref>), a commit as itself
   const target = git(["rev-parse", "--verify", "--quiet", `origin/${ref}^{commit}`], dir).ok ? `origin/${ref}` : ref;
@@ -280,12 +298,30 @@ export function fetchRef(productRoot: string, origin: KitOrigin, ref: string, of
 }
 
 /**
+ * `kit` when this CLI pins no release key or a pinned key signed it (`release-sign.ts`), else KitError(RELEASE_EXIT).
+ * A refused checkout in the product's cache is deleted, so the next run fetches it again instead of failing on it.
+ */
+export function signedKit(kit: Kit, productRoot: string): Kit {
+  if (!releaseKeyDeps.enforced()) return kit;
+  try {
+    verifyTree(kit.root);
+  } catch (error) {
+    const cache = join(productRoot, ".kit", "cache", "upstream");
+    // only `<version>/` or `ref/` of the managed cache, never an explicit checkout
+    if (dirname(kit.root) === cache) rmSync(kit.root, { recursive: true, force: true });
+    throw error;
+  }
+  return kit;
+}
+
+/**
  * The kit to install from: `--kit <dir>`, else this CLI's own kit (when run from a kit checkout and no specific
  * version is needed), else the upstream tag.
  */
 export function resolveKit(args: Args, productRoot: string, manifest: Manifest | null, version?: string): Kit {
   const explicit = str(args, "kit") ?? process.env.KIT_SOURCE;
-  if (explicit) return loadKit(resolve(explicit));
+  const signed = (kit: Kit) => signedKit(kit, productRoot);
+  if (explicit) return signed(loadKit(resolve(explicit)));
   const self = selfKitRoot();
   if (self) {
     const kit = loadKit(self);
@@ -295,13 +331,13 @@ export function resolveKit(args: Args, productRoot: string, manifest: Manifest |
   const { upstream } = manifest.kit;
   const wanted = version ?? manifest.kit.version;
   try {
-    return fetchKit(productRoot, manifest.kit, wanted, args.flags.offline === true);
+    return signed(fetchKit(productRoot, manifest.kit, wanted, args.flags.offline === true));
   } catch (error) {
-    if (!(error instanceof KitError)) throw error;
+    if (!(error instanceof KitError) || error.code === RELEASE_EXIT) throw error;
     // No such tag (a kit that was never published) or no network: use the checkout the product was created from.
     const created = readText(join(productRoot, SOURCE_NOTE))?.trim();
     for (const dir of [created, isAbsolute(upstream) ? upstream : undefined])
-      if (dir && tryReadJson<KitJson>(join(dir, "kit.json"))?.version === wanted) return loadKit(dir);
+      if (dir && tryReadJson<KitJson>(join(dir, "kit.json"))?.version === wanted) return signed(loadKit(dir));
     throw new KitError(`${error.message}; pass --kit <kit checkout at ${wanted}> (or set KIT_SOURCE)`, error.code);
   }
 }

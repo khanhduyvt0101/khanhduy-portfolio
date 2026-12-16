@@ -100,7 +100,13 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
 
 The gate never fails on an old finding: it looks only at the commits and lockfile changes of this branch. The daily
 `security` job (`core/autopilot/prompts/security.md`) scans everything, sends findings to the owner's digest, and
-applies only same major.minor fixes of vulnerable dependencies through this gate. A false positive goes in the
+applies through this gate same major.minor fixes of vulnerable dependencies and, for High/Critical ones, a fix in a
+later minor of the same major (never `0.x`, held 72 h after first seen, one per run, 2 tries per fixed version, no
+code change; majors stay a digest line). Host drift of the confirmed sshd/firewall/upgrades files is put back by the
+`host-security` module's hourly `heal` (listed once as "auto-fixed"); an unknown open port or a certificate within a
+week of expiry is urgent (never closed or renewed automatically). Container images and host packages
+are scanned once per host by the `host-security` module's daily timer (grype + syft, pinned, unprivileged, no
+network); its result reaches that digest through the host owner's `--check` items. A false positive goes in the
 scanners' own allowlists at the repo root: `.gitleaksignore` (fingerprint from the gate line) or `.gitleaks.toml`,
 and `osv-scanner.toml` `[[IgnoredVulns]]` with `reason` and `ignoreUntil`. Install the pinned scanners with
 `bun kit/core/gates/src/security/tools.ts install` (versions and sha256 in `tools.json`; raise a pin only to a

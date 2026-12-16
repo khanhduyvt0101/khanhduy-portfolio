@@ -119,6 +119,11 @@ Use the system's own service manager; look up its current docs for every OS comm
   it, and the machine's power plan never sleeps. Reach services from the network through the tunnel or proxy run
   inside WSL2. Native Windows (no WSL2) runs the CLI, gates and agents; it then needs one Task Scheduler task per
   `autopilot schedule` entry, created by hand (no kit driver).
+- Runs fed by outsiders (support, bug reports, feature requests, follow-ups of them: `security.md` rule 13) work only
+  in the OS sandbox, which needs Linux with systemd and the runner as root. On macOS or native Windows those runs end
+  `skipped/no_contained_host` (operator jobs run as usual); tell the user before they pick the host, and offer a Linux
+  machine (a small VPS, or a Linux VM) for the autopilot when they want those jobs. `KIT_CONTAINED_UNBOXED` runs a
+  kind unboxed instead: the owner's choice, never the default, each such run in the digest.
 - Record what you set up in `hosts.json` (`os`, `roles`) and the human steps (sleep, sign-in, encryption) in
   `.kit/human-checklist.md`.
 

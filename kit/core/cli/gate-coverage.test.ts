@@ -2,12 +2,22 @@
 // an `--affected` gate on a `master` repo diffed against a stale `main`, ran 0 steps and posted success; a gate whose
 // native lanes need a declared capability (`buildq`) the build-queue job lacks passed "incomplete" and posted success.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
 import { changedFiles, type GateOutcome, type ResolvedStep } from "../gates/src/index.ts";
-import { callerSteps, coverage, docsOnly, forwardedArgs, offloadGate, selectedSteps } from "./src/commands/gate.ts";
+import {
+  callerSteps,
+  coverage,
+  docsOnly,
+  forwardedArgs,
+  noteJobSummary,
+  OUTSIDE_SANDBOX,
+  offloadGate,
+  outsideSandbox,
+  selectedSteps,
+} from "./src/commands/gate.ts";
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "kit-gate-coverage-")));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -352,4 +362,47 @@ describe("kit gate full posts kit/gate-full only for a covered change", () => {
       server.stop(true);
     }
   }, 60_000);
+});
+
+describe("outsideSandbox: steps the autopilot's box never runs (security.md rule 13)", () => {
+  const steps: ResolvedStep[] = [
+    { id: "unit", run: "bun test", cwd: ".", from: "full" },
+    { id: "ops", run: "sh ops/test.sh", cwd: ".", host: "linux", dispatch: true, from: "full" },
+  ];
+  test("a listed step needs a capability no machine declares; nothing else changes", () => {
+    expect(outsideSandbox(steps, {})).toBe(steps);
+    const boxed = outsideSandbox(steps, { KIT_GATE_HOST_STEPS: "ops,unknown" });
+    expect(boxed[0]).toBe(steps[0]);
+    expect(boxed[1]).toMatchObject({ host: ["linux", OUTSIDE_SANDBOX], dispatch: false });
+  });
+});
+
+test("changedFiles names both sides of a rename (a file moved out of a step's inputs changes that step)", () => {
+  const dir = join(tmp, "rename");
+  mkdirSync(dir);
+  g(dir, "init", "-q", "-b", "main");
+  put(dir, "ops/box/run.sh", "echo one two three four five six seven eight nine ten\n");
+  g(dir, "add", "-A");
+  g(dir, "commit", "-q", "-m", "base");
+  g(dir, "branch", "base");
+  mkdirSync(join(dir, "scripts"));
+  g(dir, "mv", "ops/box/run.sh", "scripts/run.sh");
+  g(dir, "commit", "-q", "-m", "move");
+  expect(changedFiles(dir, "base")).toEqual(["ops/box/run.sh", "scripts/run.sh"]);
+});
+
+// buildq f309: inside a job the first failed gate leaves its step + exit as the job summary; later ones keep it.
+describe("noteJobSummary", () => {
+  test("writes the first failure into $BUILDQ_OUT once, nothing outside a job", () => {
+    const out = mkdtempSync(join(tmpdir(), "kit-summary-"));
+    try {
+      noteJobSummary("fast", "typecheck", 1, ["typecheck"], {});
+      noteJobSummary("fast", "typecheck", 1, ["typecheck", "lint"], { BUILDQ_OUT: out });
+      noteJobSummary("full", "test", 1, ["test"], { BUILDQ_OUT: out });
+      const got = JSON.parse(readFileSync(join(out, ".buildq-summary.json"), "utf8"));
+      expect(got).toEqual({ step: "gate fast: typecheck", exit: 1, note: "gate fast failed: typecheck, lint" });
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
 });

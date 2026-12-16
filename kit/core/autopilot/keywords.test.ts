@@ -296,6 +296,7 @@ test("data source in the briefing: command, else host notes for an agent tool, e
     budget: "0.250 of 1 USD spent this week (0.750 left)",
   });
   expect(String(b.source)).toContain("keywords.ts spend --add");
+  expect(String(b.rules)).toContain("no auth header"); // the boxed-run relay rules come from the Kit, not the host
   writeFileSync(hostEnv, `KIT_KEYWORD_DATA=x\nKIT_KEYWORD_DATA_GUIDE=${guide}\n`);
   expect(String(dataBrief(d).source)).toContain("command");
   expect(

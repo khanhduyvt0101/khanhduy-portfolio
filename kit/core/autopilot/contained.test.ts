@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,7 +20,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BOX_LIB, type BoxConfig, boxDriverCommand, boxProperties, cloneAt, ownDir } from "./src/sandbox/box.ts";
-import { boxesKind, dependencies, importWork, openForBox, takeBundle } from "./src/sandbox/contained.ts";
+import {
+  boxesKind,
+  cacheBinds,
+  dependencies,
+  importWork,
+  openForBox,
+  takeBundle,
+  WRITABLE_CACHES,
+} from "./src/sandbox/contained.ts";
 import { postlude } from "./src/sandbox/inner.ts";
 import { realExec } from "./src/util.ts";
 
@@ -171,9 +180,49 @@ describe("a contained phase's unit", () => {
     expect(d.ro.sort()).toEqual(["kit/core/chat/node_modules", "node_modules/.bun"]);
     expect(d.copy.sort()).toEqual(["node_modules/.bin", "node_modules/x", "packages/web/node_modules/x"]);
   });
+
+  test("a read-only whole node_modules gets the box's own writable tool caches; links and a filled .cache are left alone", () => {
+    const wt = temp();
+    const state = temp();
+    mkdirSync(join(wt, "node_modules", "vite"), { recursive: true });
+    mkdirSync(join(wt, "packages/web/node_modules/.bun"), { recursive: true });
+    // a link named like a cache must never become a mount point that leads elsewhere
+    symlinkSync("/etc", join(wt, "node_modules", ".vite-temp"));
+    // a filled vitest cache (the host's own gates) is covered; a filled `.cache` (downloaded browsers) stays visible
+    mkdirSync(join(wt, "node_modules", ".vitest-cache"));
+    writeFileSync(join(wt, "node_modules", ".vitest-cache", "_metadata.json"), "{}");
+    mkdirSync(join(wt, "node_modules", ".cache"));
+    writeFileSync(join(wt, "node_modules", ".cache", "browser"), "x");
+    const binds = cacheBinds(wt, ["node_modules", "packages/web/node_modules/.bun"], state);
+    const names = WRITABLE_CACHES.filter((n) => n !== ".cache" && n !== ".vite-temp");
+    expect(binds).toEqual(names.map((n) => `${join(state, "caches", `0${n}`)}:${join(wt, "node_modules", n)}`));
+    for (const n of names) expect(statSync(join(wt, "node_modules", n)).isDirectory()).toBe(true);
+    expect(lstatSync(join(wt, "node_modules", ".vite-temp")).isSymbolicLink()).toBe(true);
+    // bun's store sits in a copied (writable) folder: no cache binds there
+    expect(binds.some((b) => b.includes("packages/web"))).toBe(false);
+  });
 });
 
 describe("work out of the box", () => {
+  test("left work is committed without .autopilot, also when the product's .gitignore lists .autopilot", async () => {
+    const { repo, base } = repoWithBase();
+    const box = temp();
+    const copy = join(box, "repo");
+    await cloneAt(exec, repo, copy, { head: base, base, baseBranch: "main", timeoutS: 60 });
+    writeFileSync(join(copy, ".gitignore"), ".autopilot/\n");
+    git(copy, "add", "-A");
+    git(copy, "commit", "-q", "-m", "ignore");
+    mkdirSync(join(copy, ".autopilot"), { recursive: true });
+    writeFileSync(join(copy, ".autopilot", "result.json"), "{}\n");
+    writeFileSync(join(copy, "left.ts"), "left over\n");
+    const problem = postlude(
+      { out: join(box, "out"), base, commit: { what: "all", message: "autopilot(bugfix): uncommitted work" } },
+      copy,
+      gitEnv,
+    );
+    expect(problem).toBe("");
+    expect(git(copy, "show", "--name-only", "--format=", "HEAD")).toBe("left.ts");
+  });
   test("committed and left work comes back as one bundle the runner's repository takes", async () => {
     const { repo, base } = repoWithBase();
     const box = temp();
@@ -236,14 +285,72 @@ describe("work out of the box", () => {
     expect(readdirSync(elsewhere)).toEqual([]); // nothing was written through either link
   });
 
-  test("which kinds the host boxes: listed ones or every one with *", () => {
-    const dir = temp();
-    const host = join(dir, "host.env");
-    writeFileSync(host, "KIT_SANDBOX_KINDS=bugfix, feature\n");
-    expect(boxesKind("bugfix", { KIT_HOST_ENV: host })).toBe(true);
-    expect(boxesKind("growth", { KIT_HOST_ENV: host })).toBe(false);
-    writeFileSync(host, "KIT_SANDBOX_KINDS=*\n");
-    expect(boxesKind("growth", { KIT_HOST_ENV: host })).toBe(true);
-    expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env") })).toBe(false);
+  test("every contained kind is boxed unless an owner file's lever names it (KIT_CONTAINED_UNBOXED, * = all)", () => {
+    // the lever skips files inside the runner's checkout: run from / (TMPDIR may sit inside this checkout)
+    const cwd0 = process.cwd();
+    process.chdir("/");
+    try {
+      const dir = temp();
+      const host = join(dir, "host.env");
+      const prod = join(dir, "autopilot.env");
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env") })).toBe(true); // no setting: boxed
+      writeFileSync(host, "KIT_SANDBOX_KINDS=bugfix\nKIT_CONTAINED_UNBOXED=blog, custom # keywords later\n", {
+        mode: 0o600,
+      });
+      expect(boxesKind("growth", { KIT_HOST_ENV: host })).toBe(true); // the old opt-in list no longer narrows
+      expect(boxesKind("blog", { KIT_HOST_ENV: host })).toBe(false);
+      expect(boxesKind("keywords", { KIT_HOST_ENV: host })).toBe(true); // a comment is no kind
+      // the process environment never sets it (a .env in the checkout would)
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: host, KIT_CONTAINED_UNBOXED: "*" })).toBe(true);
+      // a product env file that has the key wins, set empty = box everything
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=*\n", { mode: 0o600 });
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod })).toBe(false);
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=\n");
+      expect(boxesKind("blog", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod })).toBe(true);
+      // a malformed list, a file others can write, a link: boxed
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=blog;rm\n");
+      expect(boxesKind("blog", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod })).toBe(true);
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=*\n");
+      chmodSync(prod, 0o666);
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env"), KIT_ENV_FILES: prod })).toBe(true);
+      chmodSync(prod, 0o600);
+      symlinkSync(prod, join(dir, "link.env"));
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env"), KIT_ENV_FILES: join(dir, "link.env") })).toBe(
+        true,
+      );
+      // a link anywhere in the list boxes everything (never falls through to a looser file)
+      expect(boxesKind("blog", { KIT_HOST_ENV: host, KIT_ENV_FILES: join(dir, "link.env") })).toBe(true);
+      // the shim sources the files in order: the last one that sets the key wins (common first, product last)
+      const common = join(dir, "common.env");
+      writeFileSync(common, "KIT_CONTAINED_UNBOXED=*\r\n", { mode: 0o600 });
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=\r\n");
+      expect(boxesKind("bugfix", { KIT_HOST_ENV: host, KIT_ENV_FILES: `${common}:${prod}` })).toBe(true);
+      // `job:<id>` unboxes that one job only; the rest of its kind stays boxed
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=job:launch, keywords\n");
+      expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "launch")).toBe(false);
+      expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "aso")).toBe(true);
+      expect(boxesKind("keywords", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "keywords")).toBe(false);
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=job:Launch\n"); // not a job id: malformed, box all
+      expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "Launch")).toBe(true);
+      // a job id in the host file (every product reads it) is malformed there: box everything
+      const hostJob = join(dir, "host-job.env");
+      writeFileSync(hostJob, "KIT_CONTAINED_UNBOXED=job:launch,blog\n", { mode: 0o600 });
+      expect(boxesKind("custom", { KIT_HOST_ENV: hostJob }, "launch")).toBe(true);
+      expect(boxesKind("blog", { KIT_HOST_ENV: hostJob }, "blog")).toBe(true);
+      // a shared env file listed before the product's own (commonEnv) may not name a job either
+      expect(
+        boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: `${hostJob}:${join(dir, "none.env")}` }, "launch"),
+      ).toBe(true);
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=\r\n");
+      // a file inside the checkout the runner works in is the repository's, not the owner's
+      {
+        process.chdir(dir);
+        expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env"), KIT_ENV_FILES: common })).toBe(true);
+        process.chdir("/");
+        expect(boxesKind("bugfix", { KIT_HOST_ENV: join(dir, "none.env"), KIT_ENV_FILES: common })).toBe(false);
+      }
+    } finally {
+      process.chdir(cwd0);
+    }
   });
 });

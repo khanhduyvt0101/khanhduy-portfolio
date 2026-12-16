@@ -10,28 +10,57 @@
  * the product named by `KIT_SECURITY_HOST_OWNER`, or in every product when that is unset).
  *
  * A secret in git whose sha256 is in `KIT_SECURITY_SECRET_HASHES` (a file of hashes of this host's live secret
- * values, written by the host-security module; values are never read here) is a confirmed live leak: one urgent
- * message through the product's report sinks. Nothing is ever rotated or rewritten by this job.
+ * values, written by the host-security module; values are never read here) is a confirmed live leak. With the host
+ * setting `KIT_SECURITY_ROTATE` (a command that reads the hashes on stdin, e.g. the host-security module's `rotate
+ * leaks`) a secret the host issues itself is rotated at once and becomes one auto-fixed digest line; every other one
+ * is one urgent message through the product's report sinks, with the step the command names. Git history is never
+ * rewritten.
  *
- * Exit 0 = a patch-level fix waits (agent session), 1 = nothing for an agent (findings go to the digest), 2 = cannot
+ * Images: the host-security module's daily image scan (`KIT_SECURITY_VULNS_REPORT`, default its `vulns.json`) names
+ * the images this product runs (compose project `<product>` / `<product>-*` or the host's `vulns.owners`); an image
+ * with fixable High/Critical packages is one finding the agent fixes through the product's release (`images.ts`).
+ *
+ * Also applied by the job: same-major minor bumps for High/Critical advisories (held 72 h after the fixed version
+ * was first offered, one package per run, 2 sessions per target in total, never code changes); majors stay a digest
+ * line. Host items the host-security module already put back (`fixed`, e.g. drift heal) become one "auto-fixed"
+ * digest line; urgent host items carry their own step.
+ *
+ * Exit 0 = a patch-level or image fix waits (agent session), 1 = nothing for an agent (findings go to the digest), 2 = cannot
  * tell (the runner treats it as a machine failure).
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { gitleaks, osv, patchLevel, type Run, vulnLine } from "../../../gates/src/security/scan.ts";
+import { cmpVersion, gitleaks, HIGH, osv, patchLevel, type Run, vulnLine } from "../../../gates/src/security/scan.ts";
 import { findTool } from "../../../gates/src/security/tools.ts";
 import { loadSettings } from "../config.ts";
 import { hostSetting } from "../keywords.ts";
 import { Ledger } from "../ledger.ts";
 import { deliver, reportUrgent } from "../report.ts";
 import type { Settings } from "../types.ts";
+import { imageFindings, readVulnsReport, VULNS_REPORT } from "./images.ts";
 import { type Finding, readState, writeReport, writeState } from "./state.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
 
 /** The agent gets at most this many sessions per patch fix in 7 days; then the fix stays a digest line. */
 export const FIX_ATTEMPTS = 2;
+/** A same-major (minor) upgrade waits this long after it was first seen: a fresh "fixed" release is a supply-chain
+ * risk, and it goes to deploy without a person. */
+export const MINOR_HOLD_MS = 72 * 3600_000;
+/** Sessions per minor upgrade (package + fixed version) in total, not per week: one that cannot land stays a digest
+ * line until a newer fixed version appears. */
+export const MINOR_ATTEMPTS = 2;
+
+/** Same major, higher minor; `0.x` minors are majors (semver: anything may break). */
+export function minorLevel(from: string, to: string): boolean {
+  // plain numeric x.y.z only: a pre-release, build tag or odd scheme stays a person's call
+  const p = (v: string) => /^v?([1-9]\d*)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number) ?? null;
+  const a = p(from);
+  const b = p(to);
+  return !!a && !!b && a[0] === b[0] && (b[1] as number) > (a[1] as number);
+}
+
 /** Session logs scanned per run (oldest changed first); the rest waits for the next run. */
 export const LOG_BYTES_PER_RUN = 50 * 1024 * 1024;
 
@@ -41,6 +70,30 @@ export interface PrecheckDeps {
   /** Shell for the host check (tests). */
   hostCheck?: (cmd: string) => { code: number | null; stdout: string };
   urgent?: (s: Settings, u: { id: string; title: string; kind: string; what: string }) => Promise<boolean | unknown>;
+  /** The host's rotation command (tests). */
+  rotate?: (cmd: string, hashes: string[]) => Map<string, RotateAnswer>;
+}
+
+/** One answer of `KIT_SECURITY_ROTATE` (e.g. the host-security module's `rotate leaks`) per leaked hash. */
+export type RotateAnswer = { rotated: boolean; text: string };
+
+/** Runs the rotation command with the hashes on stdin (never values); JSON lines `{hash, rotated, text}` back. A
+ * command that fails or says nothing leaves the hash to the urgent message (fail safe: a person hears of it). */
+function realRotate(cmd: string, hashes: string[]): Map<string, RotateAnswer> {
+  const out = new Map<string, RotateAnswer>();
+  const p = Bun.spawnSync(["sh", "-c", cmd], {
+    stdin: Buffer.from(`${hashes.join("\n")}\n`),
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 15 * 60_000,
+  });
+  for (const line of p.stdout.toString().split("\n"))
+    try {
+      const j = JSON.parse(line) as { hash?: string; rotated?: boolean; text?: string };
+      if (j.hash && typeof j.text === "string")
+        out.set(j.hash, { rotated: j.rotated === true, text: j.text.slice(0, 300) });
+    } catch {}
+  return out;
 }
 
 function git(root: string, args: string[]): string | null {
@@ -130,6 +183,7 @@ export async function securityPrecheck(
   const found: Finding[] = [];
   const notes: string[] = [];
   let urgentSent = 0;
+  let urgentHost = 0;
   const hashes = liveHashes(env);
   const leaks = findTool("gitleaks", env);
   const scanner = findTool("osv-scanner", env);
@@ -177,6 +231,7 @@ export async function securityPrecheck(
     if (r.error) notes.push(`secrets: ${r.error}`);
     else st.lastSha = head;
     const liveNow: Finding[] = [];
+    const liveHash = new Map<Finding, string>();
     for (const f of r.findings) {
       const live = !!f.hash && hashes.has(f.hash);
       found.push({
@@ -185,7 +240,31 @@ export async function securityPrecheck(
         live,
         text: `${live ? "LIVE secret" : "secret"} (${f.rule}) in ${f.file}:${f.line}${f.commit ? ` commit ${f.commit.slice(0, 8)}` : ""}`,
       });
-      if (live && !st.seen[`secret|${f.fingerprint}`]) liveNow.push(found[found.length - 1] as Finding);
+      if (live && !st.seen[`secret|${f.fingerprint}`]) {
+        liveNow.push(found[found.length - 1] as Finding);
+        liveHash.set(found[found.length - 1] as Finding, f.hash as string);
+      }
+    }
+    // a secret the host's rotation command owns is rotated now (new value verified, old refused) and becomes one
+    // auto-fixed digest line; for the rest the command names the issuer's step for the urgent message
+    const steps = new Map<Finding, string>();
+    const rotateCmd = hostSetting("KIT_SECURITY_ROTATE", env);
+    if (liveNow.length && rotateCmd) {
+      const answers = (deps.rotate ?? realRotate)(rotateCmd, [...new Set(liveHash.values())]);
+      for (const f of [...liveNow]) {
+        const a = answers.get(liveHash.get(f) ?? "");
+        if (!a) continue;
+        if (a.rotated) {
+          // a dead value is no finding of its own: one auto-fixed line names where it was and the evidence
+          liveNow.splice(liveNow.indexOf(f), 1);
+          found.splice(found.indexOf(f), 1);
+          found.push({
+            kind: "fixed",
+            fp: `fixed|rotate|${f.fp}`,
+            text: `${f.text.replace(/^LIVE secret /, "secret ")}: ${a.text}`,
+          });
+        } else steps.set(f, a.text);
+      }
     }
     // a confirmed live secret in git: urgent at once, before anything slow; if it cannot be queued, the commits are
     // scanned again next run (the cursor stays) so the alert is never lost
@@ -195,7 +274,7 @@ export async function securityPrecheck(
         id: `security-${now}`,
         title: "live secret in git",
         kind: "security",
-        what: `${liveNow.map((f) => f.text).join("; ")}: rotate it (the job never rotates or rewrites history)`,
+        what: liveNow.map((f) => (steps.has(f) ? `${f.text}: ${steps.get(f)}` : `${f.text}: rotate it`)).join("; "),
       }).catch(() => false);
       if (sent === false) {
         notes.push("urgent message not delivered: retried next run");
@@ -244,11 +323,50 @@ export async function securityPrecheck(
   if (hostPart && hostCmd) {
     const r = (deps.hostCheck ?? realHostCheck)(`${hostCmd} --check --json`);
     try {
-      const d = JSON.parse(r.stdout) as { installed?: boolean; items?: { id: string; ok: boolean; text: string }[] };
+      const d = JSON.parse(r.stdout) as {
+        installed?: boolean;
+        items?: { id: string; ok: boolean; text: string; urgent?: boolean; fixed?: boolean }[];
+      };
       if (d.installed === false)
         found.push({ kind: "host", fp: "host|not-installed", text: "host: the host-security module is not installed" });
-      for (const i of d.items ?? [])
-        if (!i.ok) found.push({ kind: "host", fp: `host|${i.id}|${i.text}`, text: `host: ${i.text}` });
+      const liveHost: Finding[] = [];
+      for (const i of d.items ?? []) {
+        // the host module put something back on its own: one digest line (id carries the time: news once)
+        if (i.ok && i.fixed === true) found.push({ kind: "fixed", fp: `fixed|${i.id}`, text: `host ${i.text}` });
+        if (!i.ok) {
+          const f: Finding = { kind: "host", fp: `host|${i.id}|${i.text}`, text: `host: ${i.text}` };
+          found.push(f);
+          // a confirmed live leak the host module found (e.g. a served .env whose values match live secret hashes):
+          // urgent once, like a live secret in git; not delivered = asked again next run
+          if (i.urgent === true && !st.seen[f.fp]) liveHost.push(f);
+        }
+      }
+      // each urgent item names its own step (rotate, close a port, check renewal); what does not fit in one message
+      // stays unsent and goes in the next run's message (never marked seen unsent)
+      const batch: Finding[] = [];
+      let len = 0;
+      for (const f of liveHost)
+        if (!batch.length || len + f.text.length + 2 <= 400) {
+          batch.push(f);
+          len += f.text.length + 2;
+        }
+      for (const f of liveHost) if (!batch.includes(f)) f.fp = `${f.fp}|unsent`;
+      if (batch.length) {
+        const send = deps.urgent ?? sendUrgent;
+        const sent = await send(s, {
+          id: `security-host-${now}`,
+          title: "host security",
+          kind: "security",
+          what: batch
+            .map((f) => f.text)
+            .join("; ")
+            .slice(0, 400),
+        }).catch(() => false);
+        if (sent === false) {
+          notes.push("urgent message not delivered: retried next run");
+          for (const f of batch) f.fp = `${f.fp}|unsent`;
+        } else urgentHost += batch.length;
+      }
     } catch {
       notes.push(`host check gave no JSON (exit ${r.code})`);
     }
@@ -264,8 +382,12 @@ export async function securityPrecheck(
     if (r.error) notes.push(`dependencies: ${r.error}`);
     for (const v of r.vulns) {
       const source = relative(s.repoDir, v.source) || v.source;
+      // patch level: always; same-major minor: only High/Critical (the job's one wider bump, no code change)
+      const minor = !!v.fixed && (v.score ?? 0) >= HIGH && minorLevel(v.version, v.fixed);
       const patch =
-        v.fixed && patchLevel(v.version, v.fixed) ? { name: v.name, from: v.version, to: v.fixed, source } : undefined;
+        v.fixed && (patchLevel(v.version, v.fixed) || minor)
+          ? { name: v.name, from: v.version, to: v.fixed, source, ...(minor ? { minor: true as const } : {}) }
+          : undefined;
       found.push({
         kind: "vuln",
         fp: `vuln|${source}|${v.id}|${v.name}|${v.version}`,
@@ -273,6 +395,14 @@ export async function securityPrecheck(
         ...(patch ? { patch } : {}),
       });
     }
+  }
+
+  // 4. images this product runs (the host scan's report; nothing scanned here)
+  {
+    const file = hostSetting("KIT_SECURITY_VULNS_REPORT", env) ?? VULNS_REPORT;
+    const r = imageFindings(readVulnsReport(file), s.product, hostPart, now);
+    if (r.note) notes.push(`images: ${r.note}`);
+    found.push(...r.findings);
   }
 
   // a scan that could not run is a finding too (the digest shows it), never a silent skip
@@ -285,16 +415,71 @@ export async function securityPrecheck(
   st.seen = seen;
   const fresh = found.filter((f) => seen[f.fp] === now);
 
-  // agent only for patch-level fixes, at most FIX_ATTEMPTS sessions per fix in 7 days
+  // agent only for patch-level and image fixes, at most FIX_ATTEMPTS sessions per fix in 7 days
   const week = now - 7 * 86400_000;
-  const fixes = found.filter((f) => f.patch && (st.attempts[f.fp] ?? []).filter((t) => t > week).length < FIX_ATTEMPTS);
+  // minor upgrades: capped per fixed version in total, held MINOR_HOLD_MS after first seen, one per run (highest
+  // score first: a failure is attributable)
+  // one unit per package + lockfile: every advisory of it fixed by its highest fixed version (cross-spawn with three
+  // advisories is one session, not three); the hold counts from the newest of them
+  const minorScore = (f: Finding) => Number(/\bcvss (\d+(?:\.\d+)?)/.exec(f.text)?.[1] ?? 0);
+  const groups = new Map<string, Finding[]>();
+  for (const f of found)
+    if (f.patch?.minor) {
+      const g = `${f.patch.source}|${f.patch.name}|${f.patch.from}`;
+      groups.set(g, [...(groups.get(g) ?? []), f]);
+    }
+  const groupTo = new Map<string, string>();
+  for (const [g, fs] of groups)
+    groupTo.set(
+      g,
+      fs
+        .map((f) => f.patch?.to ?? "")
+        .sort(cmpVersion)
+        .pop() ?? "",
+    );
+  const groupOf = (f: Finding) => `${f.patch?.source}|${f.patch?.name}|${f.patch?.from}`;
+  const minorKey = (f: Finding) => `minor|${groupOf(f)}|${groupTo.get(groupOf(f))}`;
+  // the hold counts from when THIS fixed version was first offered (an old advisory that just got a fix, or a newer
+  // fixed version, starts the clock again)
+  const fixSeen: Record<string, number> = {};
+  for (const g of groups.keys()) {
+    const k = `${g}|${groupTo.get(g)}`;
+    fixSeen[k] = st.fixSeen?.[k] ?? now;
+  }
+  st.fixSeen = fixSeen;
+  const pick = [...groups.entries()]
+    .filter(
+      ([g, fs]) =>
+        now - (fixSeen[`${g}|${groupTo.get(g)}`] ?? now) >= MINOR_HOLD_MS &&
+        (st.attempts[minorKey(fs[0] as Finding)] ?? []).length < MINOR_ATTEMPTS,
+    )
+    .sort(([, a], [, b]) => Math.max(...b.map(minorScore)) - Math.max(...a.map(minorScore)))[0];
+  const minors = pick ? pick[1] : [];
+  for (const f of minors) if (f.patch) f.patch.to = groupTo.get(groupOf(f)) ?? f.patch.to;
+  const fixes = [
+    ...found.filter(
+      (f) =>
+        (f.image || (f.patch && !f.patch.minor)) &&
+        (st.attempts[f.fp] ?? []).filter((t) => t > week).length < FIX_ATTEMPTS,
+    ),
+    ...minors,
+  ];
   const attempts: Record<string, number[]> = {};
-  for (const f of found.filter((x) => x.patch)) attempts[f.fp] = (st.attempts[f.fp] ?? []).filter((t) => t > week);
-  for (const f of fixes) attempts[f.fp] = [...(attempts[f.fp] ?? []), now];
+  for (const f of found.filter((x) => x.image || (x.patch && !x.patch.minor)))
+    attempts[f.fp] = (st.attempts[f.fp] ?? []).filter((t) => t > week);
+  // minor counters outlive a scan that missed the package (90 days), so a flaky scan never resets the cap
+  for (const [k, ts] of Object.entries(st.attempts))
+    if (k.startsWith("minor|") && ts.some((t) => t > now - 90 * 86400_000)) attempts[k] = ts;
+  for (const f of fixes.filter((x) => !x.patch?.minor)) attempts[f.fp] = [...(attempts[f.fp] ?? []), now];
+  if (minors[0]) attempts[minorKey(minors[0])] = [...(attempts[minorKey(minors[0])] ?? []), now];
   st.attempts = attempts;
-  // a capped fix stays in the report without its `patch` mark, so the agent never works on it
+  // a capped fix stays in the report without its fix mark, so the agent never works on it
   const eligible = new Set(fixes.map((f) => f.fp));
-  for (const f of found) if (f.patch && !eligible.has(f.fp)) delete f.patch;
+  for (const f of found)
+    if (!eligible.has(f.fp)) {
+      if (f.patch) delete f.patch;
+      if (f.image) f.image.capped = true;
+    }
 
   mkdirSync(join(s.stateDir, "security"), { recursive: true });
   writeReport(s.stateDir, s.product, {
@@ -303,8 +488,11 @@ export async function securityPrecheck(
     notes,
   });
   writeState(s.stateDir, s.product, st);
-  const summary = `security precheck: ${found.length} finding(s), ${fresh.length} new, ${fixes.length} patch fix(es)${
-    urgentSent ? `, ${urgentSent} LIVE secret(s) (urgent sent)` : ""
+  const imageFixes = fixes.filter((f) => f.image).length;
+  const summary = `security precheck: ${found.length} finding(s), ${fresh.length} new, ${fixes.length - imageFixes} patch fix(es)${
+    imageFixes ? `, ${imageFixes} image fix(es)` : ""
+  }${urgentSent ? `, ${urgentSent} LIVE secret(s) (urgent sent)` : ""}${
+    urgentHost ? `, ${urgentHost} urgent host item(s) sent` : ""
   }${notes.length ? `; ${notes.join("; ").slice(0, 200)}` : ""}`;
   return { code: fixes.length ? 0 : 1, line: summary };
 }

@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { FunnelRow } from "../../../autopilot/src/growth.ts";
 import type { KitConfig, ServiceRef } from "../../../config/src/index.ts";
 import { spawnShell } from "../../../gates/src/index.ts";
 import { str } from "../args.ts";
@@ -361,15 +360,19 @@ export const growthProvider: Provider = {
     const access = watchAccess(env);
     // Loaded here: the counting rules belong to the autopilot module, which a CLI-only checkout may not have.
     const growth = "../../../autopilot/src/growth.ts";
-    const { channelFunnel, funnelSql, resolveGrowth, searchSql } = (await import(growth).catch(() => {
+    const reader = "../../../autopilot/src/growth-funnel-read.ts";
+    const [{ channelFunnel, resolveGrowth, searchSql }, { readFunnelRows }] = await Promise.all([
+      import(growth) as Promise<typeof import("../../../autopilot/src/growth.ts")>,
+      import(reader) as Promise<typeof import("../../../autopilot/src/growth-funnel-read.ts")>,
+    ]).catch(() => {
       throw new Unavailable("kit/core/autopilot is not installed");
-    })) as typeof import("../../../autopilot/src/growth.ts");
+    });
     const domain = env.manifest.product.domain;
     const settings = { ...(domain ? { site: `https://${domain}` } : {}), ...env.config.growth };
     const days = resolveGrowth(settings).days;
     const now = Date.now();
     const [funnel, search] = await Promise.all([
-      watchSql(access, funnelSql(settings, now)),
+      readFunnelRows(settings, now, (query) => watchSql(access, query)),
       watchSql(access, searchSql(days, now)).catch((e: Error) => ({ rows: [], truncated: false, error: e.message })),
     ]);
     const totals: Record<string, Record<string, number>> = {};
@@ -377,7 +380,7 @@ export const growthProvider: Provider = {
       const k = String(row.k);
       totals[k] = { ...totals[k], [String(row.win)]: Number(row.total) };
     }
-    const f = channelFunnel(funnel.rows as unknown as FunnelRow[], settings, funnel.truncated);
+    const f = channelFunnel(funnel, settings);
     // One line per row keeps the briefing small (it is cut at 12 kB): "<name>: <step> <n> · ...".
     const line = (name: string, c: Record<string, unknown>) =>
       `${name}: ${f.steps.map((s) => `${s} ${c[s] ?? 0}`).join(" · ")}`;
@@ -387,7 +390,7 @@ export const growthProvider: Provider = {
         stages: f.stages.map(([label, events]) => `${label} = ${events.join("|")}`),
         people: f.people,
         excluded: f.excluded,
-        ...(f.truncated ? { truncated: `first ${f.rows} events only: numbers are a lower bound` } : {}),
+        totals: Object.fromEntries(f.steps.map((s) => [s, f.channels.reduce((n, c) => n + Number(c[s]), 0)])),
         channels: f.channels.slice(0, 20).map((c) => line(c.channel, c)),
         campaigns: f.campaigns.slice(0, 8).map((c) => line(c.campaign, c)),
       },

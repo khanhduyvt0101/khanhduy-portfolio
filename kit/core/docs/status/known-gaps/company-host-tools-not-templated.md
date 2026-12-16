@@ -10,8 +10,9 @@ decided the kit ships no templates for this layer (it differs per company and mu
 - the off-machine backup ship command (`standards/host-operations.md` rule 7);
 - the secrets tool (`standards/secrets.md`);
 - the TLS proxy or tunnel in front of the watch, cashbook and hub processes, their backups and their watch monitors
-  (the processes themselves install from `services/<name>/deploy/install.sh`, `standards/service-installers.md`);
-- a timer for the nightly fleet sync (`fleet:update` + `kit-fleet doctor --all`).
+  (the processes themselves install from `services/<name>/deploy/install.sh`, `standards/service-installers.md`).
+
+The nightly fleet sync is a template now (`infra/host-runner/kit-fleet-sync`, values in `fleet-sync.json`).
 
 The host runner schedules through Hermes cron (default) or the operating system's timers (`"scheduler": { "type":
 "os-timers" }`, `infra/host-runner/kit-fleet.ts`); any other scheduler means code there. Not verified: a live Hermes

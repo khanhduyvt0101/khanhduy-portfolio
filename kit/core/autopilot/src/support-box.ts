@@ -13,7 +13,18 @@
 // The sessions change nothing in the repository: each starts from the same commit and its commits are dropped, so
 // one user's text never reaches another user's session.
 
-import { closeSync, constants as FS, fstatSync, openSync, readSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants as FS,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { canaryHit } from "./trust/decide.ts";
 import type { Settings } from "./types.ts";
@@ -22,17 +33,29 @@ import type { Settings } from "./types.ts";
 export interface SupportAdmin {
   list(app: string): Promise<Array<Record<string, unknown> & { id: string; status: string }>>;
   show(id: string): Promise<Record<string, unknown> & { id: string; status: string }>;
-  setStatus(id: string, status: string, note: string): Promise<void>;
+  setStatus(id: string, status: string, note: string, expect?: Expect): Promise<void>;
   thread(id: string): Promise<Thread>;
-  reply(id: string, text: string): Promise<void>;
-  link(id: string, bug: string): Promise<void>;
+  reply(id: string, text: string, expect?: Expect): Promise<{ message?: string } | undefined>;
+  link(id: string, bug: string, expect?: Expect): Promise<void>;
+}
+
+/** What a change expects of the report; the service refuses it (409) when the report moved on (`triage.ts`). */
+export interface Expect {
+  status?: string;
+  lastMessage?: string;
 }
 
 export interface Thread {
   report: Record<string, unknown> & { id: string; status: string };
   do_not_contact?: boolean;
   can_email?: boolean | string;
-  messages: { direction: string; subject?: string | null; body?: string | null; created_at?: number }[];
+  messages: {
+    id?: string;
+    direction: string;
+    subject?: string | null;
+    body?: string | null;
+    created_at?: number;
+  }[];
 }
 
 /** One waiting report as a session sees it: data only, no address. */
@@ -51,6 +74,10 @@ export interface SupportItem {
   messages: { from: "user" | "team"; subject: string; text: string; at: string }[];
   /** a reply can reach the user (mail route, not do-not-contact) */
   canReply: boolean;
+  /** the thread's newest message id when read (`none` = no mail yet): a reply is for this turn only */
+  lastMessage: string;
+  /** the user's newest turn (newest inbound mail id, else the report itself): one reply per turn, ever */
+  turn: string;
 }
 
 /** Reports per run: each one is a session (the rest waits for the next run). */
@@ -58,60 +85,105 @@ export const MAX_REPORTS = 6;
 /** Threads read and screened per run, whatever the screen says (a queue of flagged mail cannot stall the runner). */
 const MAX_THREADS = 20;
 const MAX_TEXT = 8000;
+/** Per thread: the report and at most this many of its newest mails, at most this many bytes of text in all. */
+const MAX_MESSAGES = 20;
+const MAX_THREAD_BYTES = 32_000;
+/** Text screened per run: past it the run stops reading (the cursor makes the next run go on from there). */
+const MAX_RUN_BYTES = 160_000;
+/** Text screened per thread (everything the user wrote in it): a longer thread waits for a person. */
+const MAX_SCREEN_THREAD = 64_000;
 
 type Screen = (text: string) => Promise<{ flagged: boolean; labels: string[]; unscreened?: boolean }>;
 
 /**
- * The waiting reports of the app, each with its whole thread, screened message by message. `waiting` decides which
- * reports a person still needs to answer (the precheck's rule). Flagged: moved to `needs_info` with the guard's note
- * (never to a session); unscreened: left waiting (screened again next run).
+ * The waiting reports of the app, each with its thread (the report and its newest mails, bounded), screened message by
+ * message. `waiting` decides which reports a person still needs to answer (the precheck's rule). Flagged: moved to
+ * `needs_info` with the guard's note (never to a session); unscreened: left waiting (screened again next run).
+ * `cursor`: the last report the previous run read; this run starts after it (oldest first, wrapping), so reports that
+ * stay held at the front never starve the rest. `last`: the cursor for the next run.
  */
 export async function prefetch(
   admin: SupportAdmin,
   app: string,
   screen: Screen,
   waiting: (r: Record<string, unknown> & { status: string }) => boolean,
-): Promise<{ items: SupportItem[]; moved: string[]; held: string[] }> {
+  opts: { cursor?: string | null } = {},
+): Promise<{ items: SupportItem[]; moved: string[]; held: string[]; last: string | null }> {
   const items: SupportItem[] = [];
   const moved: string[] = [];
   const held: string[] = [];
   let read = 0;
-  for (const r of await admin.list(app)) {
-    if (!waiting(r)) continue;
-    if (items.length >= MAX_REPORTS || read >= MAX_THREADS) break;
+  let bytes = 0;
+  let last: string | null = opts.cursor ?? null;
+  const at = (r: Record<string, unknown>) => (typeof r.created_at === "number" ? r.created_at : 0);
+  const all = (await admin.list(app)).filter((r) => waiting(r));
+  all.sort((a, b) => at(a) - at(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const from = opts.cursor ? all.findIndex((r) => r.id === opts.cursor) + 1 : 0;
+  for (const r of [...all.slice(from), ...all.slice(0, from)]) {
+    if (items.length >= MAX_REPORTS || read >= MAX_THREADS || bytes >= MAX_RUN_BYTES) break;
     read += 1;
-    const t = await admin.thread(r.id);
+    let t: Thread;
+    try {
+      t = await admin.thread(r.id);
+    } catch {
+      held.push(r.id); // one unreadable thread waits; the rest goes on
+      last = r.id;
+      continue;
+    }
     if (t.report?.id !== r.id) {
       held.push(r.id); // a thread that is not the report asked for: never handed on
+      last = r.id;
       continue;
     }
     const rep = t.report;
+    // the report may have changed since the list (answered, closed): only a report still waiting goes on
+    if (!waiting(rep)) {
+      last = r.id;
+      continue;
+    }
     const text = (v: unknown) => (typeof v === "string" ? v : "").slice(0, MAX_TEXT);
     const subject = text((rep.diagnostics as Record<string, unknown> | undefined)?.email_subject);
-    const msgs: SupportItem["messages"] = [
-      { from: "user", subject, text: text(rep.message), at: iso(rep.created_at) },
-      ...t.messages
-        .filter((m) => m.direction === "in" || m.direction === "out")
-        .map((m) => ({
-          from: m.direction === "in" ? ("user" as const) : ("team" as const),
-          subject: text(m.subject),
-          // the team's own words only: quoted user text in an answer is not screened, so it is cut
-          text: m.direction === "in" ? text(m.body) : unquote(text(m.body)),
-          at: iso(m.created_at),
-        })),
-    ];
-    // every text the user wrote is screened (a clean first message can be followed by a steering mail)
+    const mails = t.messages.filter((m) => m.direction === "in" || m.direction === "out");
+    const newest = t.messages.at(-1);
+    const newestIn = mails.filter((m) => m.direction === "in").at(-1);
+    const thread: SupportItem["messages"] = mails.map((m) => ({
+      from: m.direction === "in" ? ("user" as const) : ("team" as const),
+      subject: text(m.subject),
+      // the team's own words only: quoted user text in an answer is not screened, so it is cut
+      text: m.direction === "in" ? text(m.body) : unquote(text(m.body)),
+      at: iso(m.created_at),
+    }));
+    const first = { from: "user" as const, subject, text: text(rep.message), at: iso(rep.created_at) };
+    const size = (m: SupportItem["messages"][number]) => Buffer.byteLength(m.subject) + Buffer.byteLength(m.text) + 1;
+    // every text the user ever wrote in the thread is screened, also what the prompt leaves out (an old steering mail
+    // must not pass because it scrolled out of the window); a thread too long to screen waits for a person
+    const users = [first, ...thread.filter((m) => m.from === "user")];
+    const screenBytes = users.reduce((n, m) => n + size(m), 0);
+    if (screenBytes > MAX_SCREEN_THREAD) {
+      held.push(r.id);
+      last = r.id;
+      continue;
+    }
+    // the run's budget: a thread that does not fit is left for the next run (the cursor stays before it)
+    if (bytes + screenBytes > MAX_RUN_BYTES && read > 1) break;
+    last = r.id;
+    bytes += screenBytes;
     let labels: string[] = [];
     let unscreened = false;
-    for (const m of msgs.filter((x) => x.from === "user")) {
+    for (const m of users) {
       const s = await screen(`${m.subject}\n${m.text}`);
       labels.push(...s.labels);
       unscreened ||= !!s.unscreened;
     }
     labels = [...new Set(labels)];
+    // what the session reads: the report and the newest mails within the thread's budget (the newest turn stays)
+    const kept = thread.slice(-MAX_MESSAGES);
+    let total = size(first) + kept.reduce((n, m) => n + size(m), 0);
+    while (kept.length > 1 && total > MAX_THREAD_BYTES) total -= size(kept.shift() as SupportItem["messages"][number]);
+    const omitted = mails.length - kept.length;
     if (labels.length) {
       const note = `guard: possible prompt injection (${labels.join(", ")}); for a person`;
-      const ok = await admin.setStatus(r.id, "needs_info", note).then(
+      const ok = await admin.setStatus(r.id, "needs_info", note, { status: rep.status }).then(
         () => true,
         () => false,
       );
@@ -132,11 +204,16 @@ export async function prefetch(
       created: iso(rep.created_at),
       distinctId: shape(rep.distinct_id, /^[\w.:@-]{1,100}$/),
       sessionId: shape(rep.session_id, /^[\w.:-]{1,100}$/),
-      messages: msgs,
+      messages:
+        omitted > 0
+          ? [first, { from: "team", subject: "", text: `(${omitted} older mails left out)`, at: "" }, ...kept]
+          : [first, ...kept],
       canReply: !t.do_not_contact && t.can_email === true,
+      lastMessage: newest ? String(newest.id ?? "") : "none",
+      turn: newestIn ? `in:${String(newestIn.id ?? newestIn.created_at ?? "")}` : "report",
     });
   }
-  return { items, moved, held };
+  return { items, moved, held, last };
 }
 
 /** An outbound mail without what it quotes (`>` lines and everything from an "On ... wrote:" line on). */
@@ -188,26 +265,7 @@ const BUG = /^[A-Za-z][A-Za-z0-9_-]{0,40}-\d{1,9}$/;
 const MAX_EFFECTS = 5;
 const MAX_REPLY = 4000;
 
-/** The session's `.autopilot/effects.json` (a regular file, no link followed, capped); null = none written. */
-export function readEffects(dir: string): unknown {
-  let fd: number;
-  try {
-    fd = openSync(join(dir, ".autopilot", "effects.json"), FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > 64 * 1024) return { invalid: "not a regular file or over 64 KiB" };
-    const b = Buffer.alloc(st.size);
-    readSync(fd, b, 0, st.size, 0);
-    return JSON.parse(b.toString("utf8"));
-  } catch {
-    return { invalid: "not JSON" };
-  } finally {
-    closeSync(fd);
-  }
-}
+export { readEffects } from "./effects.ts";
 
 /**
  * Every link-like token of a text, judged: an http(s) URL is parsed (credentials in it, or a host that is not one of
@@ -339,15 +397,106 @@ function invalidOf(raw: unknown): string {
 }
 
 /**
- * Carry out the checked effects of one report, after checking it still has the status it was read with (another run
- * or a person may have answered meanwhile: then nothing is done). One line per effect for the run file.
+ * Replies per (report, user turn) under the runner's state (`<state>/support/sent/<product>/`): claimed (`pending`,
+ * synced to disk) before the mail goes out, `sent` once the service said so. Never removed but for a refusal the
+ * service gave before acting, so a run that fails after sending, a retry or a resume never mails the same answer
+ * again. A `pending` claim (the run died or the send failed in an unknown way) is in doubt: that report's turn gets
+ * no session and no effect any more; a person sees it waiting. A new mail of the user is a new turn.
  */
-export async function applyEffects(admin: SupportAdmin, item: SupportItem, effects: Effect[]): Promise<string[]> {
+export class SentReplies {
+  constructor(private readonly dir: string) {}
+  private file(item: Pick<SupportItem, "id" | "turn">): string {
+    return join(this.dir, createHash("sha256").update(`${item.id}\u0000${item.turn}`).digest("hex").slice(0, 32));
+  }
+  /** `none` (never tried), `pending` (claimed, outcome unknown) or `sent`. */
+  state(item: Pick<SupportItem, "id" | "turn">): "none" | "pending" | "sent" {
+    let fd: number;
+    try {
+      fd = openSync(this.file(item), FS.O_RDONLY | FS.O_NOFOLLOW);
+    } catch (e) {
+      // only a claim that is not there is none; one that cannot be read is in doubt
+      return (e as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "pending";
+    }
+    try {
+      const buf = Buffer.alloc(512);
+      const n = readSync(fd, buf, 0, 512, 0);
+      return buf.subarray(0, n).toString("utf8").includes('"state":"sent"') ? "sent" : "pending";
+    } finally {
+      closeSync(fd);
+    }
+  }
+  /** Take the claim before sending; false when this turn was tried before (sent or in doubt). */
+  claim(item: Pick<SupportItem, "id" | "turn">, runId: string): boolean {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    let fd: number;
+    try {
+      fd = openSync(this.file(item), FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw e;
+    }
+    try {
+      writeSync(fd, `${JSON.stringify({ state: "pending", report: item.id, turn: item.turn, run: runId })}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    syncDir(this.dir);
+    return true;
+  }
+  /** The service took the mail. */
+  sent(item: Pick<SupportItem, "id" | "turn">, runId: string): void {
+    const tmp = `${this.file(item)}.${process.pid}.tmp`;
+    const fd = openSync(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | FS.O_NOFOLLOW, 0o600);
+    try {
+      writeSync(fd, `${JSON.stringify({ state: "sent", report: item.id, turn: item.turn, run: runId })}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, this.file(item));
+    syncDir(this.dir);
+  }
+  /** The service refused before acting (nothing went out): the turn may be answered again. */
+  release(item: Pick<SupportItem, "id" | "turn">): void {
+    rmSync(this.file(item), { force: true });
+  }
+}
+
+function syncDir(dir: string): void {
+  try {
+    const fd = openSync(dir, FS.O_RDONLY);
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {}
+}
+
+/**
+ * The service said no before acting (`triage.ts` FeedbackRefused): nothing went out. Matched by name, not by class:
+ * core/feedback is an optional module (the platform repo does not vendor it), so the runner never imports it statically.
+ */
+const isRefusal = (err: unknown) => err instanceof Error && err.name === "FeedbackRefused";
+
+/**
+ * Carry out the checked effects of one report, after checking it still has the status it was read with (another run
+ * or a person may have answered meanwhile: then nothing is done). Each change also carries what it expects (status,
+ * the thread's newest message: the one read, then this run's own reply), which the service checks: a new mail of
+ * the user stops the rest. A reply goes out at most once per user turn (`sent`). One line per effect for the run file.
+ */
+export async function applyEffects(
+  admin: SupportAdmin,
+  item: SupportItem,
+  effects: Effect[],
+  sent?: { replies: SentReplies; runId: string },
+): Promise<string[]> {
   if (!effects.length) return [];
-  const list = effects;
   const out: string[] = [];
   let expected = item.status;
-  for (const e of list) {
+  let last = item.lastMessage;
+  for (const e of effects) {
     // before each effect: the report still has the status it was read with (or the one this run just set)
     let now: string;
     try {
@@ -360,13 +509,44 @@ export async function applyEffects(admin: SupportAdmin, item: SupportItem, effec
       out.push(`${item.id}: status moved ${expected} -> ${now} meanwhile: stopped`);
       break;
     }
+    // a new mail since the read: this answer is for an old turn (the next run reads the new one); the service checks
+    // the same (x-expect-last-message), this check covers one without that check
+    if (last) {
+      let newest: string;
+      try {
+        newest = (await admin.thread(item.id)).messages.at(-1)?.id ?? "none";
+      } catch (err) {
+        out.push(`${item.id}: cannot read the thread again (${err instanceof Error ? err.message : err}): stopped`);
+        break;
+      }
+      if (newest !== last) {
+        out.push(`${item.id}: a new mail came in meanwhile: stopped`);
+        break;
+      }
+    }
+    if (e.op === "reply" && sent && !sent.replies.claim(item, sent.runId)) {
+      if (sent.replies.state(item) === "sent") {
+        // an earlier run sent it: the rest (the status) still goes on, against the thread as it is now
+        // (this run read the thread after that reply: it is the newest message `last` expects)
+        out.push(`${item.id}: reply already sent for this turn: not sent again`);
+        continue;
+      }
+      out.push(`${item.id}: an earlier reply to this turn may have gone out: left for a person`);
+      break;
+    }
+    const expect: Expect = last ? { status: expected, lastMessage: last } : { status: expected };
     try {
-      if (e.op === "reply") await admin.reply(item.id, e.text);
-      else if (e.op === "status") await admin.setStatus(item.id, e.status, e.note);
-      else await admin.link(item.id, e.bug);
+      if (e.op === "reply") {
+        const r = await admin.reply(item.id, e.text, expect);
+        sent?.replies.sent(item, sent.runId);
+        // the next change expects this reply as the newest message (a user's answer after it stops the rest)
+        last = r?.message ?? "";
+      } else if (e.op === "status") await admin.setStatus(item.id, e.status, e.note, expect);
+      else await admin.link(item.id, e.bug, expect);
       if (e.op === "status") expected = e.status;
       out.push(`${item.id}: ${e.op}${e.op === "status" ? ` ${e.status}` : e.op === "link" ? ` ${e.bug}` : ""} done`);
     } catch (err) {
+      if (e.op === "reply" && sent && isRefusal(err)) sent.replies.release(item);
       out.push(`${item.id}: ${e.op} failed (${err instanceof Error ? err.message.slice(0, 120) : err})`);
       break;
     }

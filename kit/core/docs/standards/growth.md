@@ -146,7 +146,9 @@ The kit ships no posting robot, no social client and no client for any data vend
     The `blog` job takes the highest-priority todo item, refresh first, and marks it used. Both jobs run the Kit's
     file check (schema, no duplicate). Paid keyword data comes only from the source the host configures (a data
     command, or a data tool for the agent with host notes), behind the spend guard (rule 9), with a weekly cap per
-    product and a cache; without one the job uses search numbers and autocomplete.
+    product and a cache; without one the job uses search numbers and autocomplete. A boxed run reaches the vendor only
+    as a relayed service (`sandbox.services`, security.md rule 22) whose runner books the cost; the Kit's briefing
+    carries the vendor-neutral rules (`rules`), the host notes only the company's vendor, tool and books.
     Why: blogs stalled when a hand-made keyword list ran out, and posts written from guesses split one query over
     several pages while pages that already ranked on page two were never improved.
     Check: `bun kit/core/autopilot/scripts/keywords.ts check` passes and `status` shows enough todo items.

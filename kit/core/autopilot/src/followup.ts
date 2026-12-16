@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { askOf, housekeepingOnly, NEXT_RUN } from "./asks.ts";
+import { queueTransition } from "./issues.ts";
 import { kit } from "./kit.ts";
 import type { Ledger } from "./ledger.ts";
 import { WORDS } from "./locale.ts";
@@ -352,6 +353,94 @@ export function rerunOutcome(stdout: string): Pick<RerunResult, "runId" | "statu
  */
 /** A run whose change the decision layer (or an older support hold) left on its PR: `ok/pr_open`, but nothing landed. */
 export const isHeld = (detail: string): boolean => /^held\b/.test(detail);
+
+/** How long a held change waits on its PR before the runner closes it (security.md rule 19). */
+export const HELD_TTL_MS = 24 * 3600_000;
+
+/**
+ * Why a held change waits, as a fixed class, read from the runner-written start of the reason only (the rest can name
+ * outsider-chosen paths: a file `auth/canary.ts` must not pick the class). `now`: an attack signal or a review that
+ * read the change and said no: closed at once; the rest after `HELD_TTL_MS`.
+ */
+export function heldClass(detail: string): { what: string; now: boolean } {
+  const why = detail.replace(/^held: decision deny \w+: /, "").replace(/^held for review: /, "");
+  const at = (re: RegExp) => re.test(why);
+  if (at(/^a canary secret value is in the (diff|change)/))
+    return { what: "a canary secret value was in the change", now: true };
+  if (at(/^(the guard flagged|the run read input the guard flagged)/))
+    return { what: "the input was flagged as a possible injection", now: true };
+  if (at(/^the second check found the change suspicious/))
+    return { what: "the second check found it suspicious", now: true };
+  if (at(/^(the second check did not pass|no second check could run|the second check could not run)/))
+    return { what: "the second check gave no verdict", now: false };
+  if (at(/^(untrusted input changed protected paths|it changes protected paths|only protected paths changed)/))
+    return { what: "it changes auth, payment, schema code or runtime config", now: false };
+  if (at(/^the change is too big/)) return { what: "it is too big to review", now: false };
+  if (at(/^untrusted input changed a link/))
+    return { what: "it changes a link, submodule, executable or binary file", now: false };
+  if (at(/^the diff has /)) return { what: "its diff hides characters", now: false };
+  if (at(/^(dependency change|needs a dependency change)/)) return { what: "it needs a dependency change", now: false };
+  if (at(/^gate incomplete in the sandbox/))
+    return { what: "its gate needs a machine the sandbox does not have", now: false };
+  if (at(/^a controller merge/)) return { what: "its job merges through a controller", now: false };
+  return { what: "the merge decision said no", now: false };
+}
+
+/** A PR URL the runner recorded, in the only shape it is passed on (to a shell command line): no quoting surprises. */
+const PR_URL = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.-]+\/[\w.-]+\/pulls?\/\d+$/;
+
+/**
+ * Held changes never wait for a person (security.md rule 19): a change the decision layer left on its PR is closed
+ * by the runner (a fixed comment with the class, its issues `blocked`, one `.closed` row the digest counts) once it is
+ * older than `HELD_TTL_MS`, or at once for an attack signal or a review that said no. A PR someone merged or closed
+ * meanwhile, or that a newer run of the same PR took over (a resume: that run decides), is only settled. A PR the forge
+ * cannot read waits for the next pass. The branch stays (the forge keeps the PR's diff either way). Returns what it
+ * settled.
+ */
+export async function sweepHeld(
+  ledger: Ledger,
+  s: Settings,
+  exec: Exec,
+  now = Date.now(),
+  ttlMs = HELD_TTL_MS,
+): Promise<string[]> {
+  const runs = ledger.listRuns(now - 30 * DAY, 3000, s.product);
+  const ids = new Set(runs.map((r) => r.run_id));
+  const done: string[] = [];
+  for (const r of runs) {
+    if (synthetic(r) || r.status !== "ok" || r.outcome !== "pr_open" || !isHeld(r.detail) || !r.pr_url) continue;
+    if (ids.has(`${r.run_id}.closed`) || !PR_URL.test(r.pr_url)) continue;
+    // a newer run on the same PR (a resume, still going or done) speaks for it: this row is history
+    const newer = runs.some((x) => !synthetic(x) && x.pr_url === r.pr_url && x.started_at > r.started_at);
+    if (newer) {
+      if ("record" in closeDecision(ledger, s, r.run_id, "held PR taken over by a newer run", now)) done.push(r.run_id);
+      continue;
+    }
+    const c = heldClass(r.detail);
+    if (!c.now && now - (r.ended_at ?? r.started_at) < ttlMs) continue;
+    const pr = await prOf(s, exec, r.pr_url);
+    if (!pr) continue;
+    let note = `held PR ${pr.state} outside the runner`;
+    if (pr.state === "open") {
+      const comment = `Closed by the autopilot, not merged: ${c.what}. Held changes never wait for a person (security.md rule 19); the run's ledger row keeps the reason.`;
+      const res = await kit(
+        s,
+        exec,
+        s.repoDir,
+        `forge pr close ${JSON.stringify(r.pr_url)} --comment ${JSON.stringify(comment)}`,
+        120,
+      ).catch(() => null);
+      const state = (res?.data as { pr?: { state?: string } } | undefined)?.pr?.state;
+      if (res?.code !== 0 || !state) continue;
+      if (state === "closed") {
+        note = `held PR closed automatically${c.now ? "" : ` after ${Math.round(ttlMs / 3600_000)} h`}: ${c.what}`;
+        for (const id of r.issues) queueTransition(ledger, s, r, id, "blocked", { note, pr_url: r.pr_url });
+      } else note = `held PR ${state} outside the runner`;
+    }
+    if ("record" in closeDecision(ledger, s, r.run_id, note, now)) done.push(r.run_id);
+  }
+  return done;
+}
 
 export const rerunProves = (r: RerunResult, failed?: RunRecord) =>
   r.code === 0 &&

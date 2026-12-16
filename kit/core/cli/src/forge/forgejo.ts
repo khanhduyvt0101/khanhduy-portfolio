@@ -164,6 +164,23 @@ export class ForgejoDriver implements Driver {
     return after;
   }
 
+  async prClose(ref: string, o: { comment?: string; deleteBranch?: boolean }): Promise<PrInfo> {
+    const n = this.number(ref);
+    const before = toPr(await this.call<ApiPr>("GET", this.path(`/pulls/${n}`)));
+    if (before.state !== "open") return before;
+    if (o.comment) await this.call("POST", this.path(`/issues/${n}/comments`), { body: o.comment });
+    const after = toPr(await this.call<ApiPr>("PATCH", this.path(`/pulls/${n}`), { state: "closed" }));
+    // only this repository's branch, and only while it is still at the PR's head (never a moved or reused one)
+    if (o.deleteBranch && before.head && after.state === "closed") {
+      const b = await this.call<{ commit?: { id?: string } }>(
+        "GET",
+        this.path(`/branches/${encodeURIComponent(before.head)}`),
+      ).catch(() => null);
+      if (b?.commit?.id && b.commit.id === before.headSha) await this.deleteBranch(before.head);
+    }
+    return after;
+  }
+
   /** Commit messages of a PR's branch; empty when the forge cannot list them (the merge goes on without them). */
   private async prMessages(n: number): Promise<string[]> {
     try {

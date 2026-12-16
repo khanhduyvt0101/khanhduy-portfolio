@@ -33,6 +33,7 @@ const USAGE = [
   "kit forge pr view <url|number>",
   "kit forge pr list [--head <branch>] [--state open|closed|merged|all]",
   "kit forge pr merge <url|number> [--squash|--rebase|--merge] [--delete-branch] [--head-sha <sha>] [--no-gate]",
+  "kit forge pr close <url|number> [--comment <text>] [--delete-branch]",
   "kit forge status set <sha> --state success|pending|failure|error --context <c> [--description <d>] [--target-url <u>]",
   "kit forge status get <sha> [--context <c>]",
   "kit forge status require <sha> [--context <c>]",
@@ -118,6 +119,13 @@ export async function forge(ctx: Ctx): Promise<Result> {
           headSha: str(args, "head-sha"),
         });
         return ok({ ...where, pr }, `merged ${pr.url}${pr.mergeCommit ? ` as ${pr.mergeCommit}` : ""}`);
+      }
+      case "pr close": {
+        const pr = await driver.prClose(arg("a PR URL or number"), {
+          comment: str(args, "comment"),
+          deleteBranch: bool(args, "delete-branch"),
+        });
+        return ok({ ...where, pr }, `${pr.state} ${pr.url}`);
       }
       case "status set": {
         const state = need(args, "state") as StatusState;

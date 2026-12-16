@@ -515,6 +515,62 @@ describe("cut-over gaps (contract v4)", () => {
     expect((await runLane(dir, "platform", f.deps)).enqueued).toEqual(["plat|retry|2026-12-15T10:31"]);
   });
 
+  test("platform lane work ranks like support: it starts on one free lease during an urgent burst", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kit-fleet-p-"));
+    const kinds = { "buildq-feedback": "buildq-feedback", "service-care-urgent": "custom", security: "security" };
+    const plat = ["buildq-feedback", "service-care-urgent", "security"].map((j) =>
+      makeEntry("plat", `plat-${j}`, "*/10 * * * *", join(dir, `kit-ap-plat-${j}.sh`), kinds, { platform: true }),
+    );
+    expect(plat.map((e) => [e.job, e.priority])).toEqual([
+      ["buildq-feedback", 2],
+      ["service-care-urgent", 0],
+      ["security", 2],
+    ]);
+    // the same custom kind in another product's custom lane keeps custom's rank
+    expect(makeEntry("acme", "acme-templates", "*/10 * * * *", "x", { templates: "templates" }).priority).toBe(7);
+    const m: Manifest = {
+      version: 1,
+      generatedAt: "",
+      products: {
+        plat: { repo: dir, platform: true, entries: plat.slice(0, 1) },
+        acme: {
+          repo: join(dir, "acme"),
+          entries: [
+            makeEntry("acme", "acme-ops-followup", "*/10 * * * *", join(dir, "kit-ap-acme-ops-followup.sh"), {}),
+          ],
+        },
+      },
+    };
+    writeManifest(dir, m);
+    writeFileSync(
+      join(dir, "fleet", "owners.json"),
+      JSON.stringify({ plat: { platform: { mode: "fleet" } }, acme: { care: { mode: "fleet" } } }),
+    );
+    const now = { t: T("2026-12-15T10:00:30Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "platform", f.deps);
+    await runLane(dir, "care", f.deps);
+    leases(dir, 4); // the :00 urgent burst holds 4 of 6: a follow-up (4) waits, the platform job does not
+    const r = await dispatch(dir, f.deps);
+    expect(f.started).toEqual(["plat-buildq-feedback"]);
+    expect(r.held.some((h) => h.startsWith("acme|ops-followup") && h.includes("leases 5/6"))).toBe(true);
+  });
+
+  test("a queued item past its TTL does not swallow the next slot", async () => {
+    const dir = host({ acme: [["bugfix", "bugfix", "*/5 * * * *"]] }, { acme: { care: { mode: "fleet" } } });
+    const now = { t: T("2026-12-15T10:12:30Z") };
+    const f = fakeDeps(now);
+    expect((await runLane(dir, "care", f.deps)).enqueued).toEqual(["acme|bugfix|2026-12-15T10:10"]);
+    now.t = T("2026-12-15T10:22:30Z");
+    expect((await runLane(dir, "care", f.deps)).skipped).toContain("acme|bugfix|2026-12-15T10:20 skip:already-queued");
+    // never admitted: the 10:10 item expired at 10:40, before the dispatcher's next tick marked it
+    now.t = T("2026-12-15T10:40:30Z");
+    expect((await runLane(dir, "care", f.deps)).enqueued).toEqual(["acme|bugfix|2026-12-15T10:40"]);
+    const r = await dispatch(dir, f.deps);
+    expect(r.dropped).toEqual(["acme|bugfix|2026-12-15T10:10 expired: waited past its TTL"]);
+    expect(f.started).toEqual(["acme-bugfix"]);
+  });
+
   test("an on-demand entry (no schedule) is skipped without an error", async () => {
     const dir = host({ acme: [["support", "support", "*/10 * * * *"]] }, { acme: { care: { mode: "shadow" } } });
     const m = JSON.parse(readFileSync(join(dir, "fleet", "manifest.json"), "utf8")) as Manifest;

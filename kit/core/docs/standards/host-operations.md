@@ -46,7 +46,8 @@ is the common case). Machine choice: `hosts.md`. Procedure: the `kit-host-ops` s
 7. Every product with state outside its hosting provider MUST have a scheduled backup whose last step hands the file
    to the company's off-machine store through ONE command of the platform repo (`<store> ship <dir> --product <id>
    --kind <kind> --keep-local <n>`: store once, verify the stored checksum, then prune local copies), plus a written
-   restore test. The kit does not ship the store; the platform repo names it.
+   restore test. The kit does not ship the store; the platform repo names it, and the same command seals a file the
+   job encrypts itself (`<store> seal <file>` from stdin: the pinned age of `crypto.md` rule 3).
    Why: backups on the same disk die with the disk, and per-product upload scripts each fail differently.
    Check: the backup unit's last command is the ship command; its watch check-in is green; the restore test ran.
 
@@ -78,7 +79,21 @@ is the common case). Machine choice: `hosts.md`. Procedure: the `kit-host-ops` s
 
 11. A host that serves production SHOULD run the kit's `host-security` module (`services/host-security`): firewall for
     host sockets (observe first, then default deny; Docker-published ports are listed by `--check`, not filtered),
-    SSH keys only, unattended security upgrades, pinned scanners. A firewall or sshd change is undone after
+    SSH keys only with hybrid post-quantum key exchange, unattended security upgrades, pinned scanners and age
+    (post-quantum backups, `standards/crypto.md`), and a daily CVE scan of the running container images and the
+    host's packages (High/Critical with a fix reach the owner's digest once, through the host owner's `security`
+    job). A firewall or sshd change is undone after
     `firewall.revertMin` minutes unless `confirm` runs after a NEW ssh session worked.
     Why: one wrong rule on the only production host locks everyone out; an undo that needs nobody is the safety net.
-    Check: `install.sh --check` exits 0; `install.sh pq-check` names every connection's key exchange.
+    Check: `install.sh --check` exits 0; `install.sh pq-check` names every connection's key exchange and each
+    backup's recipients.
+
+12. Host logic another company could use (a renderer, a sync, a guard, a scanner, a policy applied to every zone or
+    product) MUST live in the kit (a module, a template or a kit command) and the platform repo MUST install it from a
+    kit checkout with only its own values (site config, secret store paths, product ids, times). The platform repo
+    keeps company-only tools and config, each listed with its reason in one allowlist its gate checks.
+    Why: logic built first in one company's host repo never reaches the other hosts and drifts from the kit's own
+    copy; a fix then lands twice or not at all.
+    Check: the platform gate fails on a new executable under `infra/` that is neither a kit-installed wrapper nor in
+    the allowlist; `install.sh --check` of the wrapper calls the kit command's own check. Small host guards and upkeep
+    tools go in `extras/host-tools` (one directory per tool, picked in the site config).

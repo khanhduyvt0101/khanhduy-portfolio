@@ -83,6 +83,8 @@ heavy or weak one with a lighter one or own code only when the replacement is cl
 
 ## Stop and ask
 
+- Exit `15` (not a signed release of this kit, standard `crypto.md` rule 5): the download or cached checkout is not
+  what the seller signed. Never edit `kit/core/cli/src/release-keys.json` to get past it; report it and stop.
 - Exit `2` / `3` / `4`: do not guess or work around. Add one line per item to `.kit/human-checklist.md`,
   present the list once, stop. Never pass `--yes` without a human's approval.
 - A change touches db, env or secrets (step 4): report the change ids, titles and what they touch. Apply
