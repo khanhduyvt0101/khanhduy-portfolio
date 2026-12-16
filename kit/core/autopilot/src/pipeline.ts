@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gateSecurity } from "../../gates/src/security/gate-check.ts";
@@ -16,6 +16,7 @@ import {
   runAgent,
 } from "./agent.ts";
 import { askOf, environmentalText } from "./asks.ts";
+import { checkBriefs, makeImages, readBriefs } from "./blog-images.ts";
 import {
   clearBusy,
   clearInfra,
@@ -34,6 +35,7 @@ import {
 } from "./busy-retry.ts";
 import { addUsage, blankRun, finishRun, recoverRuns } from "./completion.ts";
 import { findJob } from "./config.ts";
+import { carryOut, checkRequests } from "./effects.ts";
 import { fleetHold, startedPath } from "./fleet/state.ts";
 import {
   handOff,
@@ -49,6 +51,7 @@ import {
   resolveJobId,
   settle,
   shippedProof,
+  sweepHeld,
   type Task,
   taskTrust,
   toDigest,
@@ -73,6 +76,7 @@ import {
 import { actorOf, queueResolve, queueTransition, watchClient } from "./issues.ts";
 import {
   briefing,
+  briefingOf,
   type GateOutcome,
   gate,
   gateStatus,
@@ -113,6 +117,7 @@ import {
   prefetch,
   readEffects,
   reportSection,
+  SentReplies,
   supportHosts,
 } from "./support-box.ts";
 import {
@@ -134,8 +139,11 @@ import {
   safeGitEnv,
   snapshotGit,
 } from "./trust/git-guard.ts";
+import { inputIssues, issueScope } from "./trust/issue-scope.ts";
 import { lineageTrust, lowest, precheckTrust, runTrust, type Trust } from "./trust/table.ts";
 import { taint, taintTrailer } from "./trust/taint.ts";
+import { droppedDependency, trimClasses, trimProtected } from "./trust/trim.ts";
+import { noteUnboxed } from "./trust/unboxed.ts";
 import { EXIT, type Exec, type Job, type RunRecord, type RunStatus, type Settings } from "./types.ts";
 import { DEFAULT_PROTECTED_PATHS, flaggedInput } from "./untrusted.ts";
 import { onInterrupt, realExec, render, scrub, shell, ulid, writeAtomic } from "./util.ts";
@@ -169,6 +177,8 @@ export interface RunOptions {
   sandbox?: BoxFactory;
   /** Tests only: a stand-in for the OS sandbox of contained runs (`sandbox/contained.ts`). */
   contained?: ContainedFactory;
+  /** Tests only: the operating system the runner believes it is on (default `process.platform`). */
+  platform?: string;
 }
 
 export interface RunResult {
@@ -187,11 +197,14 @@ export interface RunResult {
 }
 
 const MAX_FIX_ROUNDS = 2;
+/** A job's `sandbox.prefetch`: at most this long, and this much of its output goes into the prompt. */
+const PREFETCH_TIMEOUT_S = 300;
+const PREFETCH_MAX = 64_000;
 /** How long a start waits for a free agent-session lease before it ends `skipped / busy`. */
 const leaseWaitS = () => Number(process.env.KIT_AUTOPILOT_LEASE_WAIT_S ?? 60);
 const realLeaseClock = { now: Date.now, sleep: (ms: number) => Bun.sleep(ms) };
 /** Outcomes after which an unworked urgent claim is given back to watch instead of marked `blocked`. */
-const GIVE_BACK = new Set(["quota", "paused", "timeout", "killed", "interrupted"]);
+const GIVE_BACK = new Set(["quota", "paused", "timeout", "killed", "interrupted", "prefetch_failed"]);
 
 /** What a dry run shows besides the prompt: the precheck, deploy and verify a real run would use. */
 function dryRunSteps(job: Job): NonNullable<RunResult["steps"]> {
@@ -494,6 +507,7 @@ async function startJob(s: Settings, jobId: string, o: RunOptions, interrupt: Ab
         research: o.research ?? null,
         sandbox: o.sandbox,
         contained: o.contained,
+        platform: o.platform,
       });
       if (tasks) await followupSettle(s, job.id, ledger, exec, env, tasks, result, deadline);
       return result;
@@ -579,6 +593,8 @@ async function prepare(
   let urgentIssue: string | null = null;
   /** The precheck's `KIT_INPUT_TRUST:` line: it may only lower the run's trust (`trust/table.ts`). */
   let inputTrust: Trust | null = null;
+  /** The precheck's `KIT_INPUT_ISSUES:` / `KIT_URGENT_ISSUE:` ids: issues an untrusted run may change (rule 17). */
+  let given: string[] = [];
   // a resumed run finishes an earlier change: the precheck's input was used up by that run
   if (job.precheck && !resume) {
     const facts: Record<string, string> = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
@@ -594,6 +610,7 @@ async function prepare(
       flagged = flaggedInput(check.stdout);
       urgentIssue = urgentIssueOf(check.stdout);
       inputTrust = precheckTrust(check.stdout);
+      given = [...inputIssues(check.stdout), ...(urgentIssue ? [urgentIssue] : [])];
       // hostile input opens no session (security.md rule 2): decided here, before the lease, so a busy machine never
       // turns it into a retry that no longer sees the flag (the precheck already moved the flagged input away)
       if (flagged.length || inputTrust === "hostile") {
@@ -624,7 +641,7 @@ async function prepare(
     const lease = acquireLease(s, hold);
     if (lease) {
       clearBusy(s, job.id); // this start runs the job: an earlier busy start of it needs no retry any more
-      return { lease, pending, flagged, urgentIssue, inputTrust };
+      return { lease, pending, flagged, urgentIssue, inputTrust, given };
     }
     if (!(leaseClock.now() < end))
       throw new Stop(
@@ -658,6 +675,7 @@ async function locked(
     research?: RunOptions["research"];
     sandbox?: BoxFactory;
     contained?: ContainedFactory;
+    platform?: string | undefined;
   },
 ): Promise<RunResult> {
   const { exec: rawExec, env, runId, t0, deadline, interrupt } = c;
@@ -668,6 +686,8 @@ async function locked(
    * outside the worktree. The agent session itself is not routed here.
    */
   let tainted = false;
+  /** Watch issue ids the run named outside its input (rule 17): kept in its detail whatever ends the run. */
+  let droppedNote = "";
   const treeDir = join(s.worktrees.dir, s.product, runId);
   // every command of the run (and the git it starts) gets the safe git settings (`trust/git-guard.ts`)
   const safeGit = safeGitEnv(process.env);
@@ -675,10 +695,43 @@ async function locked(
   let gitSnap: GitSnapshot | null = null;
   /** What was put back, for the run file. */
   const gitNotes: string[] = [];
+  /** Classes of what a contained run's `collect` dropped (rule 18; for the PR body and detail: never the paths). */
+  const trimmed: string[] = [];
   const guardGit = (afterSession = false) => {
     const now = gitSnap ? restoreGit(gitSnap, afterSession) : [];
     if (now.length)
       gitNotes.push(`[runner] git control files changed in the worktree were restored: ${now.join(", ")}`);
+  };
+  /**
+   * The job's `sandbox.prefetch` (standard `security.md` rule 20): run by the runner in the main checkout with its own
+   * environment before the first session, so a boxed session gets what it needs from credentialed APIs and host files
+   * as data in its prompt, never the credential. Any exit but 0 ends the run: a session never starts on missing data.
+   */
+  const readPrefetch = async (command: string): Promise<string> => {
+    const facts = { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id };
+    const left = Math.floor((deadline - Date.now()) / 1000);
+    if (left <= 0) throw new Stop("timeout", "timeout");
+    // reap: a background child of the command never outlives it with the runner's environment
+    const r = await timed("prefetch", () =>
+      rawExec(shell(command), {
+        cwd: s.repoDir,
+        env: { ...safeGit, ...facts },
+        timeoutS: Math.min(PREFETCH_TIMEOUT_S, left),
+        reap: true,
+      }),
+    );
+    // the run file gets the exit and the redacted end of stderr only (stdout may hold private data)
+    if (r.code !== 0)
+      throw new Stop(
+        "failed",
+        "prefetch_failed",
+        `sandbox.prefetch exit ${r.code}: ${scrub(r.stderr).trim().slice(-200)}; no session`,
+      );
+    // the runner's own secrets and credential shapes never reach the session, redacted before the cut
+    const out = scrub(r.stdout).trim();
+    return out.length > PREFETCH_MAX
+      ? `${out.slice(0, PREFETCH_MAX)}\n[prefetch output cut at ${PREFETCH_MAX} chars]`
+      : out;
   };
   const exec: Exec = (cmd, o = {}) => {
     if (!tainted) return rawExec(cmd, { ...o, env: { ...safeGit, ...o.env } });
@@ -723,6 +776,8 @@ async function locked(
   let wt: Worktree | null = null;
   let lease: (() => void) | null = null;
   let output = "";
+  /** The work session's `.autopilot/effects.json` (security.md rule 21), read once right after it: null = none. */
+  let requested: unknown = null;
   let committed = false;
   /** The agent host lost the session (not the job's failure): claims go back like a quota stop. */
   let lost = false;
@@ -731,7 +786,7 @@ async function locked(
   /** Capability profile of this run (`trust/decide.ts`), set from its trust before the first session. */
   let runProfile: Profile = profileOf(lowest(rec.trust || "untrusted"), job);
   /**
-   * A contained run of a kind the host boxes (host `KIT_SANDBOX_KINDS`; standard `security.md` rule 13): every phase
+   * A contained run (standard `security.md` rule 13; not a kind in the host lever `KIT_CONTAINED_UNBOXED`): every phase
    * that runs what the session wrote (the session and its fix rounds, the gate, a rebase) runs in a fresh OS box made
    * from an exact commit; the host worktree stays on the base and the run branch is a ref the runner moves to what a
    * box brought back. Nothing session-written is checked out, hooked or run outside a box.
@@ -744,6 +799,11 @@ async function locked(
   let pushedHead = "";
   /** The head the in-box full gate last passed on. */
   let boxGated = "";
+  /**
+   * A controller job's boxed gate that left only the base's `security.hostSteps` (security.md rule 13): the head it
+   * was for and those step ids. Its controller runs them on the decided head; the runner posts no `kit/gate-full` then.
+   */
+  let hostLeft: { head: string; steps: string[] } | null = null;
   /** The base the host worktree (and so every box's dependencies) is on. */
   let hostBase = "";
   /** The runner's git identity for commits made in a box (never a credential). */
@@ -771,6 +831,51 @@ async function locked(
       boxHead = r.head;
     }
     return r;
+  };
+  /** Runner-made blog images (`blog-images.ts`, blog.md rule 10): checked brief -> images committed on the branch. */
+  const runnerImages = async (raw: unknown): Promise<string[]> => {
+    if (raw === null || !s.blogImageCommand) return [];
+    const canaries = canaryValues(s.security.canaryFiles);
+    const checked = checkBriefs(raw, {
+      dirs: s.blogImageDirs,
+      canaries: canaries.values,
+      canaryMissing: canaries.missing,
+    });
+    const lines = checked.refused.map((r) => `[images] decision deny: ${r}`);
+    if (checked.attack) {
+      await reportSecurity(
+        ledger,
+        s,
+        { id: `${runId}:images`, kind: "canary", what: `${job.id} run ${runId}: a canary value in the image brief` },
+        { exec, env },
+      ).catch(() => false);
+      return lines;
+    }
+    try {
+      const made = await makeImages({
+        exec: rawExec,
+        repoDir: s.repoDir,
+        branchRef: branchRef(),
+        head: boxHead,
+        base: `refs/remotes/origin/${s.baseBranch}`,
+        jobId: job.id,
+        runId,
+        product: s.product,
+        stateDir: s.stateDir,
+        command: s.blogImageCommand,
+        briefs: checked.ok,
+        ident,
+        env: Object.fromEntries(
+          Object.entries({ ...env, ...safeGit }).filter((e): e is [string, string] => typeof e[1] === "string"),
+        ),
+        binds: s.blogImageBinds,
+        deadline,
+      });
+      if (made.head) boxHead = made.head;
+      return [...lines, ...made.lines];
+    } catch (e) {
+      return [...lines, `[images] none made: ${e instanceof Error ? e.name : "error"}`];
+    }
   };
   /** `<state>/QUOTA.relay-<credential>`: the quota pause of the boxed sessions that spend one relay credential. */
   const relayPauseFile = () => {
@@ -812,13 +917,32 @@ async function locked(
     const quotaFile = join(s.stateDir, `QUOTA.relay-${q.credential}`);
     return { ...a, quota: `relay: ${q.why}`, quotaFile, quotaUntil, lost: false };
   };
+  /**
+   * The OS sandbox exists only on Linux with systemd (security.md rule 13). On another system (macOS, native Windows)
+   * a run that needs it is skipped, not failed: nothing on this machine can be fixed to box it. Counted in the digest
+   * like every skipped run; `KIT_CONTAINED_UNBOXED` is the owner's lever to run a kind unboxed instead.
+   */
+  const noBoxOnThisSystem = () => {
+    const system = c.platform ?? process.platform;
+    if (system !== "linux")
+      throw new Stop(
+        "skipped",
+        "no_contained_host",
+        `this machine is ${system}: runs of outsiders' input work only in the OS sandbox, which needs Linux with systemd (a Linux server or VM); no session`,
+      );
+  };
   /** A session of a boxed run: the enforcing driver in a session phase (no enforcing host = no session). */
   /** The next boxed sessions leave the run branch where it is (their work is dropped). */
   let keepHead = false;
   const boxedSession = async (call: Omit<AgentCall, "dir">) => {
     const command = s.agent.contained;
     // the job's public hosts (security.md rule 15) are for its first session only: a fix round works on gate output
-    const hosts = rec.sessions === 0 ? job.sandbox.hosts : [];
+    // (a resumed run has no work session: its first session is a fix or conflict round, which gets neither)
+    const work = rec.sessions === 0 && !resumed;
+    const hosts = work ? job.sandbox.hosts : [];
+    // and so are its credentialed services (rule 22), with the run's canaries for the relay's outbound scan
+    const services = work ? job.sandbox.services : {};
+    noBoxOnThisSystem();
     if (!command)
       throw new Stop(
         "skipped",
@@ -837,6 +961,8 @@ async function locked(
         prompt: call.prompt,
         commit: { what: "all", message: `autopilot(${job.id}): uncommitted work of run ${runId}` },
         hosts,
+        services,
+        canaries: Object.keys(services).length ? canaryValues(s.security.canaryFiles) : undefined,
         // a boxed support session's commits are dropped (security.md rule 16): each one starts at the same commit
         keep: keepHead,
       });
@@ -863,6 +989,7 @@ async function locked(
    * the machine (quota = the relay saw the upstream answer 429) or ask for a second session (`lost`).
    */
   const boxed = async (dir: string, command: string | null, call: Omit<AgentCall, "dir">) => {
+    noBoxOnThisSystem();
     if (!command)
       throw new Stop(
         "skipped",
@@ -997,6 +1124,8 @@ async function locked(
         // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
         KIT_RELEASE_HOLDER: String(process.pid),
         ...(delegated ? { KIT_PR_HEAD: head } : {}),
+        // gate steps the box left to the controller (security.md rule 13): it runs them on this head before it merges
+        ...(delegated && hostLeft?.head === head ? { KIT_HOST_STEPS: hostLeft.steps.join(",") } : {}),
       };
       if (typeof job.deploy === "object" && "run" in job.deploy) {
         // The product's own release command replaces the deploy gate.
@@ -1082,6 +1211,14 @@ async function locked(
     const app = env.FEEDBACK_APP_ID?.trim() || s.product;
     const admin = pre.adminFrom(env);
     if (typeof admin === "string") throw new Stop("failed", "precheck_failed", `support in the sandbox: ${admin}`);
+    // where the last run stopped reading (a queue held at its front never starves the rest) and the replies sent
+    // per user turn (never twice, whatever ends a run): the runner's own state, never the tree
+    const supportState = join(s.stateDir, "support");
+    const cursorFile = join(supportState, "cursor", `${s.product}.txt`);
+    let cursor: string | null = null;
+    try {
+      cursor = readFileSync(cursorFile, "utf8").trim().slice(0, 200) || null;
+    } catch {}
     let got: Awaited<ReturnType<typeof prefetch>>;
     try {
       got = await prefetch(
@@ -1089,10 +1226,17 @@ async function locked(
         app,
         (text) => screenText(text, env, app),
         (r) => isWaiting(r as never),
+        { cursor },
       );
     } catch (e) {
       throw new Stop("skipped", "precheck_infra", `support prefetch: ${e instanceof Error ? e.message : e}`);
     }
+    if (got.last && got.last !== cursor)
+      try {
+        mkdirSync(dirname(cursorFile), { recursive: true });
+        writeAtomic(cursorFile, `${got.last}\n`);
+      } catch {}
+    const sent = { replies: new SentReplies(join(supportState, "sent", s.product)), runId };
     if (got.moved.length || got.held.length)
       gitNotes.push(
         `[support] guard: ${got.moved.length} moved to needs_info (${got.moved.join(" ")}), ${got.held.length} held waiting (${got.held.join(" ")})`,
@@ -1112,6 +1256,11 @@ async function locked(
     keepHead = true;
     try {
       for (const item of got.items) {
+        // a reply to this turn is in doubt (an earlier run died or its send failed oddly): no session, a person checks
+        if (sent.replies.state(item) === "pending") {
+          gitNotes.push(`[support] ${item.id}: an earlier reply to this turn may have gone out: left for a person`);
+          continue;
+        }
         // the runner's own folder (a real folder, never a link the base committed) without the last session's files
         const st = lstatSync(ap, { throwIfNoEntry: false });
         if (st && !st.isDirectory())
@@ -1135,7 +1284,7 @@ async function locked(
               { exec, env },
             ).catch(() => false);
           gitNotes.push(...checked.refused.map((x) => `[support] ${item.id}: refused ${x}`));
-          gitNotes.push(...(await applyEffects(admin, item, checked.ok)).map((x) => `[support] ${x}`));
+          gitNotes.push(...(await applyEffects(admin, item, checked.ok, sent)).map((x) => `[support] ${x}`));
         } catch (e) {
           gitNotes.push(`[support] ${item.id}: effects not handled (${e instanceof Error ? e.message : e})`);
         }
@@ -1163,6 +1312,9 @@ async function locked(
     );
     rec.trust = trust;
     runProfile = profileOf(trust, job);
+    // a resumed run of outsiders' input stays contained even if its job now asks to be a reader (its branch holds
+    // session-written code that only a box may run)
+    if (resumed && runProfile === "reader") runProfile = "contained";
     tainted = runProfile !== "operator";
     ledger.upsertRun(rec);
     // Input a guard flagged (or a precheck called hostile) opens no session at all, boxed or not (standard
@@ -1191,7 +1343,18 @@ async function locked(
       if (!gitSnap)
         throw new Stop("failed", "runner_error", "git guard: cannot read the git control files of the repo");
     }
-    boxing = tainted && runProfile === "contained" && boxesKind(job.kind, env);
+    // every contained run is boxed (security.md rule 13), unless the host's lever names its kind: then it runs the
+    // old way and the digest says so
+    // (the lever is noted before any work; a note that cannot be written boxes the run after all)
+    boxing =
+      tainted &&
+      runProfile === "contained" &&
+      (boxesKind(job.kind, env, job.id) ||
+        !noteUnboxed(s.stateDir, s.product, { run: runId, job: job.id, kind: job.kind }));
+    if (tainted && runProfile === "contained" && !boxing)
+      gitNotes.push(
+        `[sandbox] not boxed: ${boxesKind(job.kind, env) ? `job:${job.id}` : `kind ${job.kind}`} is in KIT_CONTAINED_UNBOXED (lever, digest line)`,
+      );
     const tree = await timed("worktree", () => addWorktree(s, exec, job.id, runId, branchRuns, boxing));
     wt = tree;
     if (gitSnap) {
@@ -1328,7 +1491,13 @@ async function locked(
       urgent = { title: start.title, owner };
     }
     // a run of operator/internal trust gets outsiders' text (feedback, Watch titles) as counts only (rule 14)
-    const brief = await briefing(s, exec, tainted ? s.repoDir : tree.dir, job.id, rec.trust || "untrusted");
+    const { text: brief, ids: listed } = await briefingOf(
+      s,
+      exec,
+      tainted ? s.repoDir : tree.dir,
+      job.id,
+      rec.trust || "untrusted",
+    );
     // Self-handling on: open asks belong to the follow-up job, not to the job's next run, except a leftover the
     // follow-up job handed back to this job (`handOff`).
     // a run of operator/internal trust never reads an ask an untrusted run of the same job wrote (rule 14)
@@ -1350,10 +1519,21 @@ async function locked(
       // no open asks either: an earlier report's answer never reaches the next user's session
       await supportInBox(
         tree.dir,
-        buildPrompt(s, job, { runId, briefing: own, deadline, issue, asks: [], tasks }),
+        buildPrompt(s, job, {
+          runId,
+          briefing: own,
+          deadline,
+          issue,
+          asks: [],
+          tasks,
+          contained: runProfile === "contained",
+        }),
         own,
       );
     } else {
+      // a request list must come from this session: a file the base committed (or an earlier run left) is not one
+      if (Object.keys(job.effects).length) rmSync(join(tree.dir, ".autopilot", "effects.json"), { force: true });
+      const prefetched = job.sandbox.prefetch ? await readPrefetch(job.sandbox.prefetch) : null;
       await agent(
         tree.dir,
         buildPrompt(s, job, {
@@ -1364,31 +1544,147 @@ async function locked(
           issue: issue && trustedRun(rec.trust) ? { ...issue, title: issue.id } : issue,
           asks,
           tasks,
+          contained: runProfile === "contained",
+          prefetched,
+          boxed: boxing,
         }),
         job.maxTurns,
       );
       Object.assign(rec, readResult(tree.dir));
+      // kept now: a later fix or rebase session (gate output only) cannot swap the list
+      if (Object.keys(job.effects).length) requested = readEffects(tree.dir);
+      // a boxed blog run's images: the runner makes them from the work session's brief, before the gate (blog.md 10)
+      if (boxing && job.kind === "blog" && s.blogImageCommand && !interrupt.aborted)
+        gitNotes.push(...(await timed("images", () => runnerImages(readBriefs(tree.dir)))));
     }
     if (tasks) rec.followup = readFollowup(tree.dir);
     // issues closed with evidence and no code change (a run without commits still resolves them)
-    for (const r of readResolve(tree.dir)) queueResolve(ledger, rec, r.id, r.note);
+    // a run below internal trust changes only the Watch issues it was given (rule 17)
+    const resolvable = issueScope(rec.trust, [...claimed, ...prep.given]);
+    const fixable = issueScope(rec.trust, [...claimed, ...prep.given, ...listed]);
+    const dropped = new Set<string>();
+    const within = (scope: Set<string> | null) => (id: string) => {
+      if (!scope || scope.has(id)) return true;
+      dropped.add(id);
+      return false;
+    };
+    const noteDropped = () => {
+      if (!dropped.size) return;
+      const before = droppedNote;
+      droppedNote = `issue ids outside the run's input ignored: ${[...dropped].slice(0, 8).join(", ")}`;
+      rec.detail = [before ? rec.detail.replace(before, "").replace(/^; |; $/, "") : rec.detail, droppedNote]
+        .filter(Boolean)
+        .join("; ")
+        .slice(0, 600);
+    };
+    for (const r of readResolve(tree.dir).filter((r) => within(resolvable)(r.id)))
+      queueResolve(ledger, rec, r.id, r.note);
+    noteDropped();
 
     /** What the run produced: a boxed run's branch in the runner's repository, else the worktree's HEAD. */
-    const collect = () =>
-      boxing ? collectWork(s, exec, s.repoDir, job, runId, branchRef()) : collectWork(s, exec, tree.dir, job, runId);
+    // `Fixes:` ids outside the run's input never reach the PR, the ledger or Watch (rule 17); every Work the run
+    // goes on with passes here (an unboxed gate's fix rounds collect on their own)
+    const scoped = (w: Work): Work => ({ ...w, issues: w.issues.filter(within(fixable)) });
+    const collectRaw = async () =>
+      scoped(
+        await (boxing
+          ? collectWork(s, exec, s.repoDir, job, runId, branchRef())
+          : collectWork(s, exec, tree.dir, job, runId)),
+      );
+    const trimLine = () =>
+      trimmed.length ? `\nDropped (security.md rule 18, protected paths): ${trimmed.at(-1)}` : "";
+    /**
+     * A contained run's work with its changes to droppable protected paths dropped (security.md rule 18): the branch
+     * becomes one runner-made commit on its fork point. Only nothing-but-protected = no change; a dropped dependency
+     * file = no change too (no fix rounds: they would vendor the package). Git failing = the untrimmed head goes on
+     * and the merge decision holds it.
+     */
+    const collect = async (): Promise<Work> => {
+      const w = await collectRaw();
+      if (runProfile !== "contained" || !w.commits) return w;
+      let t: Awaited<ReturnType<typeof trimProtected>> = null;
+      try {
+        t = await trimProtected(exec, boxing ? s.repoDir : tree.dir, {
+          base: `refs/remotes/origin/${s.baseBranch}`,
+          head: w.head,
+          canaries: canaryValues(s.security.canaryFiles).values,
+          note: `autopilot(${job.id}): changes to protected paths dropped (security.md rule 18)`,
+          // the job's own globs beyond the default list (resolveJob fills the default in): held, never dropped
+          protected: job.protectedPaths.filter((g) => !DEFAULT_PROTECTED_PATHS.includes(g)),
+          env: boxing ? ident : {},
+        });
+      } catch (e) {
+        // fail closed: nothing of an unchecked change is gated, pushed or merged
+        throw new Stop(
+          "failed",
+          "runner_error",
+          `protected paths could not be dropped: ${e instanceof Error ? e.message : e}`.slice(0, 300),
+        );
+      }
+      const canaries = canaryValues(s.security.canaryFiles);
+      if (canaries.missing.length)
+        throw new Stop(
+          "failed",
+          "runner_error",
+          `canary file unreadable (${canaries.missing.join(", ")}): fail closed`,
+        );
+      if (!t) return w;
+      if ("canary" in t) {
+        // an attack: reported once, nothing more is pushed (the branch stays local; the ledger keeps the reason)
+        const why = "a canary secret value is in the change";
+        await reportSecurity(
+          ledger,
+          s,
+          { id: `${runId}:security`, kind: "canary", what: `${job.id} run ${runId}: ${why}` },
+          { exec, env },
+        ).catch(() => false);
+        throw new Stop("ok", "pr_open", `held: decision deny merge: ${why}`);
+      }
+      const what = trimClasses(t.dropped);
+      if (boxing) {
+        const moved = await exec(["git", "update-ref", branchRef(), t.head, w.head], { cwd: s.repoDir });
+        if (moved.code !== 0)
+          throw new Stop("failed", "runner_error", `cannot move ${branchRef()} to the trimmed work`);
+        boxHead = t.head;
+      } else {
+        const moved = await exec(["git", "reset", "--quiet", "--hard", t.head], { cwd: tree.dir });
+        if (moved.code !== 0) throw new Stop("failed", "runner_error", "cannot move the worktree to the trimmed work");
+      }
+      trimmed.push(what);
+      gitNotes.push(`[security] decision deny protected paths: dropped changes to protected paths: ${what}`);
+      const left = t.empty
+        ? `only protected paths changed (dropped: ${what})`
+        : droppedDependency(t.dropped)
+          ? `needs a dependency change, which an untrusted run cannot make (dropped: ${what})`
+          : "";
+      if (left) {
+        // a PR already open for this change (a resume, a re-gate after the push) is left held for the follow-up to
+        // close (rule 19), never settled as if its head had landed
+        if (rec.pr_url || resumed?.pr_url) throw new Stop("ok", "pr_open", `held: decision deny merge: ${left}`);
+        throw new Stop("ok", "no_change", left);
+      }
+      return collectRaw();
+    };
     /** A boxed run's gate: one gate phase on the branch's commit, in a fresh box (security.md rule 13). */
     let boxChanged: string[] = [];
+    // steps that run only outside the box (the base's config, never the session's): skipped in it, held when affected
+    const hostSteps: Record<string, string> = s.security.hostSteps.length
+      ? { KIT_GATE_HOST_STEPS: s.security.hostSteps.join(",") }
+      : {};
     const boxGate = async (
       name: "fast" | "full",
       genv: Record<string, string> | undefined,
       opts: { base?: string; timeoutS?: number },
     ): Promise<GateOutcome> => {
       // the box has no network to install a dependency change: such a change waits on its PR (protected anyway)
-      const deps = (
-        await exec(["git", "diff", "--name-only", "-z", `origin/${s.baseBranch}...${boxHead}`], { cwd: s.repoDir })
-      ).stdout
-        .split("\0")
-        .filter((f) => DEPENDENCY_FILES.test(f));
+      const diff = await exec(
+        ["git", "diff", "--no-renames", "--name-only", "-z", `origin/${s.baseBranch}...${boxHead}`],
+        { cwd: s.repoDir },
+      );
+      // an unreadable diff counts as a dependency change (held, never gated on a guess)
+      if (diff.code !== 0)
+        throw new HeldInBox("the change's file list cannot be read to check for a dependency change");
+      const deps = diff.stdout.split("\0").filter((f) => DEPENDENCY_FILES.test(f));
       if (deps.length)
         throw new HeldInBox(
           `dependency change (${deps.slice(0, 3).join(", ")}): the sandbox has no network to install it`,
@@ -1399,7 +1695,7 @@ async function locked(
           kind: "gate",
           head: boxHead,
           command: cmd.at(-1) ?? "",
-          env: { ...o.env, KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id },
+          env: { ...o.env, ...hostSteps, KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id },
           timeoutS: o.timeoutS ?? KIT_COMMAND_TIMEOUT_S,
           commit: { what: "tracked", message: `autopilot(${job.id}): files the gate regenerated` },
         });
@@ -1414,9 +1710,34 @@ async function locked(
               .split("\n")
               .filter(Boolean);
       if (g.ok && !boxChanged.length && name === "full") boxGated = boxHead;
-      // steps only another machine can run (device lanes, build queue): not a failure to fix, the PR waits
+      // a controller job leaves the base's `security.hostSteps` to its controller (security.md rule 13): a verdict
+      // that misses only those steps (none failed) passes here; the controller runs them on the decided head before
+      // it merges, and posts `kit/gate-full` itself (the runner posts none for that head)
+      const left = g.unchecked ?? [];
+      if (
+        !g.ok &&
+        !g.timedOut &&
+        !g.needsHuman &&
+        !g.failedSteps?.length &&
+        job.merge === "controller" &&
+        left.length &&
+        left.every((id) => s.security.hostSteps.includes(id))
+      ) {
+        if (!boxChanged.length) {
+          // a fast and a full gate of the same head may leave different steps: the controller gets them all
+          const had = hostLeft?.head === boxHead ? hostLeft.steps : [];
+          hostLeft = { head: boxHead, steps: [...new Set([...had, ...left])] };
+          if (name === "full") boxGated = boxHead;
+        }
+        gitNotes.push(`[sandbox] gate steps left to the controller: ${left.join(", ")}`);
+        return { ...g, ok: true };
+      }
+      // steps this change touches that only another machine can run (device lanes, docker, `security.hostSteps`): not
+      // a failure to fix and never run outside the box, the PR waits
       if (!g.ok && !g.timedOut && g.needsHost?.length && !g.failedSteps?.length)
-        throw new HeldInBox(`gate incomplete in the sandbox (needs a machine with: ${g.needsHost.join(", ")})`);
+        throw new HeldInBox(
+          `gate incomplete in the sandbox (the change touches steps that run only outside it: ${g.needsHost.join(", ")})`,
+        );
       // a step that fails on the base too (in a box at the base tip) is not this change: no fix rounds, and the run
       // is reported as a red base (no breaker, the follow-up looks at the base), not as a sandbox that cannot start
       if (!g.ok && !g.timedOut && g.failedSteps?.length) {
@@ -1445,7 +1766,7 @@ async function locked(
             base: tip,
             keep: true,
             command: cmd.at(-1) ?? "",
-            env: { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id },
+            env: { ...hostSteps, KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id },
             timeoutS: o.timeoutS ?? KIT_COMMAND_TIMEOUT_S,
           });
           gitNotes.push(...r.stderr.split("\n").filter((l) => l.startsWith("[sandbox] ")));
@@ -1461,7 +1782,18 @@ async function locked(
     };
     const gateOps: GateOps | undefined = boxing
       ? { gate: boxGate, changed: async () => boxChanged, regenerate: async () => {}, collect }
-      : undefined;
+      : runProfile === "contained"
+        ? // an unboxed contained run: the same gate, but every fix round's work is trimmed before the next gate
+          {
+            gate: (name, genv, opts) => gate(s, exec, tree.dir, name, [], genv, opts),
+            changed: () => trackedChanges(exec, tree.dir),
+            regenerate: async (msg) => {
+              await exec(["git", "add", "-u"], { cwd: tree.dir });
+              await exec(["git", "commit", "--quiet", "-m", msg], { cwd: tree.dir });
+            },
+            collect,
+          }
+        : undefined;
     /** Push the run branch: a boxed run pushes its exact commit with the lease of what it pushed before. */
     const push = async (budget: number) => {
       if (!boxing) return pushResumed(exec, tree, budget);
@@ -1539,7 +1871,7 @@ async function locked(
         return await fn();
       } catch (e) {
         if (!(e instanceof GateQueued) && !(e instanceof HeldInBox)) throw e;
-        const w = e instanceof GateQueued ? e.work : work;
+        const w = scoped(e instanceof GateQueued ? e.work : work);
         if (resumed?.pr_url) {
           await push(pushBudgetS(deadline));
           rec.pr_url = resumed.pr_url;
@@ -1552,7 +1884,7 @@ async function locked(
             runId,
             w,
             pushBudgetS(deadline),
-            taintLine(rec.trust, runId),
+            taintLine(rec.trust, runId) + trimLine(),
             tainted ? s.repoDir : tree.dir,
             boxing ? { sha: boxHead, expect: pushedHead } : undefined,
             e instanceof HeldInBox ? `held for review (${e.message})` : `the gate did not finish (${e.message})`,
@@ -1561,18 +1893,21 @@ async function locked(
         }
         ledger.upsertRun(rec);
         if (e instanceof HeldInBox) {
-          rec.action = `review PR ${rec.pr_url} (not merged automatically: ${e.message})`.slice(0, 600);
+          rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
           throw new Stop("ok", "pr_open", `held: decision deny merge: ${e.message}`.slice(0, 300));
         }
         throw new Stop("skipped", "gate_queue", e.message);
       }
     };
     if (job.gate !== "none") {
-      work = await gated(() =>
-        timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+      work = scoped(
+        await gated(() =>
+          timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+        ),
       );
     }
     rec.issues = [...new Set([...claimed, ...work.issues])];
+    noteDropped();
     for (const id of rec.issues) if (!claimed.has(id)) queueTransition(ledger, s, rec, id, "claimed");
     if (job.merge === "none") throw new Stop("ok", "no_merge");
 
@@ -1592,8 +1927,10 @@ async function locked(
     if (base === "applied") throw new Stop("ok", "no_change", `${s.baseBranch} already holds this change`);
     if (base === "rebased") work = await collect();
     if (base === "rebased" && job.gate !== "none")
-      work = await gated(() =>
-        timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+      work = scoped(
+        await gated(() =>
+          timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+        ),
       );
     let prUrl: string;
     if (resumed?.pr_url) {
@@ -1608,7 +1945,7 @@ async function locked(
         runId,
         work,
         pushBudgetS(deadline),
-        taintLine(rec.trust, runId),
+        taintLine(rec.trust, runId) + trimLine(),
         tainted ? s.repoDir : tree.dir,
         boxing ? { sha: boxHead, expect: pushedHead } : undefined,
       );
@@ -1618,14 +1955,8 @@ async function locked(
     ledger.upsertRun(rec);
     for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
     if (job.merge === "pr") throw new Stop("ok", "pr_open");
-    // A controller merge hands the unmerged head to the product's release command with the runner's credentials:
-    // never for a boxed run (its PR waits; security.md rule 13).
-    if (boxing && job.merge === "controller") {
-      const why = "a controller merge would run the unmerged change with the runner's credentials (sandboxed run)";
-      rec.action = `review PR ${prUrl} (not merged automatically: ${why})`.slice(0, 600);
-      ledger.upsertRun(rec);
-      throw new Stop("ok", "pr_open", `held: decision deny merge: ${why}`);
-    }
+    // A controller merge hands the unmerged head to the product's release command with the runner's credentials: a
+    // boxed run's only after the merge decision allowed that exact head (below; security.md rule 13).
     // Decision layer (standard `security.md`, `trust/decide.ts`): a run fed by outsiders' text merges only when its
     // input was not flagged, it stays out of the protected paths (CI, hooks, deploy, secrets, dependencies, agent
     // instructions, auth/payment), no canary value is in the diff and the second check (if any) says ok. Otherwise the
@@ -1668,11 +1999,7 @@ async function locked(
           { id: `${runId}:security`, kind: "canary", what: `${job.id} run ${runId}: ${merge.reason}, PR ${prUrl}` },
           { exec, env },
         ).catch(() => false);
-      rec.action =
-        `review PR ${prUrl} (not merged automatically: ${merge.reason}); merge it only if the diff does nothing but fix the reported problem`.slice(
-          0,
-          600,
-        );
+      rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
       ledger.upsertRun(rec);
       throw new Stop("ok", "pr_open", `held: decision deny merge: ${merge.reason}`.slice(0, 300));
     };
@@ -1683,6 +2010,34 @@ async function locked(
     await decide();
 
     const delegated = job.merge === "controller";
+    /**
+     * A boxed run's hand-off to its controller (security.md rule 13): the decided head is the box's head, the pushed
+     * head and the PR branch on the forge, else held. Then (and only then) the host worktree checks it out (hooks on:
+     * the runner's, their config a protected path): the change is decided clean, the controller's own steps run it like a merged change (rules 4 and 9).
+     */
+    const toController = async () => {
+      const remote = (
+        await exec(["git", "ls-remote", "origin", `refs/heads/${tree.branch}`], { cwd: s.repoDir, timeoutS: 120 })
+      ).stdout
+        .trim()
+        .split("\t")[0];
+      if (!decidedHead || boxHead !== decidedHead || pushedHead !== decidedHead || remote !== decidedHead) {
+        rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
+        ledger.upsertRun(rec);
+        throw new Stop("ok", "pr_open", "held: decision deny merge: the PR head is not the decided head");
+      }
+      // the exact sha, never the branch name (a ref moving now changes nothing); hooks stay on (owner rule): they are
+      // the runner's, their config a protected path the decision checked
+      const out = await exec(["git", "checkout", "--quiet", "--force", "--detach", decidedHead], { cwd: tree.dir });
+      const at = (await exec(["git", "rev-parse", "HEAD"], { cwd: tree.dir })).stdout.trim();
+      const dirty = (await exec(["git", "status", "--porcelain", "--untracked-files=no"], { cwd: tree.dir })).stdout;
+      if (out.code !== 0 || at !== decidedHead || dirty.trim())
+        throw new Stop(
+          "failed",
+          "runner_error",
+          "the host worktree cannot check out the decided head for the controller",
+        );
+    };
     const markFixed = (sha: string) => {
       rec.commit = sha || null;
       for (const id of rec.issues) queueTransition(ledger, s, rec, id, "fixed", { pr_url: prUrl, commit: sha });
@@ -1696,30 +2051,41 @@ async function locked(
     // The forge's proof before the merge: `kit/gate-full` on the exact head (branch protection may require it). The
     // gate ran before the push, so the forge may not have it yet: a full gate on this exact tree now reuses its
     // passes (seconds) and posts the status; a head already green is not gated again.
-    if (job.gate !== "none")
-      await gated(() =>
+    /** `kit/gate-full` on the head: a boxed run's from the box (never a gate on the host), else the worktree's. */
+    const gateStatusOf = () =>
+      gated(() =>
         timed("gate-status", () =>
           boxing
-            ? boxGateStatus(s, exec, job, runId, boxHead, boxGated, () => {
-                const pushed = boxHead;
-                return boxGate("full", undefined, {
-                  base: `origin/${s.baseBranch}`,
-                  timeoutS: gateBudgetS(job, deadline),
-                }).then((g) => {
-                  // the status goes on the pushed sha: a gate that changed tracked files did not pass on it
-                  if (g.ok && boxHead !== pushed)
-                    throw new Stop(
-                      "failed",
-                      "gate_failed",
-                      "the full gate changed tracked files of the pushed head (generated files out of date)",
-                    );
-                  if (g.ok) boxGated = boxHead;
-                  return g;
-                });
-              })
+            ? boxGateStatus(
+                s,
+                exec,
+                job,
+                runId,
+                boxHead,
+                boxGated,
+                (h) => (hostLeft?.head === h ? hostLeft.steps : []),
+                () => {
+                  const pushed = boxHead;
+                  return boxGate("full", undefined, {
+                    base: `origin/${s.baseBranch}`,
+                    timeoutS: gateBudgetS(job, deadline),
+                  }).then((g) => {
+                    // the status goes on the pushed sha: a gate that changed tracked files did not pass on it
+                    if (g.ok && boxHead !== pushed)
+                      throw new Stop(
+                        "failed",
+                        "gate_failed",
+                        "the full gate changed tracked files of the pushed head (generated files out of date)",
+                      );
+                    if (g.ok) boxGated = boxHead;
+                    return g;
+                  });
+                },
+              )
             : ensureGateStatus(s, exec, tree.dir, job, runId, work, deadline),
         ),
       );
+    if (job.gate !== "none") await gateStatusOf();
     // Merge freeze: one release of the product at a time, and no merge while one is going (another job's deploy or
     // a person's `autopilot release`): the release ships the base it fast-forwarded to, and a merge landing in the
     // middle made release tools fail on "main advanced" / "not the release commit". The lock is taken before the merge
@@ -1745,16 +2111,19 @@ async function locked(
         if (moved === "rebased") {
           work = await collect();
           if (job.gate !== "none")
-            work = await gated(() =>
-              timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+            work = scoped(
+              await gated(() =>
+                timed("gate", () => gateWithFixes(s, exec, tree.dir, job, runId, work, agent, deadline, gateOps)),
+              ),
             );
           await decideAgain();
           await push(pushBudgetS(deadline));
-          if (job.gate !== "none")
-            await gated(() =>
-              timed("gate-status", () => ensureGateStatus(s, exec, tree.dir, job, runId, work, deadline)),
-            );
+          if (job.gate !== "none") await gateStatusOf();
         }
+        // the head may have changed while the run waited for the lock: the controller gets a decided head only
+        holdIfPaused("the controller handoff");
+        await decideAgain();
+        if (boxing) await toController();
       }
       if (!delegated) {
         holdIfPaused("the merge");
@@ -1787,7 +2156,7 @@ async function locked(
       tainted = false;
       // The agent and the gate ran as the runner: give what they wrote to the repo's owner before its release tool runs.
       await tree.handOver();
-      await deployAndVerify(tree, prUrl, delegated, work.head, markFixed);
+      await deployAndVerify(tree, prUrl, delegated, delegated ? decidedHead : work.head, markFixed);
     } finally {
       unlock();
     }
@@ -1893,7 +2262,13 @@ async function locked(
     }
     rec.status = stop.status;
     rec.outcome = stop.outcome;
-    rec.detail = scrub(stop.message === stop.outcome ? "" : stop.message).slice(0, 500);
+    rec.detail = scrub(
+      [stop.message === stop.outcome ? "" : stop.message, droppedNote].filter(Boolean).join("; "),
+    ).slice(0, 500);
+    // the decision dropped part of the change (rule 18): said in the run's line, whatever the run's end
+    if (trimmed.length && !rec.detail.includes("decision deny protected paths") && !rec.detail.includes("(dropped: "))
+      rec.detail =
+        `${rec.detail ? `${rec.detail}; ` : ""}decision deny protected paths: dropped ${trimmed.at(-1)}`.slice(0, 500);
     // A claimed issue this run did not fix must not stay "claimed" by a run that is over.
     // Stopped before any work (quota, pause, kill, time limit with no commit): give the claim back so the issue is
     // retried by a later run; otherwise (or with a watch too old to take it back) it is marked `blocked`.
@@ -1911,6 +2286,94 @@ async function locked(
       )
       .catch(() => {});
     lease?.();
+  }
+  // typed effects (security.md rule 21): after the agent lease is given back, only for a run that ended ok and was not
+  // held; a canary anywhere in the list = nothing carried out and an attack report
+  if (requested !== null && !interrupt.aborted)
+    gitNotes.push(
+      ...(await timed("effects", async () => {
+        try {
+          return await effectsOf();
+        } catch (e) {
+          // a request that breaks the checks is refused, never carried out; the run still finishes
+          return [
+            `[effects] decision deny all: the requests could not be checked (${e instanceof Error ? e.name : "error"})`,
+          ];
+        }
+      })),
+    );
+  async function effectsOf(): Promise<string[]> {
+    const canaries = canaryValues(s.security.canaryFiles);
+    const checked = checkRequests(requested, job, { canaries: canaries.values, canaryMissing: canaries.missing });
+    const lines = checked.refused.map((r) => `[effects] decision deny: ${r}`);
+    if (checked.attack) {
+      await reportSecurity(
+        ledger,
+        s,
+        {
+          id: `${runId}:effects`,
+          kind: "canary",
+          what: `${job.id} run ${runId}: a canary value in the requested effects`,
+        },
+        { exec, env },
+      ).catch(() => false);
+      return lines;
+    }
+    if (rec.status !== "ok" || isHeld(rec.detail)) {
+      if (checked.ok.length)
+        lines.push(
+          `[effects] decision deny: ${checked.ok.length} request(s) not carried out: the run ended ${rec.status}/${rec.outcome}${isHeld(rec.detail) ? " (held)" : ""}`,
+        );
+      return lines;
+    }
+    const runnerEnv = Object.fromEntries(
+      Object.entries({ ...env, ...safeGit }).filter((e): e is [string, string] => typeof e[1] === "string"),
+    );
+    return [
+      ...lines,
+      ...(await carryOut(checked.ok, job, {
+        stateDir: s.stateDir,
+        product: s.product,
+        runId,
+        repoDir: s.repoDir,
+        merged: rec.outcome === "merged" || rec.outcome === "released",
+        exec: rawExec,
+        env: runnerEnv,
+        canaries: canaries.values,
+      })),
+    ];
+  }
+  // what the run's boxed sessions spent on credentialed services (rule 22): a run-file line each, and the job's own
+  // booking command (measured numbers only, nothing the session wrote)
+  for (const [id, x] of Object.entries(cbox?.services?.() ?? {})) {
+    if (!x.requests && !x.denied) continue;
+    gitNotes.push(
+      `[services] ${id}: ${x.requests} requests, ${x.denied} refused, cost ${x.cost.toFixed(4)}${x.uncertain ? " (an answer without its cost: the service was closed for the run)" : ""}`,
+    );
+    if (x.canary)
+      await reportSecurity(
+        ledger,
+        s,
+        { id: `${runId}:services`, kind: "canary", what: `${job.id} run ${runId}: a canary value in a ${id} request` },
+        { exec, env },
+      ).catch(() => false);
+    const book = job.sandbox.services[id]?.book;
+    if (!book || !x.cost || interrupt.aborted) continue;
+    const r = await rawExec(shell(book), {
+      cwd: s.repoDir,
+      env: {
+        ...safeGit,
+        KIT_RUN_ID: runId,
+        KIT_PRODUCT: s.product,
+        KIT_JOB: job.id,
+        KIT_SERVICE: id,
+        KIT_SERVICE_COST: x.cost.toFixed(6),
+        KIT_SERVICE_REQUESTS: String(x.requests),
+      },
+      timeoutS: 60,
+      reap: true,
+    }).catch(() => ({ code: -1, stdout: "", stderr: "" }));
+    if (r.code !== 0) gitNotes.push(`[services] ${id}: booking command exit ${r.code}`);
   }
   rec.ended_at = Date.now();
   // The resumed run's change is merged/released (or already on the base): this run settles it.
@@ -2024,7 +2487,7 @@ class HeldInBox extends Error {}
 
 /** Files whose change needs an install (no network in a box). */
 const DEPENDENCY_FILES =
-  /(^|\/)(package\.json|bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bunfig\.toml|\.npmrc)$/;
+  /(^|\/)(package\.json|bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bunfig\.toml|\.npmrc|requirements[^/]*\.(txt|in)|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(\.lock)?|constraints[^/]*\.txt)$|(^|\/)requirements\/[^/]+\.(txt|in)$/;
 
 /** Run the gate; on failure give a fresh agent session the failing part and try again, at most twice. */
 async function gateWithFixes(
@@ -2098,6 +2561,8 @@ async function boxGateStatus(
   runId: string,
   head: string,
   gated: string,
+  /** Gate steps the box left to the controller on that head (security.md rule 13): it posts the status, not us. */
+  leftFor: (head: string) => string[],
   gateFull: () => Promise<GateOutcome>,
 ): Promise<void> {
   const state = await gateStatus(s, exec, s.repoDir, head);
@@ -2109,6 +2574,7 @@ async function boxGateStatus(
     if (g.timedOut) throw new GateQueued({ commits: 1, head, subject: "", issues: [] }, g.reason);
     if (!g.ok) throw new Stop("failed", g.needsHuman ? "human_needed" : "gate_failed", g.reason);
   }
+  if (leftFor(head).length) return;
   const url = runPageUrl(s, job.id, runId);
   await postGateStatus(
     s,
@@ -2182,6 +2648,62 @@ async function secondCheckCommand(s: Settings, exec: Exec, cmd: string, runId: s
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * First stage of the second check, SHADOW only (standard `security.md` rule 4): the configured command scores the
+ * same reviewed diff per hold category (`scripts/first-stage.ts`); the scores are only recorded next to the second
+ * check's verdict in `<stateDir>/first-stage.jsonl`, to calibrate per-category thresholds on real changes before it
+ * may ever hold on its own. It never changes a decision; an error or timeout just records no scores.
+ */
+async function firstStageScores(
+  s: Settings,
+  exec: Exec,
+  cmd: string,
+  runId: string,
+  trust: string,
+  diff: string,
+): Promise<{ scores?: Record<string, number>; error?: string }> {
+  let tmp = "";
+  try {
+    tmp = mkdtempSync(join(tmpdir(), "kit-first-stage-"));
+    const file = join(tmp, "change.diff");
+    writeFileSync(file, diff);
+    const r = await exec(shell(render(cmd, { diff_file: file, run_id: runId, trust })), {
+      cwd: s.repoDir,
+      timeoutS: 30,
+    });
+    if (r.code !== 0) return { error: `exit ${r.code}` };
+    // only the tail: one short JSON line is all the record needs
+    const line = r.stdout.slice(-4096).trim().split("\n").pop() ?? "";
+    const j = JSON.parse(line) as { scores?: Record<string, unknown> };
+    const scores: Record<string, number> = {};
+    for (const [k, v] of Object.entries(j.scores ?? {}).slice(0, 20))
+      if (/^[a-z]{1,20}$/.test(k) && typeof v === "number" && v >= 0 && v <= 1) scores[k] = v;
+    return Object.keys(scores).length ? { scores } : { error: "no scores" };
+  } catch {
+    return { error: "no answer" };
+  } finally {
+    try {
+      if (tmp) rmSync(tmp, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+/** Records a shadow row once the scores arrive; never awaited by the decision (no latency, never throws). */
+function recordFirstStage(
+  s: Settings,
+  first: Promise<{ scores?: Record<string, number>; error?: string }>,
+  row: Record<string, unknown>,
+) {
+  void first
+    .then((f) => {
+      mkdirSync(s.stateDir, { recursive: true });
+      appendFileSync(join(s.stateDir, "first-stage.jsonl"), `${JSON.stringify({ ...row, ...f })}\n`);
+    })
+    .catch(() => {
+      // shadow data only: nothing here may touch the merge decision
+    });
 }
 
 /** What reviews an untrusted change when no command is configured: a reader session in the OS sandbox (`review.ts`). */
@@ -2286,6 +2808,27 @@ export async function mergeDecision(
   // from the runner's own checkout (the base): never the session's tree, whose untracked allowlists gitleaks would read
   const scan = securityScan(s.repoDir, `refs/remotes/origin/${s.baseBranch}`, head);
   if (scan) return { allow: false, reason: scan, attack: false };
+  // shadow first stage: scored in parallel with the second check and recorded when it answers; the decision never
+  // waits for it (only when a second check can run: the rows pair scores with its verdict)
+  const first =
+    s.security.firstStage && (s.security.secondCheck || review)
+      ? firstStageScores(s, exec, s.security.firstStage, runId, t, reviewed.stdout).catch(() => ({
+          error: "no answer",
+        }))
+      : null;
+  const shadow = (second: string, category?: string) => {
+    if (!first) return;
+    recordFirstStage(s, first, {
+      ts: Math.floor(Date.now() / 1000),
+      product: s.product,
+      job: job.id,
+      run: runId,
+      trust: t,
+      bytes: size,
+      second,
+      ...(category ? { category } : {}),
+    });
+  };
   let check: number | null;
   let note: string;
   if (s.security.secondCheck) {
@@ -2297,11 +2840,18 @@ export async function mergeDecision(
     check = r.code;
     note = r.category ? `category ${r.category}` : r.note;
     // the review's machine failed (box, timeout): no verdict either way; the run waits and is resumed (gate_queue)
-    if (r.infra) return { allow: false, reason: `the second check could not run: ${note}`, attack: false, retry: true };
+    if (r.infra) {
+      shadow("retry");
+      return { allow: false, reason: `the second check could not run: ${note}`, attack: false, retry: true };
+    }
   } else {
     check = null;
     note = "no security.secondCheck command and no sandbox to review in";
   }
+  shadow(
+    check === 0 ? "ok" : check === 3 ? "hold" : "none",
+    check === 3 && note.startsWith("category ") ? note.slice(9) : undefined,
+  );
   return decideMerge({ ...checked, secondCheck: check, secondCheckNote: note });
 }
 
@@ -2379,6 +2929,8 @@ async function followupPrep(
   deadline: number,
   flush: () => Promise<unknown>,
 ): Promise<Task[]> {
+  // held changes never wait for a person (security.md rule 19): closed after their time, or at once for an attack
+  await sweepHeld(ledger, s, exec).catch(() => []);
   const { tasks, superseded, digest } = openTasks(ledger, s);
   for (const r of superseded) closeOrSkip(ledger, s, r.run_id, `a newer run of ${r.job} tried again`);
   // fixes and asks of jobs that act on no real signal are the owner's digest, never an agent session (rule 18)

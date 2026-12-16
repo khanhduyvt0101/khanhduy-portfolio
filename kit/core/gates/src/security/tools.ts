@@ -1,5 +1,7 @@
 /**
- * Pinned security scanners (`tools.json`): where they are, and installing them with a checksum check.
+ * Pinned security tools (`tools.json`): the scanners (gitleaks, osv-scanner), age (post-quantum backup encryption) and,
+ * host-only, grype + syft (container image and OS package scan of the host-security module):
+ * where they are, and installing them with a checksum check.
  *
  *   bun kit/core/gates/src/security/tools.ts install [--dir <dir>]   # default: the first writable dir below
  *   bun kit/core/gates/src/security/tools.ts check                    # exit 1 when one is missing
@@ -14,13 +16,18 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import pins from "./tools.json" with { type: "json" };
 
-export type ToolName = "gitleaks" | "osv-scanner";
-export const TOOLS: ToolName[] = ["gitleaks", "osv-scanner"];
+export type ToolName = "gitleaks" | "osv-scanner" | "age" | "grype" | "syft";
+/** What `install`/`check` and every gate host need. */
+export const TOOLS: ToolName[] = ["gitleaks", "osv-scanner", "age"];
+/** Host-only: the host-security module's container image and OS package scan installs these (never dev machines). */
+export const HOST_TOOLS: ToolName[] = ["grype", "syft"];
 
 type Pin = {
   version: string;
   url: string;
   archive: "tar.gz" | "binary";
+  /** Files to take out of the archive: installed name -> path in the archive (default: `name` -> `name`). */
+  bins?: Record<string, string>;
   arch: Record<string, string>;
   sha256: Record<string, string>;
 };
@@ -36,12 +43,17 @@ export function toolDirs(env: Record<string, string | undefined> = process.env):
 
 export const toolFile = (name: ToolName) => `${name}-${PINS[name].version}`;
 
-/** The pinned binary of `name`, or null when no dir has it. */
+/** Every file a tool installs (`age` also installs `age-keygen-<version>`), as [archive member, installed file]. */
+export const toolBins = (name: ToolName): [string, string][] =>
+  Object.entries(PINS[name].bins ?? { [name]: name }).map(([bin, member]) => [member, `${bin}-${PINS[name].version}`]);
+
+/** Every file of the pin is in `dir` (a half-installed `age` without `age-keygen` is not installed). */
+export const toolComplete = (name: ToolName, dir: string): boolean =>
+  toolBins(name).every(([, f]) => existsSync(join(dir, f)));
+
+/** The pinned binary of `name`, or null when no dir has all of its files. */
 export function findTool(name: ToolName, env: Record<string, string | undefined> = process.env): string | null {
-  for (const dir of toolDirs(env)) {
-    const path = join(dir, toolFile(name));
-    if (existsSync(path)) return path;
-  }
+  for (const dir of toolDirs(env)) if (toolComplete(name, dir)) return join(dir, toolFile(name));
   return null;
 }
 
@@ -67,7 +79,7 @@ export const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").upda
 /** Download, verify and place `name` in `dir`. Throws on a checksum mismatch; never keeps an unverified file. */
 export async function installTool(name: ToolName, dir: string, fetcher: typeof fetch = fetch): Promise<string> {
   const target = join(dir, toolFile(name));
-  if (existsSync(target)) return target;
+  if (toolComplete(name, dir)) return target;
   const rel = release(name);
   if (!rel) throw new Error(`${name}: no pinned build for ${process.platform}/${process.arch}`);
   const res = await fetcher(rel.url, { signal: AbortSignal.timeout(120_000) });
@@ -77,18 +89,30 @@ export async function installTool(name: ToolName, dir: string, fetcher: typeof f
   if (got !== rel.sha256)
     throw new Error(`${name}: checksum mismatch (got ${got}, pinned ${rel.sha256}): not installed`);
   mkdirSync(dir, { recursive: true });
-  const tmp = mkdtempSync(join(tmpdir(), `kit-${name}-`));
+  // staged next to the target: a rename from another filesystem (a tmpfs /tmp) fails with EXDEV
+  const tmp = mkdtempSync(join(dir, `.kit-${name}-`));
   try {
     const file = join(tmp, "download");
     writeFileSync(file, bytes);
-    let bin = file;
-    if (PINS[name].archive === "tar.gz") {
-      const x = Bun.spawnSync(["tar", "-xzf", file, "-C", tmp, name], { stdout: "ignore", stderr: "pipe" });
+    if (PINS[name].archive === "binary") {
+      chmodSync(file, 0o755);
+      renameSync(file, target);
+    } else {
+      const bins = toolBins(name);
+      const x = Bun.spawnSync(["tar", "-xzf", file, "-C", tmp, ...bins.map(([m]) => m)], {
+        stdout: "ignore",
+        stderr: "pipe",
+      });
       if (x.exitCode !== 0) throw new Error(`${name}: unpack failed: ${x.stderr.toString().trim()}`);
-      bin = join(tmp, name);
+      // the main file last: its presence is what `findTool` treats as installed
+      for (const [m, f] of [
+        ...bins.filter(([, f]) => f !== toolFile(name)),
+        ...bins.filter(([, f]) => f === toolFile(name)),
+      ]) {
+        chmodSync(join(tmp, m), 0o755);
+        renameSync(join(tmp, m), join(dir, f));
+      }
     }
-    chmodSync(bin, 0o755);
-    renameSync(bin, target);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

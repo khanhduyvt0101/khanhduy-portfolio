@@ -25,9 +25,13 @@ export const isLane = (v: string): v is Lane =>
  * Lower = admitted first: urgent > release > support > bugfix > follow-up > feature > growth/digest > custom. A job a
  * product moved into `care` (kit.config `lane: "care"`) keeps the care rank of its kind/role (an urgent one stays 0)
  * and is never ranked below care work: a kind care does not know gets the feature rank (5), not custom's 7.
+ * The `platform` lane (one host-wide product: buildq, cashbook, services; few, mostly short runs every other product
+ * depends on) ranks like support (2): it needs one free lease, not reserved + 1, so the :00 urgent burst and the
+ * follow-ups of every product cannot hold it past its TTL. Urgent and release keep their rank.
  */
 export function priorityOf(kind: string, lane?: Lane): number {
   const p = basePriority(kind);
+  if (lane === "platform") return Math.min(p, 2);
   return lane === "care" && p > 5 ? 5 : p;
 }
 function basePriority(kind: string): number {

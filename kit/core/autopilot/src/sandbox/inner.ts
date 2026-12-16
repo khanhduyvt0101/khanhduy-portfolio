@@ -143,8 +143,10 @@ export function postlude(p: Post, cwd = process.cwd(), env: Record<string, strin
     const st = git("status", "--porcelain", ...(p.commit.what === "tracked" ? ["--untracked-files=no"] : []));
     if (st.status !== 0) return `git status failed: ${st.stderr.trim().slice(-300)}`;
     if (st.stdout.trim()) {
-      // the runner's own files (.autopilot: prompt, ignore list, results) are never part of the change
-      const add = git("add", p.commit.what === "all" ? "-A" : "-u", "--", ".", ":(exclude).autopilot");
+      // the runner's own files (.autopilot: prompt, ignore list, results) are never part of the change: unstaged after
+      // the add (an exclude pathspec fails the add when the product's .gitignore lists .autopilot)
+      const added = git("add", p.commit.what === "all" ? "-A" : "-u", "--", ".");
+      const add = added.status === 0 ? git("reset", "-q", "--", ".autopilot") : added;
       const staged = add.status === 0 ? git("diff", "--cached", "--quiet").status : 0;
       const c =
         add.status !== 0

@@ -38,7 +38,7 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
    | Open reports | user reports not closed | feedback |
    | Decisions waiting | owner-tagged runs (`needs_you`, `autopilot.md` rule 17) with no later ok run and no `.closed` row, owner approvals | watch `autopilot.run` events, cashbook |
 
-   The fleet line adds products needing attention and services down. One period and one currency.
+   The fleet line adds one "Needs you" count (rule 15) and money. One period and one currency.
 
 5. Layer 1 MUST use plain words: no developer terms (p95, PR, deploy, token), no ids, no decorative charts.
 
@@ -54,8 +54,9 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
 9. A "day" and the timezone MUST be those of `data-ownership.md` rule 4. The hub computes none of its own.
 
 10. Missing or late data MUST be shown as missing, with the time of the last good fetch, never as zero; a failed
-    fetch still unanswered after 15 minutes is one attention item of every page that shows that source (a shorter
-    gap is the missing note only). A product card's status follows only its own facts (monitors down, decisions
+    fetch still unanswered after 15 minutes is ONE attention item, on the page that owns that source's outages (Health
+    for the sources it reads, Feedback for Feedback); every other page shows it as its missing note (a shorter gap is
+    the missing note only everywhere). A product card's status follows only its own facts (monitors down, decisions
     waiting, new problems, over budget); a failed read of that product is a quiet note on its card (a reason once it
     lasts 15 minutes), and a fleet-wide failed read is the page's notice, never a mark on every card. Why: data sent
     to the wrong place otherwise looks like a quiet day, and a read that timed out once while the services were busy
@@ -89,8 +90,8 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
     (normalised, so it is the same entry), never to a second aggregation read at another time. `attention` is the items
     the page itself lists as needing a person, from ONE function per page (`server/src/page-attention.ts`) that also
     gives the header its status word. Every counted item is one row on the page (`data-attention-row`): the page's own
-    list (Health "Down now", Builds "Needs attention", Overview's flagged cards) plus the header's list of the rest (a
-    source unreadable for a while); a page that says ok has none, nothing is counted that the page does not show, a
+    list (Health "Down now", Builds "Needs attention") plus the header's list of the rest (a source unreadable for a
+    while); a page that says ok has none, nothing is counted that the page does not show, a
     page whose read failed shows the error and has no badge. Pages not open refresh at most every 2 min while the tab
     is visible (rule 14). The `attention` procedure and `GET /api/nav` resolve the same replies for agents. Why: a
     Builds header said `needs attention` while only Overview had a badge; later badges counted reads that timed out;
@@ -98,12 +99,39 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
     `bun test` in `services/hub/client` (`test/attention-contract.test.tsx`: badge == attention.count == rendered rows
     for every fleet page, on a captured live fleet, with timeouts, stale data and partial outages) and in
     `services/hub/server` (`nav-same-query`, `page-cache`, `hub.test.ts -t "sidebar badge"`, `nav-live`).
+    One incident = one place: every item has ONE owning page, the only page that counts it and the only badge it
+    lights (Health & machines: monitors, scheduled jobs, machines, source outages; Autopilot: jobs; Costs: approvals;
+    Builds: buildq's own issues, its machine cards are Health's; Errors: an issue whose autopilot fix failed, and an
+    urgent issue nobody claimed for an hour, e.g. a stopped supervisor no user reported). Monitors refused by the site they check (429/403)
+    under one check name are one item listing them all. The Overview owns nothing and has no badge: its "Needs you"
+    count is the owning pages' badges summed, its list one link per item to the page that counts it; a product
+    carries no status mark (no sidebar dot, no header chip), its reasons are links to their owning pages. An item a
+    self-heal fixer works on (within its window) is listed in grey as being handled and not counted; still there after
+    the window, it counts again. Red is the owning page's badge and list only. Why: one Apple 429 on the App Store
+    checks lit two sidebar badges, the products' dots and headers, four tiles and two lists; the owner read many
+    problems where there was one. Check: `test/attention.test.ts` (dedupe, owners), `nav-live` (one refused check in 3
+    products = one Health item; a fixer at work = no badge), client `attention-contract` (Overview badge none,
+    "Needs you" = sum).
 
 16. Reads have an SLO: page reads of each source p95 under 1 s and under 0.1% failed (`GET /healthz/reads`, last
     hour), and one synthetic read of watch a minute. `/healthz/reads` answers 503 only when a source had no good read
     for `HUB_SOURCE_DOWN_MIN` (10); watch probes it (`WATCH_HEALTH_PROBES`) and opens one issue, so a person hears
     only about a hub that really cannot read, never about a slow minute. Why: a 9 s freeze of watch twice in an hour
     read as "Watch unreadable for 48 min" while watch answered. Check: `bun test services/hub/server/test/watch-reads-1210.test.ts`.
+
+17. Colour is honest: red MUST mean "needs the owner now", i.e. a live item an owning page counts (rule 15) and its
+    badge; amber means "keep an eye" (a threshold near, a "Needs you" sum on the Overview); everything else is calm.
+    Product identity (the sidebar letter avatars, the product header) uses the `--identity-*` palette of cool hues,
+    the products table carries no identity dot and grey sparklines, and chart series (`--series-*`) never use red,
+    orange, amber or pink; a legend swatch of a zero count is grey. A past outcome (a run, build or sync that
+    failed, an error level, a regression, a trend going the wrong way) is a plain word or grey, never red: the
+    autopilot works those and the one that needs the owner is counted where it lives. Meters turn amber at their
+    threshold and red only when the page counts the same thing: CPU is never red (not a counted item), amber from
+    80 % with no buildq job, and a CPU at >= 95 % for 15 min (15-minute load per core >= 0.95) with no buildq job adds
+    an amber line to the machine card; disk red only under its Buildq floor, memory and disk amber from 90 %. Amber
+    is a yellow (`--warn`), never a second red. Why: identity dots, a red "failed" chip on a run the autopilot had already retried and a red CPU bar
+    at 62 % read like alarms next to the one real item. Check: `bun test services/hub/client/test/colour-rule.test.ts
+    services/hub/client/test/cpu-tone.test.ts`.
 
 ## Not built
 

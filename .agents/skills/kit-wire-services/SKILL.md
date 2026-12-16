@@ -46,6 +46,10 @@ current official docs or `--help` first. Never copy such a command from memory.
    - Add the init from the README at the entry point of each package. Non-secret config (endpoint, project,
      release) goes into the package's config file.
    - Verify: step 9 shows a marker error and event under the exact product id.
+   - Uptime monitors (`watch uptime set`, `services/watch/docs/OPERATIONS.md#uptime`): a store listing is type
+     `appstore` with the numeric app id (one shared lookup, 30 min), never an `http` probe of `apps.apple.com`
+     (rate-limited per IP: false "down"); a `/go` store redirect checks only our own 3xx (`follow_redirects: false`,
+     `location`). A 429 never counts as down.
 5. Money (default: cashbook, `kit/core/cashbook/README.md`).
    - Capability: every paid outbound call is checked against a budget before it runs and recorded after, in
      EVERY environment, tagged with its real environment; revenue entries carry the tag too. Guard and budgets

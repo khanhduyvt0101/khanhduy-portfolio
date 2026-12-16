@@ -366,12 +366,13 @@ function evalProduct(
       res.skipped.push(`${key} ${why}`);
       continue;
     }
-    // one pending item per job: a queued one already covers this slot (missed windows never pile up)
+    // one pending item per job: a queued one already covers this slot (missed windows never pile up). One past its
+    // TTL covers nothing: dispatch expires it on its next tick, and this slot would be lost with it.
     const pending = db
-      .query<{ n: number }, [string, string]>(
-        "select count(*) as n from items where product = ? and job = ? and state = 'queued'",
+      .query<{ n: number }, [string, string, number]>(
+        "select count(*) as n from items where product = ? and job = ? and state = 'queued' and expires_at > ?",
       )
-      .get(product, e.job);
+      .get(product, e.job, now);
     if (pending && pending.n > 0) {
       res.skipped.push(`${key} skip:already-queued`);
       continue;

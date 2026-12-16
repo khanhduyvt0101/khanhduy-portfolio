@@ -73,15 +73,22 @@ export async function shippedFixes(
   const git = (args: string[]) => exec(["git", "-c", "safe.directory=*", ...args], { cwd: dir, timeoutS: 120 });
   const ancestor = async (c: string) =>
     /^[0-9a-f]{7,64}$/i.test(c) && (await git(["merge-base", "--is-ancestor", c, sha])).code === 0;
-  // Trailers anywhere in the released history: every commit there is shipped by definition.
-  const trailer = new Map<string, string>();
-  const log = await git(["log", `-n${TRAILER_DEPTH}`, "--format=%H%x01%B%x00", sha]);
+  // Trailers anywhere in the released history: every commit there is shipped by definition (newest first: the map
+  // keeps an issue's newest trailer).
+  const trailer = new Map<string, { hash: string; at: number }>();
+  const log = await git(["log", `-n${TRAILER_DEPTH}`, "--format=%H%x01%ct%x01%B%x00", sha]);
   if (log.code === 0)
     for (const entry of log.stdout.split("\0")) {
-      const [hash, body] = entry.trim().split("\x01");
+      const [hash, at, body] = entry.trim().split("\x01");
       if (!hash || !body) continue;
-      for (const id of parseFixes(body)) if (!trailer.has(id)) trailer.set(id, hash);
+      for (const id of parseFixes(body)) if (!trailer.has(id)) trailer.set(id, { hash, at: Number(at) || 0 });
     }
+  /** Commit time of a commit this checkout has; null when it has not. */
+  const timeOf = async (c: string) => {
+    if (!/^[0-9a-f]{7,64}$/i.test(c)) return null;
+    const r = await git(["show", "-s", "--format=%ct", `${c}^{commit}`]);
+    return r.code === 0 && /^\d+$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : null;
+  };
   const out: { id: string; commit: string }[] = [];
   for (const i of issues) {
     if (i.commit && (await ancestor(i.commit))) {
@@ -94,7 +101,12 @@ export async function shippedFixes(
       continue;
     }
     const t = trailer.get(i.id);
-    if (t) out.push({ id: i.id, commit: t });
+    if (!t) continue;
+    // a trailer older than the fix Watch recorded is an earlier fix of the same issue (it came back and was fixed
+    // again): that one is not shipped yet. A trailer from the fix's squash or later counts (its commit is newer).
+    const recorded = i.commit ? await timeOf(i.commit) : null;
+    if (recorded !== null && t.at < recorded) continue;
+    out.push({ id: i.id, commit: t.hash });
   }
   return out;
 }

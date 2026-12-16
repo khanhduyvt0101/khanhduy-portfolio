@@ -19,7 +19,9 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeSync,
@@ -28,7 +30,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { hostSetting } from "../keywords.ts";
 import { safeGitEnv } from "../trust/git-guard.ts";
-import type { Exec } from "../types.ts";
+import type { Exec, ServiceSpec } from "../types.ts";
+import { shell } from "../util.ts";
 import {
   BACK,
   BOX_LIB,
@@ -54,6 +57,15 @@ import {
 import { BOX_EGRESS_SOCK, EGRESS_PORT, type Egress, egressEnv, startEgress } from "./egress.ts";
 import { POST_FAILED } from "./inner.ts";
 import { loadRelay, type Relay, type RelayQuota, relayQuota, startRelay } from "./relay.ts";
+import {
+  BOX_SERVICE_SOCK,
+  resolveCommandAuth,
+  SERVICE_PORT,
+  type ServiceStats,
+  type Services,
+  servicesEnv,
+  startServices,
+} from "./services.ts";
 
 /** A bundle bigger than this is refused (a session cannot fill the runner's disk through it). */
 const MAX_BUNDLE = 256 * 1024 * 1024;
@@ -80,6 +92,10 @@ export interface Phase {
   prompt?: string;
   /** a session's public-web host globs (`Job.sandbox.hosts`; security.md rule 15): none = no egress endpoint */
   hosts?: string[];
+  /** a session's credentialed services (`Job.sandbox.services`; security.md rule 22): none = no service endpoint */
+  services?: Record<string, ServiceSpec>;
+  /** the run's canary values for the service relay's outbound scan; missing files = no services (fail closed) */
+  canaries?: { values: string[]; missing: string[] };
 }
 
 export interface PhaseResult {
@@ -98,6 +114,8 @@ export interface ContainedBox {
   quota(): RelayQuota | null;
   /** the host worktree changed (new base): folders already opened for the box are opened again */
   forget?(): void;
+  /** what the run's sessions spent per credentialed service (security.md rule 22) */
+  services?(): Record<string, ServiceStats>;
 }
 
 export interface ContainedOptions {
@@ -115,20 +133,88 @@ export interface ContainedOptions {
 
 export type ContainedFactory = (o: ContainedOptions) => ContainedBox;
 
-/** Kinds whose contained runs run only in the box (host `KIT_SANDBOX_KINDS`, `*` = all); others keep the old path. */
-export function sandboxKinds(env: Record<string, string | undefined> = process.env): Set<string> {
-  return new Set(
-    (hostSetting("KIT_SANDBOX_KINDS", env) ?? "")
-      .split(/[\s,]+/)
-      .map((k) => k.trim())
-      .filter(Boolean),
-  );
+/**
+ * Kinds whose contained runs may run WITHOUT the box: `KIT_CONTAINED_UNBOXED=<kinds>` (`*` = all), the one documented
+ * lever (standard `security.md` rule 13) for a host or product that cannot box a kind yet; `job:<id>` names one job. Read ONLY from owner files,
+ * never from the process environment (a `.env` in the product's checkout would reach it): the product's env files
+ * (`KIT_ENV_FILES`, set by the host shim; one that has the key at all wins, empty = box everything), else the host
+ * file (`KIT_HOST_ENV`, default /etc/kit/host.env). A file the runner does not own, that others can write, or a link
+ * is not read; a list with anything but kind names and `*` counts as empty (boxed). Every unboxed run is noted.
+ */
+export function unboxedKinds(env: Record<string, string | undefined> = process.env): Set<string> {
+  const files = (env.KIT_ENV_FILES ?? "")
+    .split(/[\n:]+/)
+    .map((f) => f.trim())
+    .filter((f) => f.startsWith("/"));
+  // the shim sources them in order, so the LAST file that sets the key wins; then the host file
+  const host = env.KIT_HOST_ENV || "/etc/kit/host.env";
+  // the shim lists the shared files first and the product's own file last: only that one may name a job
+  const own = files.at(-1);
+  for (const f of [...files.reverse(), host]) {
+    const v = ownerSetting(f, "KIT_CONTAINED_UNBOXED");
+    if (v === null) return new Set(); // a file that cannot be trusted or read: box everything (fail closed)
+    if (v === undefined) continue;
+    const kinds = v.split(/[\s,]+/).filter(Boolean);
+    // a kind name, `*`, or `job:<id>` (one job only: the rest of its kind stays boxed). A job id names a job of ONE
+    // product: only the product's own env file (the last one) may say it; a shared or host file would unbox that id
+    // in every product
+    const valid = kinds.every(
+      (k) => k === "*" || /^[a-z][a-z0-9-]{0,40}$/.test(k) || (f === own && /^job:[a-z0-9][a-z0-9-]{0,62}$/.test(k)),
+    );
+    return valid ? new Set(kinds) : new Set();
+  }
+  return new Set();
 }
 
-export const boxesKind = (kind: string, env: Record<string, string | undefined> = process.env): boolean => {
-  const k = sandboxKinds(env);
-  return k.has("*") || k.has(kind);
+/**
+ * `name` in an owner file (KEY=VALUE lines, `#` comments; the last assignment wins, as in sh): "" when set empty,
+ * undefined when the file or the key is absent, null when the file cannot be trusted (a link, writable by others, not
+ * the runner's or root's, inside the checkout the runner works in: a repository file is no owner's setting) or read.
+ */
+function ownerSetting(file: string, name: string): string | null | undefined {
+  try {
+    const st = lstatSync(file, { throwIfNoEntry: false });
+    if (!st) return undefined;
+    const me = process.getuid?.() ?? 0;
+    if (!st.isFile() || (st.uid !== me && st.uid !== 0) || (st.mode & 0o022) !== 0) return null;
+    const real = realpathSync(file);
+    const cwd = realpathSync(process.cwd());
+    if (real === cwd || real.startsWith(`${cwd}/`)) return null;
+    let out: string | undefined;
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*)$/.exec(line);
+      if (m?.[1] !== name) continue;
+      const raw = (m[2] ?? "").trim();
+      const q = /^(["'])(.*)\1\s*(?:#.*)?$/.exec(raw);
+      out = q
+        ? (q[2] ?? "")
+        : raw
+            .replace(/\s+#.*$/, "")
+            .replace(/^#.*$/, "")
+            .trim();
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a contained run of this job is boxed: not when the lever names its kind (or `*`), or the job itself as
+ * `job:<id>` (the narrow form: a job that truly cannot be boxed does not unbox its whole kind).
+ */
+export const boxesKind = (
+  kind: string,
+  env: Record<string, string | undefined> = process.env,
+  jobId?: string,
+): boolean => {
+  const k = unboxedKinds(env);
+  return !(k.has("*") || k.has(kind) || (jobId !== undefined && k.has(`job:${jobId}`)));
 };
+
+/** The old opt-in list (`KIT_SANDBOX_KINDS`), now ignored: `autopilot sandbox check` warns when it is still set. */
+export const legacySandboxKinds = (env: Record<string, string | undefined> = process.env): string =>
+  hostSetting("KIT_SANDBOX_KINDS", env) ?? "";
 
 /**
  * The base worktree's dependencies for a copy (computed on the host worktree, which holds base files only): every
@@ -232,8 +318,54 @@ export function openForBox(path: string, done: Set<string> = new Set()): void {
   done.add(path);
 }
 
+/**
+ * Tool caches written INSIDE a `node_modules` folder (vite bundles its config into `.vite-temp`, vite/vitest keep
+ * `.vite`, `.vitest` and `.vitest-cache`, babel/eslint/terser `.cache`): over a folder bound read-only whole they get
+ * the box's own empty, writable folder (a tool that cannot write them fails: "mkdir node_modules/.vite-temp: ENOENT").
+ * The vite/vitest ones rebuild themselves, so a filled one on the host (its own gates) is covered too; `.cache` may
+ * hold downloads a step needs (browsers), so it is covered only when missing or empty.
+ */
+export const WRITABLE_CACHES = [".vite-temp", ".vite", ".vitest", ".vitest-cache", ".cache"] as const;
+const ONLY_WHEN_EMPTY = new Set<string>([".cache"]);
+
+/**
+ * Mount points for WRITABLE_CACHES in each read-only whole `node_modules` folder of the host worktree (base files,
+ * the runner's own): made when missing, never through a link. `src:dst` binds from the box's
+ * state dir. The list is this code constant only (never from the tree or a config).
+ */
+export function cacheBinds(worktree: string, ro: string[], state: string): string[] {
+  const binds: string[] = [];
+  for (const [i, r] of ro.entries()) {
+    if (basename(r) !== "node_modules") continue; // bun's store (`.bun`) sits in a copied folder: writable already
+    for (const name of WRITABLE_CACHES) {
+      const dst = join(worktree, r, name);
+      let st = lstatSync(dst, { throwIfNoEntry: false });
+      if (!st) {
+        try {
+          mkdirSync(dst, { mode: 0o755 });
+        } catch (e) {
+          // another phase on the same worktree made it first: looked at again below
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        }
+        st = lstatSync(dst, { throwIfNoEntry: false });
+      }
+      // a file or link of that name: left alone; a filled `.cache` stays visible, read-only
+      if (!st?.isDirectory() || (ONLY_WHEN_EMPTY.has(name) && readdirSync(dst).length)) continue;
+      const src = join(state, "caches", `${i}${name}`);
+      mkdirSync(src, { recursive: true, mode: 0o700 });
+      binds.push(`${src}:${dst}`);
+    }
+  }
+  return binds;
+}
+
 /** The copy's deps: folders made, small parts copied (cp -a: new files, links kept as links), store bound read-only. */
-function placeDependencies(worktree: string, repo: string, opened: Set<string>): string[] {
+function placeDependencies(
+  worktree: string,
+  repo: string,
+  opened: Set<string>,
+  state: string,
+): { ro: string[]; rw: string[] } {
   const d = dependencies(worktree);
   // every folder on the way checked: the copy is the session's tree, a committed link must not take root elsewhere
   for (const m of d.mkdir) ownDir(repo, m);
@@ -243,7 +375,7 @@ function placeDependencies(worktree: string, repo: string, opened: Set<string>):
     execFileSync("cp", ["-a", "--no-preserve=ownership", join(worktree, c), parent], { stdio: "ignore" });
   }
   for (const r of d.ro) openForBox(join(worktree, r), opened);
-  return d.ro.map((r) => `${join(worktree, r)}:${join(worktree, r)}`);
+  return { ro: d.ro.map((r) => `${join(worktree, r)}:${join(worktree, r)}`), rw: cacheBinds(worktree, d.ro, state) };
 }
 
 /**
@@ -354,6 +486,8 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
   let quota: RelayQuota | null = null;
   /** what the run's session phases sent together (the relay's run caps) */
   const budget = { requests: 0, bytes: 0 };
+  /** what the run's sessions spent per service (the services' run caps) */
+  const spent: Record<string, ServiceStats> = Object.create(null);
   /** host folders already made readable for the run's boxes */
   const opened = new Set<string>();
   const phase = async (p: Phase): Promise<PhaseResult> => {
@@ -363,13 +497,16 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
     const b: Reserved = reserve(o.product, o.runId);
     let relay: Relay | null = null;
     let egress: Egress | null = null;
+    let svc: Services | null = null;
     const hosts = session ? (p.hosts ?? []) : [];
+    const services = session ? (p.services ?? {}) : {};
     let gone = true;
     const tmp = mkdtempSync(join(tmpdir(), "kit-box-out-"));
     try {
       let env: Record<string, string>;
       let progs: Record<string, string>;
       let ro: string[];
+      let caches: string[];
       let fork = "";
       let depth = 0;
       const repo = join(b.state, "repo");
@@ -389,28 +526,42 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         for (const f of BACK) rmSync(join(ap, f), { force: true });
         ownFile(ap, ".gitignore", "*\n");
         if (p.prompt !== undefined) ownFile(ap, "prompt.md", p.prompt);
-        ro = placeDependencies(o.worktree, repo, opened);
+        ({ ro, rw: caches } = placeDependencies(o.worktree, repo, opened, b.state));
         // the gate's verdict comes from the base's own kit (a change to `kit/` is a protected path, held anyway)
         if (p.kind === "gate" && lstatSync(join(o.worktree, "kit"), { throwIfNoEntry: false })?.isDirectory()) {
           ownDir(repo, "kit"); // the mount point: a real folder of the copy, never a link the tree committed
           openForBox(join(o.worktree, "kit"), opened);
           ro.push(`${join(o.worktree, "kit")}:${join(o.worktree, "kit")}`);
         }
-        if (session) relay = startRelay(c.relay, join(b.run, "model.sock"), undefined, budget);
+        // a session that may reach every public host keeps the provider's web search (security.md rule 15), unless
+        // the host excludes public ranges: the provider's search fetches outside those checks
+        const webTools = hosts.includes("*") && !egressDeny(o.env).length;
+        if (session) relay = startRelay(c.relay, join(b.run, "model.sock"), undefined, budget, { webTools });
         if (hosts.length) egress = startEgress(join(b.run, "egress.sock"), { hosts, deny: egressDeny(o.env) });
+        if (Object.keys(services).length) {
+          const auth = await resolveCommandAuth(services, o.env, (cmd) =>
+            o.exec(shell(cmd), { timeoutS: 20, reap: true }),
+          );
+          if (p.canaries?.missing.length)
+            throw new SandboxUnavailable(`canary file unreadable (${p.canaries.missing.join(", ")}): no service relay`);
+          svc = startServices(join(b.run, "services.sock"), auth.specs, auth.env, spent, p.canaries?.values ?? []);
+        }
         progs = programs(o.env);
         if (!progs.bun) throw new SandboxUnavailable("no bun binary to run the box's bridge");
         const facts = {
           ...p.env,
           // the gate in the box runs here (no build queue: no network, no token) and posts nothing
           ...(p.kind === "gate"
-            ? { KIT_GATE_OFFLOADED: "1", KIT_GATE_REQUIRE_COMPLETE: "1", KIT_GATE_STATUS: "0" }
+            ? { KIT_GATE_OFFLOADED: "1", KIT_GATE_REQUIRE_COMPLETE: "1", KIT_GATE_STATUS: "0", KIT_GATE_SANDBOX: "1" }
             : {}),
         };
         env = {
+          // the host's toolchain locations (KIT_SANDBOX_ENV), gate phases only; first, so nothing below is overridden
+          ...(p.kind === "gate" ? (c.gateEnv ?? {}) : {}),
           ...boxEnv(facts, progs, session ? loadRelay(c.relay).env : {}, c.secrets),
           ...gateFacts(facts),
           ...(egress ? egressEnv() : {}),
+          ...(svc ? servicesEnv(Object.keys(services)) : {}),
         };
       } catch (e) {
         throw setupError(e);
@@ -424,6 +575,7 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         ...(p.commit ? [p.commit.what === "all" ? "--commit-all" : "--commit-tracked", p.commit.message] : []),
         ...(session ? [`${MODEL_PORT}=${BOX_SOCK}`] : []),
         ...(egress ? [`${EGRESS_PORT}=${BOX_EGRESS_SOCK}`] : []),
+        ...(svc ? [`${SERVICE_PORT}=${BOX_SERVICE_SOCK}`] : []),
         "--",
         p.kind === "rebase" ? `bun ${BOX_LIB}/src/sandbox/rebase.ts ${o.baseBranch}` : p.command,
       ];
@@ -438,9 +590,10 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
           programs: progs,
           phase: {
             ro,
-            rw: [`${b.state}/out:${BOX_OUT}`],
+            rw: [`${b.state}/out:${BOX_OUT}`, ...caches],
             relay: session,
             egress: !!egress,
+            services: !!svc,
             ...(p.kind === "session" ? {} : { tasksMax: c.gateTasksMax, memoryMax: c.gateMemoryMax }),
           },
         },
@@ -465,7 +618,16 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         if (session) notes.push(...copyBack(join(repo, ".autopilot"), join(o.worktree, ".autopilot"), true));
       }
       const secs = Math.round((Date.now() - t0) / 1000);
-      const where = `[sandbox] ${p.kind} ran in unit ${b.unit} at ${p.head.slice(0, 12)} -> ${head.slice(0, 12)} (${secs} s, DynamicUser, writable copy, no network${relay ? ` but the relay: ${relay.stats.requests} model requests, ${relay.stats.denied} refused, ${relay.stats.stripped} provider tools removed` : ""}${egress ? `; egress to ${hosts.join(",")}: ${egress.stats.connections} tried, ${egress.stats.denied} refused, ${Math.round(egress.stats.bytes / 1024)} KiB${egress.stats.hosts.length ? ` (${egress.stats.hosts.slice(0, 8).join(" ")})` : ""}` : ""})`;
+      const where = `[sandbox] ${p.kind} ran in unit ${b.unit} at ${p.head.slice(0, 12)} -> ${head.slice(0, 12)} (${secs} s, DynamicUser, writable copy, no network${relay ? ` but the relay: ${relay.stats.requests} model requests, ${relay.stats.denied} refused, ${relay.stats.stripped} provider tools removed` : ""}${egress ? `; egress to ${hosts.join(",")}: ${egress.stats.connections} tried, ${egress.stats.denied} refused, ${Math.round(egress.stats.bytes / 1024)} KiB${egress.stats.hosts.length ? ` (${egress.stats.hosts.slice(0, 8).join(" ")})` : ""}` : ""}${
+        svc
+          ? `; services: ${Object.entries(svc.stats)
+              .map(
+                ([id, x]) =>
+                  `${id} ${x.requests} requests, ${x.denied} refused${x.cost ? `, cost ${x.cost.toFixed(4)}` : ""}`,
+              )
+              .join("; ")}`
+          : ""
+      })`;
       return {
         code: r.code,
         stdout: r.stdout,
@@ -476,11 +638,12 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
     } finally {
       relay?.stop();
       egress?.stop();
+      svc?.stop();
       rmSync(tmp, { recursive: true, force: true });
       if (gone || stopped(b.unit)) discard(b);
     }
   };
-  return { phase, quota: () => quota, forget: () => opened.clear() };
+  return { phase, quota: () => quota, forget: () => opened.clear(), services: () => spent };
 }
 
 /** Host `KIT_SANDBOX_EGRESS_DENY`: extra IPv4 CIDRs no box reaches (besides the built-in list and own addresses). */
@@ -495,7 +658,14 @@ const BOX_OUT = "/run/kit-sandbox/out";
 /** The gate flags of a gate phase pass through boxEnv's exact list. */
 function gateFacts(f: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const k of ["KIT_GATE_OFFLOADED", "KIT_GATE_REQUIRE_COMPLETE", "KIT_GATE_STATUS", "KIT_GATE_STATUS_URL"])
+  for (const k of [
+    "KIT_GATE_OFFLOADED",
+    "KIT_GATE_REQUIRE_COMPLETE",
+    "KIT_GATE_STATUS",
+    "KIT_GATE_STATUS_URL",
+    "KIT_GATE_HOST_STEPS",
+    "KIT_GATE_SANDBOX",
+  ])
     if (f[k] !== undefined) out[k] = f[k] as string;
   // git identity of the runner's commits (never a credential)
   for (const k of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"])

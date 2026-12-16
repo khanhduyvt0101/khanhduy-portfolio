@@ -280,6 +280,44 @@ test("gates contract: --affected, an unaffected dependency never skips an affect
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("gates contract: --affected, a step needing a capability this machine lacks is incomplete only when affected", async () => {
+  // the autopilot's OS sandbox (security.md rule 13): an unaffected device/docker step must not hold every change
+  const root = mkdtempSync(join(tmpdir(), "kit-gates-affected-caps-"));
+  try {
+    for (const dir of ["web", "ios"]) mkdirSync(join(root, dir));
+    for (const f of ["web/a.ts", "ios/A.swift"]) writeFileSync(join(root, f), "x");
+    const steps: ResolvedStep[] = [
+      { id: "web", run: "exit 0", cwd: ".", inputs: ["web/**"], from: "full" },
+      { id: "ios", run: "exit 9", cwd: ".", inputs: ["ios/**"], host: "xcode", from: "full" },
+      { id: "ios:after", run: "exit 0", cwd: ".", inputs: ["ios/**", "web/**"], after: ["ios"], from: "full" },
+    ];
+    const run = (changed: string[]) =>
+      runGate({
+        root,
+        gate: "full",
+        steps,
+        files: listFiles(root),
+        changed,
+        useCache: false,
+        jobs: 1,
+        hosts: ["linux"],
+      });
+    const web = await run(["web/a.ts"]);
+    // an unaffected step skipped for no reason but its inputs never blocks a dependent (Kit #154)
+    expect(web.results.map((r) => `${r.id}=${r.status}:${r.reason ?? ""}`)).toEqual([
+      "web=ok:",
+      "ios=skipped:unaffected",
+      "ios:after=ok:",
+    ]);
+    expect(web.incomplete).toBe(false);
+    const ios = await run(["ios/A.swift"]);
+    expect(ios.results.map((r) => `${r.id}=${r.status}`)).toEqual(["web=skipped", "ios=skipped", "ios:after=skipped"]);
+    expect(ios.incomplete).toBe(true);
+    expect(ios.needs).toEqual(["xcode"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 test("gates contract: --affected, an unaffected dependency whose outputs are missing (fresh checkout) runs for its dependent", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-gates-affected-outputs-"));
   try {

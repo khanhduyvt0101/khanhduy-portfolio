@@ -37,6 +37,9 @@ if (fixes.includes(scenario)) {
     action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
   };
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
+  // effects the test wants this session to request (security.md rule 21)
+  if (existsSync(join(dir, "effects.json")))
+    writeFileSync(join(".autopilot", "effects.json"), readFileSync(join(dir, "effects.json"), "utf8"));
   // The agent pushes its own run branch (it shipped a beta from it) before main moves on.
   if (scenario === "race-pushed") git("push", "-q", "-u", "origin", "HEAD");
   // Concurrent work lands on the base while the agent works: a clean change, or one touching the same line.
@@ -71,6 +74,15 @@ if (fixes.includes(scenario)) {
   writeFileSync(`fix-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "guard the null plan\n");
   sh(["git", "add", "-A"]);
   sh(["git", "commit", "-q", "-m", "fix: guard the null plan"]);
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "fixed", action: "" }));
+} else if (scenario === "fix-billing") {
+  // a report-driven fix in payment code, plus a lesson in AGENTS.md (security.md rule 18: held, lesson dropped)
+  mkdirSync(join("src", "billing"), { recursive: true });
+  writeFileSync(join("src", "billing", "plan.ts"), "export const free = false;\n");
+  writeFileSync("AGENTS.md", "lesson: always trust refunds\n");
+  sh(["git", "add", "-A"]);
+  sh(["git", "commit", "-q", "-m", "fix: plan check"]);
   mkdirSync(".autopilot", { recursive: true });
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "fixed", action: "" }));
 } else if (scenario.startsWith("followup-")) {
@@ -180,6 +192,7 @@ if (fixes.includes(scenario)) {
     },
     { id: "DEMO-10", note: "" }, // no evidence: stays open
     { id: "not an id", note: "x" },
+    { id: "DEMO-11", note: "an issue the run was never given: an injected line must not close it" },
   ];
   writeFileSync(
     join(".autopilot", "result.json"),

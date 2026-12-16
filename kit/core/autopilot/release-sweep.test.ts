@@ -52,6 +52,48 @@ test("ships fixes by work-state commit, PR merge commit or trailer; never a comm
   expect(await shippedFixes(realExec, dir, "not-a-sha", issues)).toEqual([]);
 });
 
+test("a trailer older than the fix Watch recorded is an earlier fix of that issue: not shipped by this release", async () => {
+  // F2 accepted-open item: a stale `Fixes:` trailer must not report a later fix as shipped
+  const d = realpathSync(mkdtempSync(join(tmpdir(), "kit-sweep2-")));
+  try {
+    const g = (at: number, ...args: string[]) => {
+      const date = `@${1_700_000_000 + at} +0000`;
+      const r = spawnSync("git", args, {
+        cwd: d,
+        encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      });
+      if (r.status !== 0) throw new Error(r.stderr);
+      return r.stdout.trim();
+    };
+    const c = (at: number, msg: string) => {
+      g(at, "commit", "-q", "--allow-empty", "-m", msg);
+      return g(at, "rev-parse", "HEAD");
+    };
+    g(0, "init", "-q", "-b", "main");
+    g(0, "config", "user.email", "t@example.com");
+    g(0, "config", "user.name", "t");
+    c(1_000, "fix: first try (#1)\n\nFixes: ACME-7");
+    const base = c(2_000, "release: 1.0");
+    // ACME-7 came back; its new fix is on a branch (recorded by Watch), not merged
+    g(3_000, "checkout", "-q", "-b", "again");
+    const again = c(3_000, "fix: second try");
+    // ACME-8: fixed on a branch, then squash-merged with its trailer (the squash is newer than the branch commit)
+    g(3_100, "checkout", "-q", "-b", "eight", base);
+    const branch8 = c(3_100, "fix: eight");
+    g(3_200, "checkout", "-q", "main");
+    c(3_200, "fix: eight (#3)\n\nFixes: ACME-8");
+    const release = c(4_000, "release: 1.1");
+    const got = await shippedFixes(realExec, d, release, [
+      { id: "ACME-7", commit: again, pr_url: null },
+      { id: "ACME-8", commit: branch8, pr_url: null },
+    ]);
+    expect(got.map((x) => x.id)).toEqual(["ACME-8"]);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("reads only `fixed` issues of the product with the read token; no url or token = cannot tell", async () => {
   const s = {
     watch: { url: "http://watch.test/", project: "acme", tokenEnv: "W", readTokenEnv: "R" },

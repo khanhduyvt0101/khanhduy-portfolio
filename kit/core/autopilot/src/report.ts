@@ -5,6 +5,7 @@ import { waitsForOwner } from "./asks.ts";
 import { Ledger, type ReportRow } from "./ledger.ts";
 import { digestLines } from "./security/state.ts";
 import { ATTEMPT_CAP, cappedSince, TO_DIGEST } from "./signal.ts";
+import { unboxedLines } from "./trust/unboxed.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
 import { realExec, scrub, shell, writeAtomic } from "./util.ts";
 
@@ -65,6 +66,8 @@ export const PHRASES: Record<string, string> = {
   capped: `stopped after ${ATTEMPT_CAP} fix runs, yours to decide`,
   handed: "not done automatically (FYI)",
   security: "security: held by the decision layer",
+  speed_week: "speed, last 7 days (week before)",
+  slower: "slower",
 };
 
 const t = (s: Settings, key: string) => s.report.phrases[key] ?? PHRASES[key] ?? key.replaceAll("_", " ");
@@ -437,7 +440,10 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   // markers for another run: none of them is a run of its own (a marker counted every handed-on failure twice)
   const runs = listed.filter((r) => (r.ended_at ?? 0) > since && r.kind !== "decision" && !r.run_id.includes("."));
   // an ad-hoc PR has its owner; a closed run's PR was landed or closed with a reason
-  const prs = runs.filter((r) => r.outcome === "pr_open" && r.kind !== "adhoc" && !closed.has(r.run_id));
+  // a held change waits for nobody: the follow-up closes it (security.md rule 19); it is listed under `held` only
+  const prs = runs.filter(
+    (r) => r.outcome === "pr_open" && r.kind !== "adhoc" && !closed.has(r.run_id) && !/^held\b/.test(r.detail),
+  );
   const shipped = runs.filter((r) => ["merged", "released"].includes(r.outcome) && !classify(r));
   const repeats = ledger.reports(p, since - s.report.dedupeWindowH * 3600_000).filter((x) => x.repeats > 0);
   // Failures: one counter per job and outcome, including repeated runs in an urgent incident. A failure already
@@ -456,7 +462,8 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   // growth changes jobs made and logged (caps, holds, mix): the owner sees them, nothing waits for him
   const decided = [...new Set(runs.flatMap((r) => growthDecisions(r.summary)))];
   // findings the daily security scan saw first since the last digest (precheck report, no agent needed)
-  const security = digestLines(s.stateDir, p, since);
+  // the lever line first: the digest's caps never cut it
+  const security = [...unboxedLines(s.stateDir, p, since), ...digestLines(s.stateDir, p, since)];
   // real-signal rule (`autopilot.md` rule 18): issues that reached the fix-run cap, and fixes or asks of jobs that act
   // on no real signal, which the follow-up job hands here instead of to an agent session
   const capped = cappedSince(s.stateDir, p, since).map((c) => `${c.id} ${one(c.title, 50)}`);
@@ -470,6 +477,11 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   const held = runs
     .filter((r) => r.detail.startsWith("held: decision deny"))
     .map((r) => `${r.job} ${one(r.detail.replace(/^held: decision deny \w+: /, ""), 70)}`);
+  // held PRs the follow-up closed since (rule 19): one count, no person was asked
+  const heldClosed = listed.filter(
+    (r) =>
+      r.run_id.endsWith(".closed") && (r.ended_at ?? 0) > since && r.summary.startsWith("held PR closed automatically"),
+  ).length;
   // listed whenever there is a digest; a new failure in the streak alone is worth one (never the same one twice)
   const streak = releaseStreak(ledger, s, now);
   // the advisor's weekly use (standard `product-decisions.md` rule 8): Monday's digest only, when it was used
@@ -524,6 +536,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     ...security,
     handed.length ? `${t(s, "handed")}: ${join3(handed, "; ")}` : "",
     held.length ? `${t(s, "security")} ×${held.length}: ${join3(held, "; ")}` : "",
+    heldClosed ? `${t(s, "security")}: ${heldClosed} held PR(s) closed automatically` : "",
     hardware.length ? `${t(s, "hardware_checks")}: ${join3(hardware, "; ")}` : "",
     fyi.length ? `${t(s, "owner_fyi")}: ${join3(fyi, "; ")}` : "",
     over.length
@@ -562,6 +575,84 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   return { sent: true, text };
 }
 
+const median = (xs: number[]): number | null => {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? (v[m] as number) : ((v[m - 1] as number) + (v[m] as number)) / 2;
+};
+
+export interface Speed {
+  /** start of a run to its change merged or released, minutes (runs that shipped) */
+  leadP50Min: number | null;
+  /** runs whose PR the decision layer held, % of runs that opened or shipped a PR */
+  heldPct: number | null;
+  /** the gate phase of a run, seconds */
+  gateP50S: number | null;
+  runs: number;
+}
+
+/** Delivery speed of every product in this ledger over [from, to): the numbers the weekly speed line compares. */
+export function speedOf(ledger: Ledger, from: number, to: number): Speed {
+  const runs = ledger
+    .listRuns(from, 20_000)
+    .filter((r) => r.started_at < to && !r.run_id.includes(".") && !["adhoc", "decision"].includes(r.kind));
+  const shipped = runs.filter((r) => ["merged", "released"].includes(r.outcome) && r.ended_at);
+  const withPr = runs.filter((r) => r.pr_url);
+  const held = withPr.filter((r) => /^held\b/.test(r.detail)).length;
+  const lead = median(shipped.map((r) => ((r.ended_at as number) - r.started_at) / 60_000));
+  const gate = median(runs.map((r) => r.phases.gate).filter((g): g is number => typeof g === "number"));
+  return {
+    leadP50Min: lead === null ? null : Math.round(lead),
+    heldPct: withPr.length ? Math.round((100 * held) / withPr.length) : null,
+    gateP50S: gate === null ? null : Math.round(gate),
+    runs: runs.length,
+  };
+}
+
+/**
+ * One line: this week's lead time p50, held % and gate p50 against the week before. `slower` when lead time or gate
+ * p50 grew by more than a fifth or held % by more than 5 points: a safety or quality change that costs delivery speed
+ * says why (a `speed:` note) instead of being found later.
+ */
+export function speedLine(ledger: Ledger, s: Settings, now: number): { text: string; slower: boolean } {
+  const week = 7 * 86400_000;
+  const cur = speedOf(ledger, now - week, now);
+  const prev = speedOf(ledger, now - 2 * week, now - week);
+  const worse = (a: number | null, b: number | null) => a !== null && b !== null && b > 0 && a > b * 1.2;
+  const slower =
+    worse(cur.leadP50Min, prev.leadP50Min) ||
+    worse(cur.gateP50S, prev.gateP50S) ||
+    (cur.heldPct ?? 0) > (prev.heldPct ?? 0) + 5;
+  const v = (x: number | null, unit: string) => (x === null ? "-" : `${x}${unit}`);
+  const text = one(
+    `${t(s, "speed_week")}${slower ? ` · ${t(s, "slower")}` : ""}: lead p50 ${v(cur.leadP50Min, "m")} (${v(prev.leadP50Min, "m")}), held ${v(cur.heldPct, "%")} (${v(prev.heldPct, "%")}), gate p50 ${v(cur.gateP50S, "s")} (${v(prev.gateP50S, "s")}), ${cur.runs} ${t(s, "runs")} (${prev.runs})`,
+    200,
+  );
+  return { text, slower };
+}
+
+/** The weekly speed line as its own fleet report (`autopilot report speed`), at most once in 6 days. */
+export async function speedReport(
+  ledger: Ledger,
+  s: Settings,
+  io: ReportIo = {},
+): Promise<{ sent: boolean; text: string }> {
+  const now = io.now ?? Date.now();
+  const key = "fleet|speed";
+  const { text, slower } = speedLine(ledger, s, now);
+  if (ledger.lastReport(key, now - 6 * 86400_000)) return { sent: false, text };
+  const row = {
+    id: `speed:${now}`,
+    product: "fleet",
+    job: "speed",
+    key,
+    severity: (slower ? "failed" : "ok") as Severity,
+  };
+  await post(ledger, s, { ...row, text: `[fleet] ${text}`, created_at: now, sent_at: null, repeats: 0 }, io);
+  return { sent: true, text };
+}
+
 /** Optional fleet digest: one line per product that had something, the quiet ones on one line. Last 24 h. */
 export async function fleetDigest(
   ledger: Ledger,
@@ -584,7 +675,9 @@ export async function fleetDigest(
       (r) => !["ok", "running"].includes(r.status) && !waitsForOwner(r) && !closed.has(r.run_id),
     ).length;
     const needs = mine.filter(
-      (r) => !closed.has(r.run_id) && (waitsForOwner(r) || (r.outcome === "pr_open" && !r.handoff)),
+      (r) =>
+        !closed.has(r.run_id) &&
+        (waitsForOwner(r) || (r.outcome === "pr_open" && !r.handoff && !/^held\b/.test(r.detail))),
     ).length;
     const shipped = mine.filter((r) => ["merged", "released"].includes(r.outcome)).length;
     if (!failed && !needs && !shipped) {
@@ -599,6 +692,8 @@ export async function fleetDigest(
   const cost = runs.reduce((sum, r) => sum + r.cost_usd, 0);
   const head = `[fleet] ${t(s, "daily")} · ${worst}: ${products.length} ${t(s, "products")}, ${runs.length} ${t(s, "runs")}, $${cost.toFixed(2)}`;
   if (quiet.length) lines.push(one(`${t(s, "quiet")}: ${quiet.join(", ")}`, 200));
+  // Monday: the week's delivery speed against the week before (standard `security.md`: safety never silently costs speed)
+  if (new Date(now).getUTCDay() === 1) lines.unshift(speedLine(ledger, s, now).text);
   const text = cap([head, ...lines].join("\n"), 1500, 40);
   const row = { id: `fleet:${now}`, product: "fleet", job: t(s, "daily"), key: "fleet|daily", severity: worst, text };
   await post(ledger, s, { ...row, created_at: now, sent_at: null, repeats: 0 }, io);

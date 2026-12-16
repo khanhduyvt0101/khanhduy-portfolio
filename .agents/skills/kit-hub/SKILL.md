@@ -51,6 +51,17 @@ company has and do not add pushes to it.
 6. Prove it: sign in by magic link from a phone and a desktop; open every page; stop one service and see its
    numbers turn to "missing since <time>" while the other pages still load.
 
+## What is red right now (agents): `hub-status`
+
+Run `bun server/src/status-cli.ts --env-file <service env file> --db <hub db> [--history <db>] [--json] [--all]` from
+the release the service runs (`services/hub`; script `bun run status`; a host installs it as `hub-status`). It prints
+every item the fleet badges count, one line each: tab, product, item, reason, since, link (`--json`: badges, items,
+grey "being handled" items, failed reads). It runs that release's own `createApp` in-process on a read-only snapshot
+of the db (fetch cache, self-heal state) with the service's env minus every setting that makes the Hub act
+(`SIDE_EFFECT_ENV`): no HTTP, so no login bypass, and exactly the page's rules. Counts always equal the badges (the
+page's own lines when the enrichment differs). Exit 0 all green, 1 items, 2 read failed. Then fix each item at its
+cause; grey items (a self-heal fixer is on them) are not counted.
+
 ## What each page reads
 
 The switcher on top of the sidebar picks All apps (default: fleet line + one card per product) or one product;
@@ -64,7 +75,10 @@ badge is its page's own `attention`, read from the same query entry the page ren
 person, from ONE function per page in `server/src/page-attention.ts`. Never give an item a rule of its own and never
 count something the page does not list; a failed read is a "missing since" note, an item only after 15 min. Every
 counted item is one row (`data-attention-row`) on the page: its own list (Health "Down now", Builds "Needs
-attention", Overview's flagged cards) or the header's list of the rest. Judge freshness (a machine "stopped
+attention") or the header's list of the rest. One incident = one place: an item has ONE owning page (Health: monitors,
+scheduled jobs, machines, source outages; Autopilot: jobs; Costs: approvals; Builds: buildq issues; Errors: failed autopilot fixes and urgent issues nobody took for 1 h); the Overview owns
+nothing (its "Needs you" sums the owning badges), products carry no status mark, monitors refused by the checked site
+under one check name are one item, and an item a self-heal fixer works on is grey "being handled", not counted. Judge freshness (a machine "stopped
 reporting") at the time its data was read, never against now for last good data kept while a read fails. A new page that can say `needs attention` gets its function, its procedure (contract + router + resolver), its
 `NAV_PROCEDURES` entry, `attention={...}` on its header and a row in the client attention contract test (`docs/standards/hub.md` rule 15).
 

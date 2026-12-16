@@ -130,6 +130,13 @@ export const COMMANDS: CommandSpec[] = [
     options: [flag("--write", "notice: write the blocks instead of only checking them")],
   },
   {
+    name: "release",
+    usage: "kit release keys | verify <unpacked kit folder>",
+    summary:
+      "Release signatures (standard crypto.md): keys = fingerprints of the Ed25519 + ML-DSA-65 release keys pinned in this CLI (empty = releases are not checked); verify = check an unpacked download before running anything from it, with THIS CLI's keys (exit 15 not a signed release of this kit). kit update and --kit sources are checked the same way",
+    options: [],
+  },
+  {
     name: "feedback",
     usage:
       "kit feedback send --kind bug|feature|question|other --title <text> [--body <text> | stdin] [--attach-doctor] | list | flush",

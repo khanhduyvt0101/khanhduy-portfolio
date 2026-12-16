@@ -1,0 +1,108 @@
+{
+  "from": "0.2.17",
+  "to": "0.2.18",
+  "changes": [
+    {
+      "id": "0.2.0-backup-seal-through-store",
+      "title": "Backups encrypted by the job seal through the store's seal step (pinned PQ age), listed in host-security backups",
+      "class": "platform",
+      "modules": [],
+      "platforms": [],
+      "intent": "crypto.md rule 3 and host-operations.md rule 7: a backup job that encrypts before the ship command pipes through the store's own seal step (`<store> seal <file>`: the pinned age and the store's recipients, so the restore test opens it on the host), never a bare `age` from PATH, and lists the backup in the host-security `backups` config with `pq: true` + `maxAgeH`. In a product: replace `age -R <recipient>` in backup scripts with the platform store's seal command and add the backup glob to the host's host-security config.",
+      "why": "Two product backup jobs piped into the distro age 1.1 after the owner's backup recipient became post-quantum: the first run failed with a missing plugin, and only a manual run noticed it before the nightly window; nothing in --check listed those backups.",
+      "verify": ["grep -n 'seal' docs/standards/crypto.md docs/standards/host-operations.md"],
+      "risk": "low",
+      "touches": {
+        "db": false,
+        "env": false,
+        "secrets": false
+      },
+      "optIn": false,
+      "release": "0.2.0",
+      "action": "agent",
+      "note": "scaffold code is never synced; apply the intent where it makes sense"
+    },
+    {
+      "id": "0.2.0-host-security-rotate-followup",
+      "title": "rotate: a rotated leak is one auto-fixed line (no LIVE finding); manual entries' drift is no daily item; one-off containers can be ignored",
+      "class": "platform",
+      "modules": [],
+      "platforms": [],
+      "intent": "The security precheck drops the git finding of a secret it just rotated and writes one auto-fixed line that starts with where it was found (the digest cut at 90 characters kept only the evidence). `--check` lists `rotate.<name>` only for automatic entries (a manual entry's leak reaches a person anyway). `rotate.sweep.ignore` also matches `container:<name>` (e.g. compose `run` one-offs).",
+      "why": "First live proof: the digest showed the rotated value as a new LIVE finding next to the auto-fixed line, and blue/green or one-off containers of manual entries made a failing host item every day.",
+      "verify": ["bun test test/host-security-rotate.test.ts core/autopilot/security.test.ts"],
+      "risk": "low",
+      "touches": {
+        "db": false,
+        "env": false,
+        "secrets": false
+      },
+      "optIn": false,
+      "release": "0.2.0",
+      "action": "agent",
+      "note": "scaffold code is never synced; apply the intent where it makes sense"
+    },
+    {
+      "id": "0.2.0-host-security-secret-rotate",
+      "title": "host-security: `rotate` registry rotates the secrets a host issues itself; the daily security job rotates a leaked one without a person",
+      "class": "platform",
+      "modules": [],
+      "platforms": [],
+      "intent": "New `install.sh rotate list|check|run <name> [--dry-run]|leaks` in the host-security module (src/rotate.ts, site config section `rotate`). Each entry names how a new value is issued (random; a second Watch API token with the old one's scope; a second Forgejo user token), its source, every place (files: every occurrence replaced in place keeping mode/owner; a store's get/set commands, value on stdin; Cloudflare Worker secrets; sha256 hash lists of an issuer), the reloads (each may wait for a ready URL and prove a unit/container now holds the new value) and a verify request (bearer, Forgejo token, or a signed Cashbook client call, where 400 = signed and accepted). A run refuses before changing anything when a place drifted or the host holds a copy outside the entry (`sweep`); hash-list, Watch and Forgejo issuers keep old and new valid together; any failure before the revoke puts every place back. The old value is then revoked and must be refused, and is replaced by `[REDACTED-<NAME>]` in transcripts (`redact`: sqlite columns, files); the live-secret hashes are refreshed. Values are never printed or logged (log.jsonl keeps 12-hex hash prefixes). The daily `security` precheck hands the hashes of live leaks to `KIT_SECURITY_ROTATE`: a rotated one becomes one auto-fixed digest line with the evidence; the rest stay urgent with the step the command names (vendorSteps). secrets.md rule 10. `leaks` rotates an entry alone only after one real run proved it on the host, at most once in 7 days (a returning leak goes to a person), and stops a batch at the first failure; holds checks run before the revoke; a rollback re-verifies the old value. The daily hash timer adds each entry's hash (`rotate:<name>`) to the live-secret file and writes `rotate check` for `--check`.",
+      "why": "Leaked live secrets were urgent-only because no rotation script existed; two of a fleet's own secrets were rotated by hand in one day, each needing an hour of consumer hunting. The owner wants security findings fixed automatically and to hear only what needs a person.",
+      "verify": ["bun test test/host-security-rotate.test.ts core/autopilot/security.test.ts"],
+      "risk": "medium",
+      "touches": {
+        "db": false,
+        "env": false,
+        "secrets": false
+      },
+      "optIn": true,
+      "release": "0.2.0",
+      "action": "optional",
+      "note": "opt-in: kit add platform <id>"
+    },
+    {
+      "id": "0.2.0-rotate-propagation-wait",
+      "title": "rotate: wait up to 20 s for an issuer behind an edge network to answer with the new state",
+      "class": "platform",
+      "modules": [],
+      "platforms": [],
+      "intent": "The verify requests after a write (new accepted, old refused, rollback: old works again) ask again every second until the expected answer, at most 20 s, then report the last answer.",
+      "why": "Cloudflare Worker secrets reach every edge a few seconds after the write: a rotation saw the new value refused right after the write and rolled back, and the rollback check then saw the old value refused for the same reason, although both places were consistent seconds later.",
+      "verify": ["bun test test/host-security-rotate.test.ts"],
+      "risk": "low",
+      "touches": {
+        "db": false,
+        "env": false,
+        "secrets": false
+      },
+      "optIn": false,
+      "release": "0.2.0",
+      "action": "agent",
+      "note": "scaffold code is never synced; apply the intent where it makes sense"
+    },
+    {
+      "id": "0.2.0-web-explicit-deploy-account",
+      "title": "Allow web deploy checks to require a pinned Cloudflare account",
+      "class": "platform",
+      "modules": [],
+      "platforms": ["web"],
+      "intent": "Set KIT_REQUIRE_CLOUDFLARE_ACCOUNT_ID=1 to require an explicit account before a real or dry-run deployment. Use account_id in the Worker config or CLOUDFLARE_ACCOUNT_ID. The preflight does not contact Cloudflare.",
+      "why": "Wrangler can refuse to select an account non-interactively when credentials cover multiple accounts; a dry run previously gave no way to detect the missing pin.",
+      "verify": ["bun platforms/web/verify.ts"],
+      "risk": "low",
+      "touches": {
+        "db": false,
+        "env": false,
+        "secrets": false
+      },
+      "optIn": false,
+      "release": "0.2.0",
+      "action": "agent",
+      "note": "scaffold code is never synced; apply the intent where it makes sense"
+    }
+  ],
+  "files": [],
+  "managed": []
+}

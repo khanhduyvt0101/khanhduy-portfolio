@@ -42,6 +42,16 @@ test("blog prompt: a blog run names the image command or the no-command fallback
   const prompt = buildPrompt(on, blog, parts);
   expect(prompt).toContain("- blog image command: `acme-images` (usage: `acme-images --help`");
   expect(buildPrompt(on, bugfix, parts)).not.toContain("blog image command");
+  // a boxed run never gets the command: it writes a brief the runner makes the images from (rule 10)
+  expect(buildPrompt(on, blog, { ...parts, boxed: true })).toContain("- blog images: none in a boxed run");
+  const dirs = { autopilot: { ...raw.autopilot, blog: { imageDirs: ["site/content/blog/"] } } };
+  const boxed = buildPrompt(resolveSettings(dirs as never, dir, { ...env, KIT_BLOG_IMAGE_CMD: "acme-images" }), blog, {
+    ...parts,
+    boxed: true,
+  });
+  expect(boxed).toContain("made by the RUNNER");
+  expect(boxed).toContain("`site/content/blog/`");
+  expect(boxed).not.toContain("acme-images");
 });
 
 test("blog template: keyword queue first with fallback, refresh before new, images through the host command", () => {

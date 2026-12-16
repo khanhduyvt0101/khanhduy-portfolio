@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type FindingKind = "secret" | "log-secret" | "vuln" | "host" | "tool";
+export type FindingKind = "secret" | "log-secret" | "vuln" | "host" | "tool" | "image" | "fixed";
 
 export interface Finding {
   kind: FindingKind;
@@ -16,10 +16,21 @@ export interface Finding {
   fp: string;
   /** One redacted line for people and the agent. */
   text: string;
-  /** vuln only: a same major.minor fix exists (the one change the job applies on its own). */
-  patch?: { name: string; from: string; to: string; source: string };
+  /** vuln only: a fix the job applies on its own: same major.minor, or (`minor`) same major for High/Critical. */
+  patch?: { name: string; from: string; to: string; source: string; minor?: true };
   /** secret only: the value equals a live secret of this host (hash match). */
   live?: boolean;
+  /** image only: a running image of this product with fixable High/Critical packages (`images.ts`); `capped` = the
+   * agent already had its sessions for this fix set this week (the line stays, the agent leaves it). */
+  image?: {
+    ref: string;
+    services: string[];
+    packages: { name: string; from: string; to: string; type: string; severity: string; id: string }[];
+    more: number;
+    capped?: boolean;
+  };
+  /** Kept out of the digest (another line already says it, e.g. the host part lists every image package). */
+  quiet?: boolean;
 }
 
 export interface SecurityState {
@@ -27,6 +38,8 @@ export interface SecurityState {
   logsSince?: number;
   seen: Record<string, number>;
   attempts: Record<string, number[]>;
+  /** First time each minor fix target (lockfile|package|from|to) was offered: the 72 h hold counts from it. */
+  fixSeen?: Record<string, number>;
 }
 
 export interface SecurityReport {
@@ -66,6 +79,10 @@ export function readReport(stateDir: string, product: string): SecurityReport | 
   return readJson<SecurityReport | null>(join(securityDir(stateDir, product), "report.json"), null);
 }
 
+/** Scanner text and file paths are data: a newline or control character must never start a second report row. */
+const oneLine = (t: string) =>
+  [...t].map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? "_" : ch)).join("");
+
 export function writeReport(stateDir: string, product: string, r: SecurityReport) {
   const dir = securityDir(stateDir, product);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -73,12 +90,19 @@ export function writeReport(stateDir: string, product: string, r: SecurityReport
   const md = [
     `# Security scan ${new Date(r.at).toISOString()} (${product})`,
     "",
-    "Values are never shown. `patch` lines are the only changes this job applies itself.",
+    "Values are never shown. `patch` and `image fix` lines are the only changes this job applies itself; `fixed` lines were already put back by the host.",
     "",
-    ...r.findings.map(
-      (f) =>
-        `- [${f.kind}${f.patch ? " patch" : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${f.text}`,
-    ),
+    ...r.findings.flatMap((f) => {
+      const fix = f.image && !f.image.capped;
+      const head = `- [${f.kind}${f.patch ? (f.patch.minor ? " patch minor" : " patch") : ""}${fix ? " fix" : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${oneLine(f.text)}`;
+      if (!f.image) return [head];
+      return [
+        head,
+        `  - services: ${f.image.services.join(", ") || "(none named)"}`,
+        ...f.image.packages.map((p) => `  - ${p.type} ${p.name} ${p.from} -> ${p.to} (${p.severity} ${p.id})`),
+        ...(f.image.more ? [`  - (+${f.image.more} more packages)`] : []),
+      ];
+    }),
     ...(r.notes.length ? ["", "Notes:", ...r.notes.map((n) => `- ${n}`)] : []),
     "",
   ];
@@ -89,9 +113,16 @@ export function writeReport(stateDir: string, product: string, r: SecurityReport
 export function digestLines(stateDir: string, product: string, since: number): string[] {
   const r = readReport(stateDir, product);
   if (!r) return [];
-  const fresh = r.findings.filter((f) => f.firstSeen > since);
-  if (!fresh.length) return [];
-  const shown = fresh.slice(0, 3).map((f) => f.text.slice(0, 90));
-  const more = fresh.length > 3 ? ` (+${fresh.length - 3} more)` : "";
-  return [`security: ${fresh.length} new finding(s): ${shown.join("; ")}${more}`];
+  const all = r.findings.filter((f) => f.firstSeen > since && !f.quiet);
+  const line = (head: string, xs: typeof all) =>
+    `${head}: ${xs
+      .slice(0, 3)
+      .map((f) => f.text.slice(0, 90))
+      .join("; ")}${xs.length > 3 ? ` (+${xs.length - 3} more)` : ""}`;
+  const fixed = all.filter((f) => f.kind === "fixed");
+  const fresh = all.filter((f) => f.kind !== "fixed");
+  return [
+    ...(fresh.length ? [line(`security: ${fresh.length} new finding(s)`, fresh)] : []),
+    ...(fixed.length ? [line(`security: auto-fixed ${fixed.length}`, fixed)] : []),
+  ];
 }

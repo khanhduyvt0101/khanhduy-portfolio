@@ -156,3 +156,23 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     `support-chat:csp`; desk URL from `supportDesk` in kit.config.ts (travels with the repo; KIT_SUPPORT_DESK_URL overrides on one host);
     a policy a build script renders from values is checked on its output: `supportDeskRender: "<cmd writing {out}/_headers>"`); on a live site the launcher covers nothing on the key
     pages at desktop and phone widths and a test message reaches the inbox.
+
+14. A user's own purchase is checked by the system, never taken from the chat. A money question about the user's
+    OWN purchase (a double charge, a refund, "did my payment go through?") on a product with `selfServe` in the
+    responder config does not go to the owner as a claim: the responder sends a one-time 6-digit code to the address
+    the payment provider holds for the account the user names (an address typed in the chat only selects the
+    account, it never receives anything the provider does not hold), with the same chat answer whether or not an
+    account exists. After the code, the user sees their purchases through fixed templates (date, amount, card brand
+    and last 4; never in a model prompt or a research run). Only an exact duplicate charge (same email, card, amount,
+    currency and purchased object, minutes apart, both untouched) of a product in `auto` mode, under its per-currency
+    cap and daily budget, with no refund, dispute or flag in the account's history or the conversation, is refunded
+    by itself, after a second code whose mail names that refund; the claim is written before the provider call and
+    never repeated by itself. Every other verified money ask is ONE owner decision with the verified facts, the
+    reason it was not automatic and a signed one-tap refund link; an unverified claim never reaches the owner (a
+    digest count only). Store-billed products answer with the store's own refund page. Codes and links use
+    symmetric primitives only (HMAC-SHA384/HKDF-SHA384 codes, HMAC-SHA256 links); the provider command runs with only
+    the product's support key.
+    Why: refund claims in chat are the classic social-engineering path (fake duplicate claims, prompt injection,
+    refunds to another card), and the owner was asked to judge claims nobody had checked.
+    Check: `bun test services/support-chat/test/selfserve.test.ts` (incl. the `money` red-team list in
+    `test/attack-suite.json`).

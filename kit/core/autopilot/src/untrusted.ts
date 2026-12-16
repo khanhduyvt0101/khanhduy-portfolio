@@ -23,6 +23,47 @@ export const UNTRUSTED_KINDS: ReadonlySet<string> = new Set(JOB_KINDS.filter((ki
 const CODE = "{ts,tsx,js,jsx,mjs,cjs,mts,cts,py,go,rs,swift,kt,kts,java,rb,php,cs,dart,vue,svelte,astro,ex,exs}";
 
 /**
+ * Protected paths whose changes are HELD on the PR, never dropped (`trust/trim.ts`, security.md rule 18): what
+ * changes meaning at runtime while the rest still passes the gate (deploy/runtime config, environment files) and app
+ * code where an injected change does the most harm (auth, payment, permissions, data schema), where dropping would
+ * drop the fix itself. The changes of every other protected path are dropped from an untrusted run's branch.
+ */
+export const HELD_CONFIG_PATHS: readonly string[] = [
+  "**/wrangler.toml",
+  "**/wrangler.json",
+  "**/wrangler.jsonc",
+  "**/Dockerfile*",
+  "**/docker-compose*.y*ml",
+  "**/compose*.y*ml",
+  "**/_headers",
+  "**/_redirects",
+  "**/.well-known/**",
+  "**/.env*",
+];
+
+/** Sensitive app code (held); test files never match these name-based globs (a test cannot ship an auth change). */
+export const SENSITIVE_CODE_PATHS: readonly string[] = [
+  "**/auth/**",
+  `**/*auth*.${CODE}`,
+  `**/*login*.${CODE}`,
+  `**/*session*.${CODE}`,
+  `**/*permission*.${CODE}`,
+  `**/*middleware*.${CODE}`,
+  "**/payment*/**",
+  `**/*payment*.${CODE}`,
+  "**/billing/**",
+  `**/*billing*.${CODE}`,
+  "**/stripe/**",
+  `**/*stripe*.${CODE}`,
+  "**/checkout/**",
+  `**/*checkout*.${CODE}`,
+  `**/*subscription*.${CODE}`,
+  `**/*webhook*.${CODE}`,
+  "**/migrations/**",
+  "**/*.sql",
+];
+
+/**
  * Paths a run fed by outsiders may change only through its PR (globs, repo-relative, matched case-insensitively).
  * They cover what runs at install, build, test, hook, CI or deploy time without being app code, plus agent
  * instructions, secrets, dependencies and auth/payment code. App code and its tests are NOT listed: they run at the
@@ -108,12 +149,6 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   "deploy/**",
   "infra/**",
   "**/fastlane/**",
-  "**/wrangler.toml",
-  "**/wrangler.json",
-  "**/wrangler.jsonc",
-  "**/Dockerfile*",
-  "**/docker-compose*.y*ml",
-  "**/compose*.y*ml",
   "**/fly.toml",
   "**/vercel.json",
   "**/netlify.toml",
@@ -121,9 +156,6 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   "**/*.timer",
   "**/*.tf",
   "**/Caddyfile",
-  "**/_headers",
-  "**/_redirects",
-  "**/.well-known/**",
   // native build files (Xcode, Gradle, CocoaPods, SwiftPM)
   "**/*.pbxproj",
   "**/*.xcscheme",
@@ -136,7 +168,6 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   "**/gradlew*",
   "**/gradle.properties",
   // secrets and environment
-  "**/.env*",
   "**/*.pem",
   "**/*.key",
   "**/*.p12",
@@ -175,25 +206,8 @@ export const DEFAULT_PROTECTED_PATHS: readonly string[] = [
   "**/.agents/**",
   "autopilot/**",
   "docs/standards/**",
-  // auth, payment, permissions, data schema (code only)
-  "**/auth/**",
-  `**/*auth*.${CODE}`,
-  `**/*login*.${CODE}`,
-  `**/*session*.${CODE}`,
-  `**/*permission*.${CODE}`,
-  `**/*middleware*.${CODE}`,
-  "**/payment*/**",
-  `**/*payment*.${CODE}`,
-  "**/billing/**",
-  `**/*billing*.${CODE}`,
-  "**/stripe/**",
-  `**/*stripe*.${CODE}`,
-  "**/checkout/**",
-  `**/*checkout*.${CODE}`,
-  `**/*subscription*.${CODE}`,
-  `**/*webhook*.${CODE}`,
-  "**/migrations/**",
-  "**/*.sql",
+  ...HELD_CONFIG_PATHS,
+  ...SENSITIVE_CODE_PATHS,
 ];
 
 /** The protected paths of a job: its own list (`protectedPaths`, [] = none), else the default for untrusted inputs. */
@@ -206,11 +220,30 @@ export function protectedPathsOf(job: {
   return readsUntrusted(job) ? DEFAULT_PROTECTED_PATHS : [];
 }
 
-/** Changed files that match a protected glob (case-insensitive). */
+/**
+ * A test file by its NAME (`x.test.ts`, `x.spec.js`, `x_test.go`, `test_x.py`, `FooTests.swift`, `FooTest.kt`), never
+ * by its folder alone: a file-based router serves `pages/test/login.ts` as a page.
+ */
+export const isTestFile = (f: string): boolean =>
+  /\.(test|spec)\.[a-z0-9]+$/i.test(f) ||
+  /_test\.(go|py|rb|exs?)$/.test(f) ||
+  /(^|\/)test_[^/]+\.py$/.test(f) ||
+  /[a-z0-9]Tests?\.(swift|kt|kts|java|cs)$/.test(f);
+
+/** The name-based sensitive-code globs (`*auth*.<code>` ...): a test file never matches them. */
+const BY_NAME = new Set(SENSITIVE_CODE_PATHS.filter((g) => g.endsWith(`.${CODE}`)).map((g) => g.toLowerCase()));
+
+/** Changed files that match a protected glob (case-insensitive; a test file never matches a name-based code glob). */
 export function protectedHits(files: string[], globs: readonly string[]): string[] {
   // both sides lower-case: `GNUmakefile`, `makefile` or `Agents.md` must not slip past a glob written another way
-  const gs = globs.map((g) => new Bun.Glob(g.toLowerCase()));
-  return files.filter((f) => gs.some((g) => g.match(f.toLowerCase())));
+  const gs = globs.map((g) => {
+    const low = g.toLowerCase();
+    return { glob: new Bun.Glob(low), code: BY_NAME.has(low) };
+  });
+  return files.filter((f) => {
+    const low = f.toLowerCase();
+    return gs.some((g) => g.glob.match(low) && !(g.code && isTestFile(f)));
+  });
 }
 
 /**

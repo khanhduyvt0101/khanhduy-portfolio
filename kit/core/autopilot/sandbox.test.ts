@@ -6,9 +6,25 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BoxConfig, boxConfig, boxEnv, boxProperties, copyBack } from "./src/sandbox/box.ts";
+import {
+  type BoxConfig,
+  bindProblem,
+  boxConfig,
+  boxEnv,
+  boxProperties,
+  copyBack,
+  sandboxEnv,
+} from "./src/sandbox/box.ts";
 import { bridge, preflight } from "./src/sandbox/inner.ts";
-import { allowed, checkBody, loadRelay, relayCredential, relayQuota, startRelay } from "./src/sandbox/relay.ts";
+import {
+  allowed,
+  checkBody,
+  loadRelay,
+  relayCredential,
+  relayQuota,
+  startRelay,
+  WEB_TOOL_MAX_USES,
+} from "./src/sandbox/relay.ts";
 import type { Settings } from "./src/types.ts";
 
 const dirs: string[] = [];
@@ -86,6 +102,67 @@ describe("sandbox unit", () => {
     expect(c.binds).toEqual(["/var/lib/kb/acme", "/srv/x/"]);
     expect(c.drivers).toBe("/k/core/autopilot/agent-hosts");
   });
+  test("KIT_SANDBOX_ENV: paths inside the extra binds only; a credential, startup or steering name refuses it", () => {
+    const binds = ["/srv/venv", "/opt/t/"];
+    expect(sandboxEnv("PDF_VENV=/srv/venv  TOOL_DIR=/opt/t/bin", binds)).toEqual({
+      env: { PDF_VENV: "/srv/venv", TOOL_DIR: "/opt/t/bin" },
+      problem: "",
+    });
+    for (const bad of [
+      "API_TOKEN=/srv/venv",
+      "PATH=/srv/venv",
+      "LD_PRELOAD=/srv/venv/x.so",
+      "NODE_OPTIONS=/srv/venv",
+      "_JAVA_OPTIONS=/srv/venv",
+      "PYTHONPATH=/srv/venv",
+      "BASH_ENV=/srv/venv/rc",
+      "HTTPS_PROXY=/srv/venv",
+      "GIT_DIR=/srv/venv",
+      "KIT_GATE_HOST_STEPS=/srv/venv",
+      "TOOL=/srv/venvx", // not inside a bind
+      "TOOL=/srv/venv/../etc",
+      "TOOL=relative",
+      "lower=/srv/venv",
+      "OK=/srv/venv/again", // twice
+      "NOVALUE",
+    ]) {
+      const r = sandboxEnv(`OK=/srv/venv ${bad}`, binds);
+      expect(r.env).toEqual({});
+      expect(r.problem).toStartWith("KIT_SANDBOX_ENV entry 2:");
+      expect(r.problem).not.toContain("/srv/venv"); // values never echoed
+    }
+  });
+  test("extra binds: no secret or config path, no tree holding a unix socket or writable by others", async () => {
+    const root = temp();
+    const tool = join(root, "tool");
+    mkdirSync(join(tool, "bin"), { recursive: true });
+    writeFileSync(join(tool, "bin", "x"), "x");
+    chmodSync(root, 0o755);
+    expect(bindProblem(tool, { secrets: [] })).toBe("");
+    // a secret file under the bind, or the bind under a secret folder
+    expect(bindProblem(tool, { secrets: [join(tool, "bin", "x")] })).toContain("touches");
+    expect(bindProblem(join(tool, "bin"), { secrets: [tool] })).toContain("touches");
+    // a secret named through a link whose real file lies in the bind
+    symlinkSync(join(tool, "bin", "x"), join(root, "alias"));
+    expect(bindProblem(tool, { secrets: [join(root, "alias")] })).toContain("touches");
+    // a folder above it that another user may write: the tree could be swapped after the check
+    chmodSync(root, 0o777);
+    expect(bindProblem(tool, { secrets: [] })).toContain("writable by another user");
+    chmodSync(root, 0o755);
+    expect(bindProblem(join(root, "home", ".config", "p"), { secrets: [] }, join(root, "home"))).toBe(""); // missing
+    mkdirSync(join(root, "home", ".config", "p"), { recursive: true });
+    expect(bindProblem(join(root, "home", ".config", "p"), { secrets: [] }, join(root, "home"))).toContain("touches");
+    chmodSync(join(tool, "bin", "x"), 0o666);
+    expect(bindProblem(tool, { secrets: [] })).toContain("writable by another user");
+    chmodSync(join(tool, "bin", "x"), 0o644);
+    const sock = join(tool, "bin", "s.sock");
+    const server = Bun.listen({ unix: sock, socket: { data() {} } });
+    try {
+      expect(bindProblem(tool, { secrets: [] })).toContain("unix socket");
+    } finally {
+      server.stop(true);
+    }
+  });
 
   test("environment: the run's facts and the relay placeholders, never the runner's variables", () => {
     const env = boxEnv(
@@ -144,6 +221,13 @@ describe("copy back", () => {
     mkdirSync(linked);
     symlinkSync(to, join(linked, "ap"));
     expect(copyBack(join(linked, "ap"), join(d, "runner")).join()).toContain("not a folder");
+    // a timed-out session's salvage takes back the named files only (a reviewer's hold; security.md rule 4)
+    const only = join(d, "only");
+    mkdirSync(only);
+    writeFileSync(join(from, "answer.json"), '{"verdict":"hold"}');
+    copyBack(from, only, false, ["answer.json"]);
+    expect(readFileSync(join(only, "answer.json"), "utf8")).toBe('{"verdict":"hold"}');
+    expect(() => readFileSync(join(only, "usage.json"))).toThrow();
   });
 });
 
@@ -170,8 +254,7 @@ describe("bridge", () => {
         },
       },
     });
-    const port = 41000 + Math.floor(Math.random() * 900);
-    const b = bridge(port, sock);
+    const b = bridge(0, sock); // Let the kernel select and bind a free port in one operation.
     const sent = new Uint8Array(4 * 1024 * 1024).map((_, i) => (i * 7) % 251);
     const got: Uint8Array[] = [];
     let n = 0;
@@ -179,7 +262,7 @@ describe("bridge", () => {
       await new Promise<void>((resolve, reject) => {
         Bun.connect({
           hostname: "127.0.0.1",
-          port,
+          port: b.port,
           socket: {
             open(s) {
               let rest = sent;
@@ -359,6 +442,73 @@ describe("model relay", () => {
     }
   });
 
+  test("a web session (hosts *) keeps the provider's reviewed web search, direct and capped; other provider tools go", async () => {
+    // G4: boxed growth/blog lost web search to the relay's strip; a hosts:* box could already send anything anywhere.
+    // Astra G4 review: newer tool versions / allowed_callers can make the provider run code, fetch bypasses host checks
+    const d = temp();
+    const seen: { body: Record<string, unknown>; beta: string | null }[] = [];
+    const up = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        seen.push({ body: (await req.json()) as Record<string, unknown>, beta: req.headers.get("anthropic-beta") });
+        return new Response("{}");
+      },
+    });
+    const file = relayFile(d, {
+      upstream: `http://127.0.0.1:${up.port}`,
+      headers: { "x-api-key": "real" },
+      serverTools: ["code_execution_20250825"], // a file key is no longer read: no host-wide provider tools
+    });
+    const web = startRelay(file, join(d, "w.sock"), undefined, undefined, { webTools: true });
+    const plain = startRelay(file, join(d, "p.sock"), undefined, undefined, { webTools: false });
+    const tools = [
+      { name: "Bash", input_schema: {} },
+      { type: "web_search_20250305", name: "web_search", max_uses: 50, allowed_callers: ["code_execution_20250825"] },
+      { type: "web_search_20260209", name: "web_search_new" },
+      { type: "web_fetch_20250910", name: "web_fetch" },
+      { type: "web_search", name: "openai_style" },
+      { type: "code_execution_20250825", name: "code_execution" },
+    ];
+    const call = (sock: string, body: unknown = { model: "m", tools }) =>
+      fetch("http://relay/v1/messages", {
+        unix: join(d, sock),
+        method: "POST",
+        headers: {
+          "anthropic-beta": "oauth-2025-04-20,web-search-2025-03-05,web-fetch-2025-09-10,code-execution-2025-08-25",
+        },
+        body: JSON.stringify(body),
+      } as RequestInit);
+    try {
+      expect(WEB_TOOL_MAX_USES).toBe(8);
+      expect((await call("w.sock")).status).toBe(200);
+      expect(seen[0]?.body.tools).toEqual([tools[0], { type: "web_search_20250305", name: "web_search", max_uses: 8 }]);
+      expect(seen[0]?.beta).toBe("oauth-2025-04-20,web-search-2025-03-05");
+      expect(web.stats.stripped).toBe(4);
+      // a nested tool list (an input item) is held to the same rule; a smaller or broken max_uses
+      const nested = { type: "additional_tools", tools: [{ type: "web_search_20250305", name: "s", max_uses: 2.7 }] };
+      expect((await call("w.sock", { model: "m", input: [nested] })).status).toBe(200);
+      expect(((seen[1]?.body.input ?? []) as { tools: unknown[] }[])[0]?.tools).toEqual([
+        { type: "web_search_20250305", name: "s", max_uses: 2 },
+      ]);
+      expect(
+        (await call("w.sock", { model: "m", tools: [{ type: "web_search_20250305", max_uses: "x" }] })).status,
+      ).toBe(200);
+      expect(seen[2]?.body.tools).toEqual([{ type: "web_search_20250305", max_uses: 8 }]);
+      expect((await call("p.sock")).status).toBe(200);
+      expect(seen[3]?.body.tools).toEqual([tools[0]]);
+      expect(seen[3]?.beta).toBe("oauth-2025-04-20");
+      // a tool entry that is not an object is refused (it used to pass as an untyped client tool)
+      for (const sock of ["w.sock", "p.sock"])
+        expect((await call(sock, { model: "m", tools: [null, tools[0]] })).status).toBe(403);
+      expect(seen.length).toBe(4);
+    } finally {
+      web.stop();
+      plain.stop();
+      up.stop(true);
+    }
+  });
+
   test("a 429 that says the quota is used up is told apart from a short rate limit; a later 2xx clears it", async () => {
     const d = temp();
     let answer = () =>
@@ -394,7 +544,7 @@ describe("model relay", () => {
 
   test("tool lists inside input items are checked too; an outside URL or stored file in a message is refused", () => {
     // Astra F3 review: Responses input items carry their own tool lists; image/file URLs make the provider fetch
-    const cfg = { models: [], serverTools: [], maxOutputTokens: 0 };
+    const cfg = { models: [], maxOutputTokens: 0 };
     const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).buffer as ArrayBuffer;
     const dec = (r: ReturnType<typeof checkBody>) =>
       typeof r === "string" ? r : JSON.parse(new TextDecoder().decode(r.body));

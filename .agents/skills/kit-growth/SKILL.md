@@ -18,7 +18,13 @@ Help people find the product through channels measured to the sale, and stop the
    the host's image command (editable and regenerable by later runs), pre-publish checklist: `references/blog.md`
    (standard `blog.md`).
    A weekly `keywords` job keeps that queue full for the next week, refresh first (`growth.md` rule 17); set
-   `keywords: { langs, markets, seeds }` in `kit.config.ts`.
+   `keywords: { langs, markets, seeds }` in `kit.config.ts`. Paid keyword data in a boxed run: a relayed
+   `sandbox.services` entry (the runner adds the login and books the cost); the host's `KIT_KEYWORD_DATA_GUIDE` notes
+   name only the company's vendor, tool and books (the Kit adds the boxed rules itself).
+   Growth reads of a boxed job (Search Console, Watch, action log, outreach counts) come from the Kit template
+   `infra/growth-tools/growth-prefetch` as its `sandbox.prefetch` (`--events signed_up,...` adds Watch event counts
+   per first-touch channel and campaign: what an outreach experiment brought); outreach mail goes out through
+   `infra/growth-tools/outreach-send` (`send --json-stdin` = the `outreach` effect's command).
 3. **Launch once.** `references/launch-checklist.md`, after the first deploy.
 4. **Channel table.** The product's `docs/growth.md`: one line per channel with status, cost, 28-day visits /
    sign-ups / sales and a review date. The weekly `growth` job keeps it, decides and applies the stop rules and

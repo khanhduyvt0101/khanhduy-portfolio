@@ -35,12 +35,13 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hostSetting } from "../keywords.ts";
 import type { Exec, Settings } from "../types.ts";
 import { BOX_EGRESS_SOCK } from "./egress.ts";
 import { loadRelay, type Relay, type RelayQuota, relayQuota, startRelay } from "./relay.ts";
+import { BOX_SERVICE_SOCK } from "./services.ts";
 
 export class SandboxUnavailable extends Error {}
 
@@ -72,8 +73,6 @@ const ETC = [
   "/etc/ssl",
   "/etc/ca-certificates",
   "/etc/pki",
-  "/etc/passwd",
-  "/etc/group",
   "/etc/nsswitch.conf",
   "/etc/localtime",
   "/etc/ld.so.cache",
@@ -104,18 +103,134 @@ export interface BoxConfig {
   tmpSize: string;
   /** paths the box must not be able to read (checked inside before the agent starts) */
   secrets: string[];
+  /**
+   * host `KIT_SANDBOX_ENV`: `NAME=value` entries a contained run's GATE phase gets (a toolchain's location, e.g. a
+   * prepared Python venv bound by KIT_SANDBOX_BINDS). Owner/host files only; never a credential; never overrides.
+   */
+  gateEnv?: Record<string, string>;
+  /** why KIT_SANDBOX_ENV was refused ("" = fine): the box does not start (fail closed) */
+  envProblem?: string;
+  /** the runner's home (its `.config`/`.ssh` are never bound) */
+  home?: string;
+}
+
+/**
+ * Names KIT_SANDBOX_ENV may not set: a credential by name, or what steers the box itself, its programs, loaders,
+ * interpreters, proxies or TLS (those would change what runs or where it connects, not just where a toolchain is).
+ */
+const ENV_DENY =
+  /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|KEY|CREDENTIAL|COOKIE|AUTH|DSN|PRIVATE|OPT(ION)?S?$|^(PATH|HOME|TMPDIR|USER|LOGNAME|SHELL|ENV|BASH_ENV|LANG|LC_\w*|LD_\w*|DYLD_\w*|NODE_\w*|NPM_\w*|BUN_\w*|PYTHON\w*|PIP_\w*|RUBY\w*|PERL\w*|JAVA_\w*|OPENSSL_\w*|GIT_\w*|KIT_\w*|SSL_\w*|CURL_\w*|ANTHROPIC_\w*|OPENAI_\w*|CLAUDE_\w*|CODEX_\w*|\w*_PROXY)$/i;
+
+/**
+ * Parse host `KIT_SANDBOX_ENV` (`NAME=value` separated by blanks): each value is an absolute path inside one of the
+ * host's KIT_SANDBOX_BINDS (a toolchain's location, nothing else); any bad entry refuses the whole setting. Problems
+ * name the entry by its position, never its text.
+ */
+export function sandboxEnv(text: string, binds: string[] = []): { env: Record<string, string>; problem: string } {
+  const env: Record<string, string> = {};
+  const inside = (v: string) =>
+    binds.some((b) => v === b.replace(/\/+$/, "") || v.startsWith(`${b.replace(/\/+$/, "")}/`));
+  for (const [i, entry] of text
+    .split(/[ \t]+/)
+    .filter(Boolean)
+    .entries()) {
+    const eq = entry.indexOf("=");
+    const name = eq > 0 ? entry.slice(0, eq) : "";
+    const value = eq > 0 ? entry.slice(eq + 1) : "";
+    const bad = (why: string) => ({ env: {}, problem: `KIT_SANDBOX_ENV entry ${i + 1}: ${why}` });
+    if (!/^[A-Z][A-Z0-9_]*$/.test(name)) return bad("needs NAME=value with an upper-case name");
+    if (ENV_DENY.test(name)) return bad(`${name} may not be set (credential, startup or steering variable)`);
+    if (name in env) return bad(`${name} is set twice`);
+    if (!/^\/[^\0\n\r]*$/.test(value) || value.includes("/../") || value.endsWith("/..") || !inside(value))
+      return bad(`${name} must be an absolute path inside KIT_SANDBOX_BINDS`);
+    env[name] = value;
+  }
+  return { env, problem: "" };
+}
+
+/** Host paths no extra bind may equal, lie under or contain (secrets, kernel/runtime trees, the boxes' own state). */
+const BIND_DENY = ["/proc", "/sys", "/dev", "/run", "/var/run", "/etc/kit", STATE_ROOT, RUN_ROOT];
+
+/**
+ * Why an operator's extra read-only bind is refused ("" = fine): resolved to its real path it must not touch a denied
+ * or secret path (or a folder holding one), the runner's config dirs (`~/.config`, `~/.ssh`), and its whole tree must
+ * hold no unix socket (a read-only bind does not stop connect()) and be writable only by root or the runner (a tree
+ * another user can write could be changed between the base's gate and the next one). Walks at most BIND_WALK entries.
+ */
+export function bindProblem(path: string, c: Pick<BoxConfig, "secrets">, home = "/root"): string {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch (e) {
+    // a missing bind is not mounted (boxProperties skips it, checked again right before the unit starts)
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+    return `KIT_SANDBOX_BINDS ${path} cannot be resolved (${(e as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+  const canon = (d: string) => {
+    try {
+      return realpathSync(d);
+    } catch {
+      return d;
+    }
+  };
+  const deny = [...BIND_DENY, join(home, ".config"), join(home, ".ssh"), ...c.secrets].filter(Boolean);
+  const touches = (d: string) => real === d || real.startsWith(`${d}/`) || d.startsWith(`${real}/`);
+  // both the written and the real path of each denied one (a secret named through a link)
+  const hit = deny.find((d) => touches(d) || touches(canon(d)));
+  if (hit) return `KIT_SANDBOX_BINDS ${path} touches ${hit}`;
+  const me = process.getuid?.() ?? 0;
+  const writable = (st: import("node:fs").Stats) => (st.uid !== 0 && st.uid !== me) || (st.mode & 0o022) !== 0;
+  try {
+    // every folder above it too: one another user can write could swap the tree after the check
+    for (let d = dirname(real); ; d = dirname(d)) {
+      const st = lstatSync(d);
+      // a sticky folder (/tmp) lets nobody else rename or remove what is in it
+      if (writable(st) && !(st.mode & 0o1000)) return `KIT_SANDBOX_BINDS ${path}: ${d} is writable by another user`;
+      if (d === "/") break;
+    }
+    let seen = 0;
+    const walk = (p: string): string => {
+      if (++seen > BIND_WALK) return `KIT_SANDBOX_BINDS ${path} has more than ${BIND_WALK} entries`;
+      const st = lstatSync(p);
+      if (st.isSocket()) return `KIT_SANDBOX_BINDS ${path} holds a unix socket (${p})`;
+      if (!st.isSymbolicLink() && writable(st)) return `KIT_SANDBOX_BINDS ${path}: ${p} is writable by another user`;
+      if (st.isDirectory())
+        for (const n of readdirSync(p)) {
+          const why = walk(join(p, n));
+          if (why) return why;
+        }
+      return "";
+    };
+    return walk(real);
+  } catch (e) {
+    return `KIT_SANDBOX_BINDS ${path} cannot be checked (${(e as NodeJS.ErrnoException).code ?? "error"})`;
+  }
+}
+const BIND_WALK = 200_000;
+/** The first problem of the host's extra binds ("" = fine): checked at phase start and again right before launch. */
+export function bindsProblem(c: Pick<BoxConfig, "secrets" | "binds" | "home">): string {
+  for (const b of c.binds) {
+    const why = bindProblem(b, c, c.home);
+    if (why) return why;
+  }
+  return "";
 }
 
 export function boxConfig(s: Settings, env: Record<string, string | undefined> = process.env): BoxConfig {
   const home = env.HOME ?? "/root";
+  const binds = (hostSetting("KIT_SANDBOX_BINDS", env) ?? "")
+    .split(":")
+    .filter((b) => b.startsWith("/") && !/\s/.test(b) && b.replace(/[/.]/g, "") !== "");
+  const gateEnv = sandboxEnv(hostSetting("KIT_SANDBOX_ENV", env) ?? "", binds);
   return {
+    home,
+    gateEnv: gateEnv.env,
+    envProblem: gateEnv.problem,
     relay: hostSetting("KIT_SANDBOX_RELAY", env) ?? "",
     drivers: join(s.moduleDir, "agent-hosts"),
     // the operator's extra read-only paths
     // (absolute, no blanks, never the host's root)
-    binds: (hostSetting("KIT_SANDBOX_BINDS", env) ?? "")
-      .split(":")
-      .filter((b) => b.startsWith("/") && !/\s/.test(b) && b.replace(/[/.]/g, "") !== ""),
+    binds,
     slice: hostSetting("KIT_SANDBOX_SLICE", env) ?? "",
     memoryMax: hostSetting("KIT_SANDBOX_MEMORY_MAX", env) ?? "4G",
     tasksMax: Number(hostSetting("KIT_SANDBOX_TASKS_MAX", env)) || 512,
@@ -192,7 +307,15 @@ export interface BoxPlan {
    * `.autopilot/` bind), `ro` = host paths bound read-only into it (`src:dst`, e.g. the base worktree's dependency
    * store), no relay socket unless `relay`, and its own task/memory limits (a gate starts many workers).
    */
-  phase?: { ro: string[]; rw: string[]; relay: boolean; egress?: boolean; tasksMax?: number; memoryMax?: string };
+  phase?: {
+    ro: string[];
+    rw: string[];
+    relay: boolean;
+    egress?: boolean;
+    services?: boolean;
+    tasksMax?: number;
+    memoryMax?: string;
+  };
 }
 
 /** The unit's properties (pure: the tests and `autopilot sandbox check` print them). */
@@ -205,6 +328,10 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
     ...ETC.filter(exists),
     // localhost only (the host's own names are not the box's)
     `${p.run}/hosts:/etc/hosts`,
+    // the host's users plus a name for every uid systemd may hand a box (its DynamicUser range): tools that look
+    // their own uid up (initdb/postgres, `id`, ssh-less git) work; nss-systemd cannot answer without /run
+    `${p.run}/passwd:/etc/passwd`,
+    `${p.run}/group:/etc/group`,
     ...Object.entries(p.programs).map(([name, real]) => `${real}:${BOX_BIN}/${name}`),
     ...c.binds.filter(exists),
     `${p.state}/lib:${BOX_LIB}`,
@@ -218,6 +345,8 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
         ...(ph.relay ? [`${p.run}/model.sock:${BOX_SOCK}`] : []),
         // the job's public-web endpoint (`egress.ts`): a session with `sandbox.hosts` only
         ...(ph.egress ? [`${p.run}/egress.sock:${BOX_EGRESS_SOCK}`] : []),
+        // the job's credentialed services (`services.ts`): a session with `sandbox.services` only
+        ...(ph.services ? [`${p.run}/services.sock:${BOX_SERVICE_SOCK}`] : []),
       ]
     : [`${p.state}/ap:${p.worktree}/.autopilot`, `${p.run}/model.sock:${BOX_SOCK}`];
   return [
@@ -356,14 +485,19 @@ export function cleanUsage(text: string): string {
  * Copy the allow-listed result files from the box's `.autopilot` dir into the runner's: every folder on the way must
  * be a real folder (no link), the file is opened without following a link, must be a regular file and is capped.
  */
-export function copyBack(from: string, to: string, keep = false): string[] {
+export function copyBack(
+  from: string,
+  to: string,
+  keep = false,
+  names: readonly (typeof BACK)[number][] = BACK,
+): string[] {
   const notes: string[] = [];
   for (const dir of [dirname(from), from])
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [`${dir} is not a folder: nothing copied`];
   // the destination too: a `.autopilot` the base committed as a link would send the runner's writes elsewhere
   for (const dir of [dirname(to), to])
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [`${dir} is not a folder: nothing copied`];
-  for (const name of BACK) {
+  for (const name of names) {
     const dst = join(to, name);
     // `keep`: a later phase that wrote no such file leaves the earlier one (a fix round has no result.json)
     if (!keep) rmSync(dst, { force: true });
@@ -400,18 +534,47 @@ export function copyBack(from: string, to: string, keep = false): string[] {
 /** The box's copy of the tree: the worktree's commit only (no remote, no hooks, no config of the product repo). */
 async function cloneTree(exec: Exec, worktree: string, repo: string, timeoutS: number): Promise<void> {
   const head = (
-    await exec(["git", "-C", worktree, "rev-parse", "HEAD"], { env: GIT_ENV(repo), timeoutS: 60 })
+    await exec(["git", "-C", worktree, "rev-parse", "HEAD"], {
+      env: GIT_ENV(repo, worktree),
+      timeoutS: 60,
+    })
   ).stdout.trim();
   if (!/^[0-9a-f]{40}$/.test(head)) throw new SandboxUnavailable(`no commit in ${worktree}`);
   await cloneAt(exec, worktree, repo, { head, timeoutS });
 }
 
-const GIT_ENV = (repo: string) => ({
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
-  HOME: dirname(repo),
-});
+/**
+ * The runner's own repository may belong to another user (a product checkout owned by its service user). git's
+ * ownership check reads `safe.directory` only from protected config, and a local fetch drops command-line config, so
+ * the copy's git gets its own global config file naming exactly that repository (its folder, its git dir and, for a
+ * linked worktree, the shared one), never `*`; nothing else of root's or the system's config.
+ */
+function safeDirs(source: string): string[] {
+  const real = realpathSync(source);
+  const dirs = [real, join(real, ".git")];
+  try {
+    const link = /^gitdir: (.+)$/m.exec(readFileSync(join(real, ".git"), "utf8"))?.[1]?.trim();
+    if (link) {
+      const gitdir = realpathSync(resolve(real, link));
+      dirs.push(gitdir);
+      const common = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+      if (common) dirs.push(realpathSync(resolve(gitdir, common)));
+    }
+  } catch {
+    // a plain repository (`.git` is a folder) or no linked worktree data: its folder and `.git` are named already
+  }
+  return dirs;
+}
+
+const GIT_ENV = (repo: string, source?: string) => {
+  let global = "/dev/null";
+  if (source) {
+    global = join(dirname(repo), "gitconfig");
+    const lines = safeDirs(source).map((d) => `\tdirectory = ${JSON.stringify(d)}`);
+    writeFileSync(global, `[safe]\n${lines.join("\n")}\n`, { mode: 0o600 });
+  }
+  return { GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", HOME: dirname(repo) };
+};
 
 /**
  * A fresh standalone copy at commit `head` of the repository at `source` (the runner's own: never a box's copy), no
@@ -424,7 +587,7 @@ export async function cloneAt(
   repo: string,
   o: { head: string; base?: string; baseBranch?: string; depth?: number; timeoutS: number },
 ): Promise<void> {
-  const env = GIT_ENV(repo);
+  const env = GIT_ENV(repo, source);
   const shas = [o.head, ...(o.base && o.base !== o.head ? [o.base] : [])];
   for (const cmd of [
     ["git", "init", "-q", repo],
@@ -437,6 +600,12 @@ export async function cloneAt(
       "fetch",
       "-q",
       "--no-tags",
+      // the copy is local and thrown away after the phase: no delta search or zlib for its pack (the runner's own
+      // upload-pack, a fixed command line; the same objects arrive). Measured per phase copy on 8 product repos,
+      // p50 interleaved A/B: 19-62 % less (e.g. 2.9 -> 1.3 s, 7.7 -> 4.5 s, 6.1 -> 2.6 s) for a ~25 % bigger
+      // throwaway .git
+      "--upload-pack",
+      "git -c pack.window=0 -c pack.compression=0 upload-pack",
       "--depth",
       String(Math.max(200, o.depth ?? 0)),
       pathToFileURL(realpathSync(source)).href,
@@ -510,7 +679,8 @@ export function boxProblem(c: BoxConfig): string {
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
-  return "";
+  if (c.envProblem) return c.envProblem;
+  return bindsProblem(c);
 }
 
 /** Makes the box of one run (`makeBox` with the host's config; tests pass a stand-in). */
@@ -520,6 +690,8 @@ export type BoxFactory = (o: {
   product: string;
   worktree: string;
   env: Record<string, string | undefined>;
+  /** result files still taken back from a session that timed out, once its unit is confirmed stopped */
+  salvage?: readonly (typeof BACK)[number][];
 }) => Box;
 
 export interface Box {
@@ -576,6 +748,26 @@ export function reserve(product: string, runId: string): Reserved {
   throw new SandboxUnavailable("could not reserve a session dir");
 }
 
+/** systemd's DynamicUser uid range (`systemd.exec(5)`, DynamicUser=): a box's uid is one of these. */
+const DYNAMIC_UIDS = [61184, 65519] as const;
+const userFiles = new Map<string, string>();
+/** /etc/<name> of the host (its own users) plus one entry per DynamicUser uid; built once per process. */
+function boxUsers(name: "passwd" | "group", line: (id: number) => string): string {
+  const cached = userFiles.get(name);
+  if (cached !== undefined) return cached;
+  let host = "";
+  try {
+    host = readFileSync(`/etc/${name}`, "utf8");
+  } catch {
+    // no host file: the box's own entries only
+  }
+  const own: string[] = [];
+  for (let id = DYNAMIC_UIDS[0]; id <= DYNAMIC_UIDS[1]; id++) own.push(line(id));
+  const text = `${host.endsWith("\n") || !host ? host : `${host}\n`}${own.join("\n")}\n`;
+  userFiles.set(name, text);
+  return text;
+}
+
 /** The dirs every box needs besides its copy of the tree: its lib (inner.ts + the drivers), its root, its /etc/hosts. */
 export function furnish(c: BoxConfig, b: Reserved, extra: string[] = []): void {
   mkdirSync(join(b.state, "lib"), { mode: 0o700 });
@@ -584,6 +776,13 @@ export function furnish(c: BoxConfig, b: Reserved, extra: string[] = []): void {
   chmodSync(join(b.run, "root"), 0o755);
   writeFileSync(join(b.run, "hosts"), "127.0.0.1 localhost\n::1 localhost\n", { mode: 0o644 });
   chmodSync(join(b.run, "hosts"), 0o644);
+  for (const [name, line] of [
+    ["passwd", (id: number) => `kit-box-${id}:x:${id}:${id}:kit sandbox:/tmp:/usr/sbin/nologin`],
+    ["group", (id: number) => `kit-box-${id}:x:${id}:`],
+  ] as const) {
+    writeFileSync(join(b.run, name), boxUsers(name, line), { mode: 0o644 });
+    chmodSync(join(b.run, name), 0o644);
+  }
   copyFileSync(join(import.meta.dir, "inner.ts"), join(b.state, "lib", "inner.ts"));
   // a checkout made under umask 077 has 0700 dirs the box's uid cannot enter: the drivers go in as a copy
   // (systemd hands the state dir to that uid), regular files only, no tests
@@ -624,6 +823,9 @@ export async function launch(
   // systemd's mount lists are space-separated: a path with blanks cannot be named safely
   if (/\s/.test(o.worktree)) throw new SandboxUnavailable(`the worktree path has blanks: ${o.worktree}`);
   const full: BoxPlan = { ...plan, unit: b.unit, state: b.state, run: b.run, worktree: o.worktree, outer: ownUnit() };
+  // the extra binds once more right before the unit (a tree changed since the phase began is not mounted)
+  const late = bindsProblem(c);
+  if (late) throw new SandboxUnavailable(late);
   const argv = ["systemd-run", "--quiet", "--collect", "--wait", "--pipe", `--unit=${b.unit}`];
   for (const p of boxProperties(c, full)) argv.push(`--property=${p}`);
   for (const [k, v] of Object.entries(env)) argv.push("-E", `${k}=${v}`);
@@ -659,7 +861,14 @@ export function setupError(e: unknown): SandboxUnavailable {
  */
 export function makeBox(
   c: BoxConfig,
-  o: { exec: Exec; runId: string; product: string; worktree: string; env: Record<string, string | undefined> },
+  o: {
+    exec: Exec;
+    runId: string;
+    product: string;
+    worktree: string;
+    env: Record<string, string | undefined>;
+    salvage?: readonly (typeof BACK)[number][];
+  },
 ): Box {
   let quota: RelayQuota | null = null;
   const budget = { requests: 0, bytes: 0 };
@@ -701,10 +910,17 @@ export function makeBox(
       );
       gone = true;
       quota = relayQuota(relay.stats);
+      // a timed-out session brings nothing back, but what the caller names to salvage once the unit is confirmed
+      // stopped (a second-check reviewer that wrote `hold` and then ran out of time must still hold)
       const notes =
-        r.code === 124
-          ? ["timed out: nothing taken back"]
-          : copyBack(join(b.state, "ap"), join(o.worktree, ".autopilot"));
+        r.code !== 124
+          ? copyBack(join(b.state, "ap"), join(o.worktree, ".autopilot"))
+          : o.salvage?.length && stopped(b.unit)
+            ? [
+                `timed out: only ${o.salvage.join(", ")} taken back`,
+                ...copyBack(join(b.state, "ap"), join(o.worktree, ".autopilot"), false, o.salvage),
+              ]
+            : ["timed out: nothing taken back"];
       // the run's detail file says where the session ran (runner-written, after the box's own output)
       const where = `[sandbox] session ran in unit ${b.unit} (DynamicUser, no network but the relay: ${relay.stats.requests} model requests, ${relay.stats.denied} refused, ${relay.stats.stripped} provider tools removed)`;
       return { ...r, stderr: [r.stderr, where, ...notes.map((x) => `[sandbox] ${x}`)].join("\n") };

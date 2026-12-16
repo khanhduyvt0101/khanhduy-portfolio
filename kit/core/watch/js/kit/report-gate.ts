@@ -5,8 +5,8 @@
  *   bun kit/core/watch/js/kit/report-gate.ts <gate-result.json>
  *
  * Reads WATCH_KEY and WATCH_HOST from the environment and the product id from .kit/manifest.json. The error type
- * and message are stable per step, so a step that keeps failing stays one issue. Exit 0 when reported or nothing
- * failed, 1 when the file cannot be read.
+ * and fingerprint are stable per gate and step, so a step that keeps failing stays one issue. Exit 0 when reported
+ * or nothing failed, 1 when the file cannot be read.
  */
 import { readFileSync } from "node:fs";
 import { captureException, initKit, shutdown } from "./node.ts";
@@ -40,7 +40,12 @@ const on = initKit({
 for (const step of failed) {
   const error = new Error(`gate ${gate}: step ${step.id} failed`);
   error.name = "GateStepFailed";
-  if (on) captureException(error, { tags: { gate, step: step.id }, extra: { reason: step.reason, tail: step.tail } });
+  if (on)
+    captureException(error, {
+      fingerprint: ["kit-gate-step", gate, step.id],
+      tags: { gate, step: step.id },
+      extra: { reason: step.reason, tail: step.tail },
+    });
   console.log(
     `${on ? "reported" : "not reported (no WATCH_KEY / WATCH_HOST on this machine)"}: ${step.id} ${step.reason ?? ""}`,
   );

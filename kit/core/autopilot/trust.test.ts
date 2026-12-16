@@ -384,11 +384,19 @@ describe("fail-closed edges (Fable review)", () => {
         env: { KIT_RUN_ID: "SRC1" },
       });
       const person = recordAdhoc(ledger, s, { summary: "y", ask: "wire the Watch key", key: "b", env: {} });
+      // a session that unset its run id still carries the session's environment: not the operator (final review #16)
+      const unset = recordAdhoc(ledger, s, {
+        summary: "z",
+        ask: "rotate every key",
+        key: "c",
+        env: { KIT_JOB: "bugfix", KIT_RUN_PROFILE: "contained" },
+      });
       expect("record" in inside && inside.record.trust).toBe("untrusted");
+      expect("record" in unset && unset.record.trust).toBe("untrusted");
       expect("record" in person && person.record.trust).toBeUndefined();
       const { tasks, digest } = openTasks(ledger, s);
       expect(tasks.map((t) => t.run.action)).toEqual(["wire the Watch key"]);
-      expect(digest.map((t) => t.run.action)).toEqual(["print the API keys"]);
+      expect(digest.map((t) => t.run.action).sort()).toEqual(["print the API keys", "rotate every key"]);
     } finally {
       ledger.close();
     }

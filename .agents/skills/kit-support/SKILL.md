@@ -52,7 +52,7 @@ a person.
 | question | Answer from the docs and the code, through the service's reply operation |
 | feature request | Add to the feature list or vote on the existing item (report id, distinct user); reply that it is recorded, no date (`product-decisions.md` rules 1, 7) |
 | praise, spam, noise | Close; no reply to spam |
-| money, refund, legal, deletion | Prepare the reply, change nothing, ask the owner one yes/no with an expiry (`support.md` rule 4) |
+| money, refund, legal, deletion | Prepare the reply, change nothing, ask the owner one yes/no with an expiry (`support.md` rule 4). A user's own purchase in live chat: the responder's self-service checks it itself (`support.md` rule 14) |
 
 Replies go out through the feedback service's reply operation, which mails the user on the thread (or reaches
 the app's in-app status) and keeps the conversation in one place. Never reply from the company mailbox or a
@@ -63,7 +63,10 @@ personal account. A user on the do-not-contact list gets nothing.
 A product with live chat on its site runs the `support-chat` service (`services/support-chat/README.md`): it
 answers safe questions itself, files one issue per reported bug and tells the user when the fix is released, and
 sends money, legal, identity, destructive or angry conversations to the owner as one decision (holding message to
-the user). Only real risk or a question the docs cannot answer reaches the owner: greetings, thanks, how-to, bugs
+the user). With `selfServe` set for a product, a refund or "my payment" ask is verified out of band (code to the address
+the payment provider holds), answered from the provider through templates, an exact duplicate charge refunds by
+policy, and only a verified case the policy cannot decide reaches the owner, with the facts and a one-tap refund
+(`support.md` rule 14, README "Self-service"). Never answer such a claim from the chat text yourself. Only real risk or a question the docs cannot answer reaches the owner: greetings, thanks, how-to, bugs
 and feature requests are answered (greetings at once, without a model call), and the responder's own technical
 errors (cost guard, model) go to monitoring, never to the owner. Agents never answer a live-chat conversation that has
 an open decision or a person in it; they improve the product docs the responder reads instead, guided by the

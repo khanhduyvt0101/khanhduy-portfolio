@@ -1,10 +1,19 @@
 /**
- * Funnel by first-touch channel for the `growth` job (`kit context --job growth`): one watch SQL read of the
+ * Funnel by first-touch channel for the `growth` job (`kit context --job growth`): paged Watch SQL reads of the
  * window's visit and stage events, then people are grouped by the first channel they carried and counted per step.
  * Deterministic, no agent. Excluded before counting: internal, test, preview and bot traffic (`REAL_USERS_SQL`), the
  * product's own QA links (`TEST`), declared bot user agents, and link checkers that open a fresh campaign link in a
  * burst right after it is published (`LINK_CHECK_MS`). Rules: `docs/standards/tracking.md`.
  */
+
+/** Equality filters for one named growth event. All supplied fields must match. */
+interface GrowthEventFilter {
+  service?: string;
+  /** String-valued event properties. A scoped `source` is not used as a marketing channel. */
+  properties?: Record<string, string>;
+  /** String-valued properties of the resolved Watch person. Unknown persons do not match. */
+  personProperties?: Record<string, string>;
+}
 
 /** Steps after the visit, in order: `[label, events]`. A person reaches a step with any of its events. */
 export type Stage = [label: string, events: string[]];
@@ -16,6 +25,7 @@ export interface GrowthSettings {
   visit?: string[];
   /** Funnel steps after the visit (default: signed_up, checkout_started, purchase_completed). */
   stages?: Stage[];
+  eventFilters?: Record<string, GrowthEventFilter>;
   /** Window in days (default 28). */
   days?: number;
 }
@@ -66,7 +76,6 @@ const BOT_UA =
   /bot|crawl|spider|safety|preview|facebookexternalhit|slurp|headless|lighthouse|monitor|curl|python|wget|go-http|okhttp|axios|node-fetch|scanner/i;
 /** Visits of a campaign link within this long of its first visit, with nothing after, are publish-time link checkers. */
 export const LINK_CHECK_MS = 180_000;
-const ROW_LIMIT = 60_000;
 
 /**
  * Real users only (production, not internal, not a test build or device, not a bot). `events.non_user` is set by
@@ -100,29 +109,49 @@ export const REAL_USERS_SQL = `(events.non_user is null
 
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
-export function resolveGrowth(g: GrowthSettings = {}): Required<Omit<GrowthSettings, "site">> & { site?: string } {
+export function resolveGrowth(g: GrowthSettings = {}) {
   return {
     ...(g.site ? { site: g.site } : {}),
     visit: g.visit?.length ? g.visit : DEFAULT_VISIT,
     stages: g.stages?.length ? g.stages : DEFAULT_STAGES,
+    eventFilters: g.eventFilters ?? {},
     days: g.days && g.days > 0 ? Math.min(g.days, 120) : 28,
   };
 }
 
-/** The one SQL read: visit and stage events of real users in the window, oldest first, one key per person. */
-export function funnelSql(g: GrowthSettings, now = Date.now()): string {
+/** One page of visit and stage events, oldest first; the Watch response supplies the row cap. */
+export function funnelSql(g: GrowthSettings, now = Date.now(), after?: { ts: number; uuid: string }): string {
   const r = resolveGrowth(g);
   const since = now - r.days * 86_400_000;
   const events = [...new Set([...r.visit, ...r.stages.flatMap(([, e]) => e)])].sort();
-  const P = (k: string) => `json_extract(events.props,'$."${k}"')`;
-  return `select coalesce(events.person_id, m.person_id, events.distinct_id) d, events.ts ts, events.event event,
+  const P = (k: string, table = "events") => `json_extract(${table}.props,${quote(`$.${JSON.stringify(k)}`)})`;
+  const filters = events.flatMap((event) => {
+    const f = r.eventFilters[event];
+    if (!f) return [];
+    const checks = [
+      ...(f.service ? [`events.service = ${quote(f.service)}`] : []),
+      ...Object.entries(f.properties ?? {}).map(([k, v]) => `${P(k)} = ${quote(v)}`),
+      ...Object.entries(f.personProperties ?? {}).map(([k, v]) => `${P(k, "person")} = ${quote(v)}`),
+    ];
+    return checks.length ? [`and (events.event <> ${quote(event)} or (${checks.join(" and ")}))`] : [];
+  });
+  const personJoin = events.some((event) => Object.keys(r.eventFilters[event]?.personProperties ?? {}).length)
+    ? "left join persons person on person.id = coalesce(events.person_id, m.person_id)"
+    : "";
+  const scopedSource = events.filter((event) => r.eventFilters[event]?.properties?.source !== undefined);
+  const source = scopedSource.length
+    ? `case when events.event not in (${scopedSource.map(quote).join(",")}) then ${P("source")} end`
+    : P("source");
+  const cursor = after ? `and (events.ts, events.uuid) > (${after.ts}, ${quote(after.uuid)})` : "";
+  return `select coalesce(events.person_id, m.person_id, events.distinct_id) d, events.ts ts, events.uuid uuid, events.event event,
  ${P("first_touch_channel")} ftc, ${P("first_touch_campaign")} ftcamp, ${P("utm_source")} us, ${P("utm_campaign")} uc,
- ${P("utm_content")} ucont, coalesce(${P("channel")}, ${P("acq_channel")}, ${P("source")}) ch2,
+ ${P("utm_content")} ucont, coalesce(${P("channel")}, ${P("acq_channel")}, ${source}) ch2,
  coalesce(${P("campaign")}, ${P("acq_campaign")}) camp2, ${P("ref")} refp, ${P("$referring_domain")} ref,
  ${P("$current_url")} url, ${P("$raw_user_agent")} ua
- from events left join person_distinct_ids m on m.distinct_id = events.distinct_id
+ from events left join person_distinct_ids m on m.distinct_id = events.distinct_id ${personJoin}
  where events.ts > ${since} and events.ts <= ${now} and ${REAL_USERS_SQL} and events.distinct_id is not null
- and events.event in (${events.map(quote).join(",")}) order by events.ts limit ${ROW_LIMIT}`;
+ and events.event in (${events.map(quote).join(",")}) ${filters.join(" ")} ${cursor}
+ order by events.ts, events.uuid`;
 }
 
 /** One row of `funnelSql`. */

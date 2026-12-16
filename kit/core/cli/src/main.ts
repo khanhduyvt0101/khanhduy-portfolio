@@ -16,6 +16,7 @@ import { gate } from "./commands/gate.ts";
 import { add, init } from "./commands/init.ts";
 import { license, licenseAt } from "./commands/license.ts";
 import { map } from "./commands/map.ts";
+import { release } from "./commands/release.ts";
 import { schema } from "./commands/schema.ts";
 import { services } from "./commands/services.ts";
 import { tools } from "./commands/tools.ts";
@@ -38,6 +39,7 @@ const HANDLERS: Record<string, (ctx: Ctx) => Promise<Result>> = {
   gate,
   license,
   map,
+  release,
   context,
   fleet,
   forge,

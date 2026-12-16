@@ -44,6 +44,9 @@ Do ONE task that most improves how searchers find the product's site, then stop.
      generator's quota is nearly used: stop generating, say so in the summary, never retry in a loop. Before you
      commit (with `images.json`, `raw/` and the image files), its `check POST_DIR --publish` passes; put its result
      line in the summary.
+   - **"This run" says the runner makes the images (a boxed run):** do not call any image command; put the brief
+     in `result.json` `images` as that line says (hero/illustration scenes, alt per language), draw diagrams in code
+     and reference the images by id. The runner makes and checks them before the gate (`blog.md` rule 10).
    - **"none":** real screenshots or real outputs and the site's OG image only, alt text on each; this never fails
      the run.
    Build the site package once to check the page renders.

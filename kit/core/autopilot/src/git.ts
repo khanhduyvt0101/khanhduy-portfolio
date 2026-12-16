@@ -18,6 +18,22 @@ async function out(exec: Exec, cmd: string[], cwd: string, timeoutS = 300): Prom
   return r.stdout.trim();
 }
 
+/**
+ * `git push` that says WHY the forge refused it. With `--quiet` git printed only "error: failed to push some refs",
+ * so a refused run branch (stale lease, non-fast-forward, a forge hook) failed as runner_error with no cause
+ * (a blog run). Without it the ref status (` ! [rejected] ... (stale info)`, `remote:` hook
+ * lines) goes to stderr; those lines lead the error, before git's hints can push them out of the 300-char tail.
+ */
+export async function push(exec: Exec, args: string[], cwd: string, timeoutS = 300): Promise<void> {
+  const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS });
+  if (r.code === 0) return;
+  const all = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trimEnd());
+  const why = all.filter((l) => /^(!|\s*!\s|remote: )/.test(l) && !/^remote:\s*$/.test(l)).map((l) => l.trim());
+  const err = all.filter((l) => /^(error|fatal):/.test(l));
+  const text = [...new Set([...why, ...err])].join(" | ") || (r.stderr || r.stdout).trim();
+  throw new Error(`git push: exit ${r.code}: ${text.slice(0, 600)}`);
+}
+
 export interface Worktree {
   dir: string;
   branch: string;
@@ -296,16 +312,9 @@ export async function pushExact(
   p: { sha: string; expect: string },
   pushTimeoutS = 300,
 ): Promise<void> {
-  await out(
+  await push(
     exec,
-    [
-      "git",
-      "push",
-      "--quiet",
-      `--force-with-lease=refs/heads/${wt.branch}:${p.expect}`,
-      "origin",
-      `${p.sha}:refs/heads/${wt.branch}`,
-    ],
+    [`--force-with-lease=refs/heads/${wt.branch}:${p.expect}`, "origin", `${p.sha}:refs/heads/${wt.branch}`],
     wt.dir,
     pushTimeoutS,
   );
@@ -313,7 +322,7 @@ export async function pushExact(
 
 /** Push a resumed run's branch to its open PR (rebased onto the moved base: with lease, never blind). */
 export async function pushResumed(exec: Exec, wt: Worktree, pushTimeoutS = 300): Promise<void> {
-  await out(exec, ["git", "push", "--quiet", "--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
+  await push(exec, ["--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
 }
 
 /** Push the branch and open the PR with the configured command. Returns the PR URL it printed. */
@@ -341,7 +350,7 @@ export async function openPr(
     // The run branch belongs to the run. An agent that pushed it already (to ship a beta from it) and the runner's
     // rebase onto a moved base leave the remote behind the gated tree: a plain push was refused (non-fast-forward) and
     // failed a finished, gated run as runner_error. The lease still refuses a branch someone else pushed meanwhile.
-    await out(exec, ["git", "push", "--quiet", "--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
+    await push(exec, ["--force-with-lease", "origin", wt.branch], wt.dir, pushTimeoutS);
   }
   const body = [
     `Autopilot job \`${job.id}\` (${job.kind}), run \`${runId}\`. ${

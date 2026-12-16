@@ -3,6 +3,7 @@
  * The manifest (`.kit/manifest.json`) records what is installed; this file only holds choices and overrides.
  */
 
+import type { GrowthSettings } from "../../autopilot/src/growth.ts";
 import type { AutopilotConfig } from "../../autopilot/src/types.ts";
 
 export type { AutopilotConfig };
@@ -140,7 +141,7 @@ export interface KitConfig {
    * domain is no referrer channel), `visit` events (default page view), `stages` after the visit as
    * `[label, events]` (default signed_up, checkout_started, purchase_completed), `days` (default 28).
    */
-  growth?: { site?: string; visit?: string[]; stages?: [string, string[]][]; days?: number; research?: GrowthResearch };
+  growth?: GrowthSettings & { research?: GrowthResearch };
   /**
    * The weekly `keywords` job (`kit/core/autopilot/prompts/keywords.md`, `growth.md` rule 17): `langs` the
    * product's market languages, main first (default `["en"]`); `markets` the search market (ISO country) per

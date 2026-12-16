@@ -154,6 +154,8 @@ export interface Driver {
   prView(ref: string): Promise<PrInfo>;
   prList(o: { head?: string; state: PrState | "all" }): Promise<PrInfo[]>;
   prMerge(ref: string, o: PrMerge): Promise<PrInfo>;
+  /** Close an open PR without merging (a comment first, the branch deleted when asked); a merged/closed one as is. */
+  prClose(ref: string, o: { comment?: string; deleteBranch?: boolean }): Promise<PrInfo>;
   statusSet(sha: string, o: StatusSet): Promise<void>;
   statusGet(sha: string): Promise<CombinedStatus>;
   releaseCreate(o: ReleaseCreate): Promise<ReleaseInfo>;

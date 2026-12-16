@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveJob } from "./src/config.ts";
-import { channelFunnel, type FunnelRow, funnelSql, LINK_CHECK_MS, REAL_USERS_SQL } from "./src/growth.ts";
+import { channelFunnel, type FunnelRow, funnelSql, LINK_CHECK_MS, REAL_USERS_SQL, type Stage } from "./src/growth.ts";
+import { readFunnelRows } from "./src/growth-funnel-read.ts";
 
 const here = import.meta.dir;
 
@@ -156,4 +157,61 @@ test("real-users filter: bot/internal exclusions are uncorrelated lists with the
   expect(REAL_USERS_SQL).not.toMatch(/bx\.distinct_id\s*=\s*events\.distinct_id/);
   expect(REAL_USERS_SQL).not.toMatch(/mi\.distinct_id\s*=\s*events\.distinct_id/);
   expect(REAL_USERS_SQL).not.toMatch(/pi\.id\s*=\s*events\.person_id/);
+});
+
+test("growth SQL scopes visits and conversions separately and resumes inside a timestamp", async () => {
+  using db = new Database(":memory:");
+  db.exec(`create table events (uuid text primary key, ts integer, event text, distinct_id text, person_id text,
+             props text, environment text, non_user text, service text);
+           create table persons (id text primary key, props text);
+           create table person_distinct_ids (distinct_id text primary key, person_id text);
+           insert into persons values ('person-web', '{"origin":"web"}');
+           insert into person_distinct_ids values ('web', 'person-web');
+           insert into events values
+             ('a', 1000, '$pageview', 'web', null, '{}', 'production', null, 'website'),
+             ('b', 1000, '$pageview', 'web', null, '{}', 'production', null, 'app'),
+             ('c', 1000, 'Signup', 'web', null, '{"source":"web"}', 'production', null, 'api'),
+             ('d', 1000, 'Signup', 'mcp', null, '{"source":"mcp"}', 'production', null, 'api'),
+             ('e', 1001, 'Checkout', 'web', null, '{}', 'production', null, 'api'),
+             ('f', 1002, 'Checkout', 'mcp', null, '{}', 'production', null, 'api');`);
+  const settings = {
+    stages: [
+      ["signup", ["Signup"]],
+      ["checkout", ["Checkout"]],
+    ] satisfies Stage[],
+    eventFilters: {
+      $pageview: { service: "website" },
+      Signup: { properties: { source: "web" } },
+      Checkout: { personProperties: { origin: "web" } },
+    },
+  };
+  let pages = 0;
+  const rows = await readFunnelRows(settings, 2000, async (query) => {
+    pages++;
+    const result = db.query<Record<string, unknown>, []>(query).all();
+    return { rows: result.slice(0, 1), truncated: result.length > 1 };
+  });
+  expect(pages).toBe(3);
+  expect(rows).toMatchObject([
+    { uuid: "a", d: "person-web", event: "$pageview" },
+    { uuid: "c", d: "person-web", event: "Signup", ch2: null },
+    { uuid: "e", d: "person-web", event: "Checkout" },
+  ]);
+});
+
+test("growth SQL rejects incomplete results instead of counting a partial funnel", async () => {
+  await expect(readFunnelRows({}, 2000, async () => ({ rows: [{}], truncated: false }))).rejects.toThrow(
+    "invalid funnel row",
+  );
+  await expect(readFunnelRows({}, 2000, async () => ({ rows: [], truncated: true }))).rejects.toThrow(
+    "valid continuation",
+  );
+  const row = { d: "person", event: "$pageview", uuid: "a" };
+  await expect(
+    readFunnelRows({}, 2000, async () => ({ rows: [{ ...row, ts: 1000 }], truncated: true })),
+  ).rejects.toThrow("did not advance");
+  let ts = 1000;
+  await expect(
+    readFunnelRows({}, 2000, async () => ({ rows: [{ ...row, ts: ++ts }], truncated: true })),
+  ).rejects.toThrow("shorten the growth window");
 });

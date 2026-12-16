@@ -5,7 +5,8 @@
  * kit) the recorded batches also go through the server's real `fromV1` normaliser.
  */
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watch as browserWatch } from "@kit/watch/browser";
 import coreEvents from "../core-events.json";
@@ -84,6 +85,38 @@ function context() {
 
 const items = (type: string, name?: string) =>
   recorded.flatMap((r) => r.batch.items).filter((it) => it.type === type && (name === undefined || it.name === name));
+
+test("gate reports group by gate and step, not the shared reporter stack or failure details", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "watch-gate-"));
+  const reporter = join(import.meta.dir, "kit/report-gate.ts");
+  const result = join(cwd, "result.json");
+  try {
+    await Bun.write(join(cwd, ".kit/manifest.json"), JSON.stringify({ product: { id: "acme" } }));
+    const report = async (gate: string, reason: string, ids: string[]) => {
+      const steps = ids.map((id) => ({ id, status: "failed", reason }));
+      await Bun.write(result, JSON.stringify({ data: { gate, steps } }));
+      const proc = Bun.spawn([process.execPath, reporter, result], {
+        cwd,
+        env: { ...process.env, WATCH_KEY: KEY, WATCH_HOST: host },
+        stdout: "ignore",
+        stderr: "inherit",
+      });
+      expect(await proc.exited).toBe(0);
+    };
+    await report("extended", "exit 1", ["staging:e2e", "prod:e2e"]);
+    await report("extended", "exit 127", ["staging:e2e"]);
+    await report("full", "exit 1", ["staging:e2e"]);
+    expect(items("error").map((item) => item.fingerprint)).toEqual([
+      ["kit-gate-step", "extended", "staging:e2e"],
+      ["kit-gate-step", "extended", "prod:e2e"],
+      ["kit-gate-step", "extended", "staging:e2e"],
+      ["kit-gate-step", "full", "staging:e2e"],
+    ]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 /** The thrown error of an error item (the server reads `exception.values`, root cause first, thrown error last). */
 const lastException = (item: Item | undefined) =>
   (item?.exception as { values?: unknown[] } | undefined)?.values?.at(-1);
