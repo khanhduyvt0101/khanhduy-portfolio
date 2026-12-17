@@ -49,7 +49,9 @@ another service can replace it. The procedure is the skill `kit-tracking` (`.age
 
 6. Identity: an anonymous id before sign-in; `identifyUser(userId)` on sign-in, which links the anonymous
    history; `resetUser()` on sign-out. `userId` MUST be the server's user id on every platform, and
-   server-side events carry it.
+   server-side events carry it. System events with no visitor behind them (webhooks, cron runs, collectors) MUST
+   carry `is_internal` themselves: `true` for our own or test traffic (cron, collectors, a test-mode webhook),
+   `false` otherwise, so a real-users filter never has to guess from a missing value.
 
 7. Each layer MUST have exactly one capture point for errors nobody handled, and no error may be swallowed:
    server (unhandled errors of requests, scheduled runs and queues), browser (window errors, unhandled
@@ -146,6 +148,17 @@ another service can replace it. The procedure is the skill `kit-tracking` (`.age
     turn it on (`WATCH_PROXY` = `1` in the production vars) only after setting the secret on both sides.
     Why: ad blockers' telemetry lists match hosts; a first-party path keeps the numbers whole.
     Check: `kit/core/watch/js/proxy.test.ts`, the web pack's `ingest-proxy` test, watch `envclass.test.ts`.
+
+14. The kit CLI on a buyer's machine sends usage events only after its person said yes, never by default: a kit
+    offers them with `telemetry` in `kit.json` (`url`, `licenceLink`), `kit init` asks once on a terminal (default
+    no; an agent gets the question to relay), and `kit telemetry on|off|status` is the switch, kept in
+    `~/.config/kit/telemetry.json` with a random install id. Only the events in `core/cli/src/telemetry.ts`
+    (`kit_installed`, `kit_install_failed`, `autopilot_first_run_completed|failed`, `kit_update_applied|failed`,
+    `kit_telemetry_opted_in`) with version, OS family, step and error code leave the machine; never code, paths,
+    product names, content or keys. The licence is linked only by a keyed hash and only when the agreed wording
+    says so. `KIT_TELEMETRY=0` or `DO_NOT_TRACK=1` stops it. A seller's docs MUST state exactly this.
+    Why: activation and failed installs are invisible otherwise; trust needs an explicit, revocable yes.
+    Check: `bun test kit/core/cli/telemetry.test.ts`.
 
 Native packs: the first release-build launch claims once (`InstallAttribution` in the iOS and macOS `Telemetry`
 module and Android `telemetry/InstallAttribution.kt`, off while `ATTRIBUTION_API_URL` is empty or usage sharing is

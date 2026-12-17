@@ -144,6 +144,54 @@ export async function recurringClaimed(
     .filter((i) => i.users > 0);
 }
 
+/** An issue open this long with nobody on it is work even without a real user (rule 18: target 24 h, two runs a day). */
+export const AGED_MS = 6 * 3600_000;
+/** A claim, an investigation or a PR with no work update for this long holds nothing: the issue is open work again. */
+export const STALE_WORK_MS = 24 * 3600_000;
+
+/**
+ * Open issues the fix loop owes an answer for, real user or not (`autopilot.md` rule 18): a failed fix (the issue
+ * came back after a recorded fix: always, at once), an issue open longer than `AGED_MS` that nobody works on, and a
+ * claim / investigation / PR whose last work update is older than `STALE_WORK_MS`. `blocked` stays with its blocker.
+ * Oldest first. Watch's synthetic alarms (service silence, monitors) count too: somebody has to end them.
+ */
+export async function agedIssues(
+  w: WatchAccess,
+  { fetcher = fetch, now = Date.now() }: { fetcher?: typeof fetch; now?: number } = {},
+): Promise<RealIssue[]> {
+  const aged = Math.floor(now - AGED_MS);
+  const stale = Math.floor(now - STALE_WORK_MS);
+  const query = `select id, title, work_state, users_seen from issues where status = 'unresolved' and (
+ work_state = 'fix_failed'
+ or (coalesce(work_state, 'none') in ('none', 'released', 'wont_fix') and coalesce(opened_at, first_seen) < ${aged})
+ or (work_state in ('claimed', 'investigating', 'pr_open') and coalesce(json_extract(work, '$.updated_at'), 0) < ${stale}))
+ order by case when work_state = 'fix_failed' then 0 else 1 end, coalesce(opened_at, first_seen) limit 50`;
+  const rows = await watchSql(w, query, fetcher);
+  return rows.map((r) => ({
+    id: `${w.project.toUpperCase()}-${r[0]}`,
+    title: String(r[1] ?? ""),
+    state: r[2] == null ? null : String(r[2]),
+    users: Number(r[3] ?? 0),
+  }));
+}
+
+/** Of `only`, the issues whose recorded fix failed (they came back after fixed/released): owed at once, user or not. */
+export async function failedFixes(w: WatchAccess, only: string[], fetcher: typeof fetch = fetch): Promise<RealIssue[]> {
+  const ids = only.map((s) => issueNumber(w.project, s)).filter((n): n is number => n !== null);
+  if (!ids.length) return [];
+  const rows = await watchSql(
+    w,
+    `select id, title, work_state, users_seen from issues where status = 'unresolved' and work_state = 'fix_failed' and id in (${ids.join(",")})`,
+    fetcher,
+  );
+  return rows.map((r) => ({
+    id: `${w.project.toUpperCase()}-${r[0]}`,
+    title: String(r[1] ?? ""),
+    state: "fix_failed",
+    users: Number(r[3] ?? 0),
+  }));
+}
+
 /** The host's team installs (`KIT_TEAM_INSTALLS`, comma-separated install id prefixes): their reports are ours. */
 export function teamInstalls(env: Record<string, string | undefined> = process.env): string[] {
   return (hostSetting("KIT_TEAM_INSTALLS", env) ?? "")

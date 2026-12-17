@@ -124,7 +124,13 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     (out of the team's lists and counts), where they get a stub "QA ok" reply; only real users reach the model. The responder answers
     from a knowledge pack per product that a script builds from the sources of truth (repo user docs, the website,
     store listing, billing catalog, known issues, recent releases, incidents; nothing internal) after every release
-    (a host release hook) and nightly; it cites the pack sections it used and a fact answer without one goes to a
+    (a host release hook, plus a 10-minute follower of the release records for release paths without the hook; both
+    only queue a background build, never on the release path) and nightly; every pack carries the product's
+    capabilities sheet, `docs/capabilities.md`: its building blocks (each feature, included tool, integration,
+    platform, agent ability or API: what it takes, what it gives, where it is), each line backed by the product's
+    code, docs or CLAIMS.md and updated in the change that adds or removes the block. The assistant says yes and how
+    when the product can do something, also by combining blocks (said as such), and no only when the sources say so;
+    docs or site lines that contradict the sheet or CLAIMS.md are reported to monitoring; it cites the pack sections it used and a fact answer without one goes to a
     person. A pack older than 48 h or a failed build is a monitoring event, never stale answers in silence.
     The chat's UI (launcher, panel, loading panel, touch drag, colours, typing state) is the desk's hosted SDK
     (`<desk URL>/sdk/v1/chat.js`, built from this module by the desk install); products only

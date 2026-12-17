@@ -270,6 +270,7 @@ describe("follow-up lineage", () => {
       expect(digest.map((t) => t.run.run_id).sort()).toEqual([ask.run_id, legacy.run_id].sort());
       const d = toDigest(ledger, s, digest.find((t) => t.run.run_id === ask.run_id)!);
       expect(d.detail).toContain("tainted");
+      expect(d.detail).toContain("decision deny session:"); // the refusal is recorded in the ledger
     } finally {
       ledger.close();
     }

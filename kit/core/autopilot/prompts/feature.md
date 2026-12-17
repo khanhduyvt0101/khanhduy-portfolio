@@ -18,5 +18,6 @@ Build the features real users asked for, end to end, in this run. Nothing else: 
 3. Build the smallest version that is useful to a user. If it is not finished, put it behind an admin-only flag (`deploy.md` rule 10): it ships on a green gate.
 4. Tests: follow `.agents/skills/kit-testing/SKILL.md`. At most one test, and only when it allows one.
 5. Update every place that describes the changed behaviour (website, in-product help, package `AGENTS.md`,
-   changelog entry if the repo has one).
+   `docs/capabilities.md` (the building blocks support answers "can it do X?" from), changelog entry if the
+   repo has one).
 6. Commit in logical steps. If the feature answers feedback items, name them in the commit body.

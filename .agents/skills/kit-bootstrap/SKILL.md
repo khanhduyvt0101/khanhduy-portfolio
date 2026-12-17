@@ -46,7 +46,9 @@ Only when the user asks for one product without a company repo, a forge of their
    Services: ask the user which of the kit's self-hosted services they want; never install all by default. In the
    company repo `bun run kit services list --json` shows what each does, needs and whether it is installed; install
    only the chosen ones (`bun run kit services install <name> --json`, then `check`). A product works without any.
-1. Write a plan of at most 20 lines in `docs/plan.md` or the change request draft:
+1. No idea yet, or the user only says "make money": skill `idea-research` first; its pick and `REPORT.md` feed
+   this plan.
+   Write a plan of at most 20 lines in `docs/plan.md` or the change request draft:
    - product id: lowercase `[a-z0-9-]`, no dots or underscores, unique in the platform `fleet.json`. This string is
      used unchanged in watch, cashbook, the hub and the autopilot ledger. Check it is free:
      `rg -n '"id": "<product-id>"' <platform-repo>/fleet.json` prints nothing.

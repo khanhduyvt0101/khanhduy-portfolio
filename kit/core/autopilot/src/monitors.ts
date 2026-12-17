@@ -15,17 +15,35 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { toCron } from "./config.ts";
+import { queueWaitMs } from "./fleet/state.ts";
 import type { Job, Settings } from "./types.ts";
 
 export const checkInSlug = (s: Settings, job: string) => `autopilot-${s.product}-${job}`;
 
 export type MonitorConfig = { schedule: string; timezone: "UTC"; checkin_margin: number; max_runtime: number };
 
-/** The kit schedule is UTC; a slot is missed only after the job's own hard limit plus 30 min (the check-in comes at the end). */
-export function monitorConfig(job: Job): MonitorConfig {
+/**
+ * The kit schedule is UTC; a slot is missed only after the job's own hard limit plus 30 min (the check-in comes at the
+ * end), plus `queueMin`: how long a fleet lane may hold the slot before it starts (`queueMin(s, job)`).
+ */
+export function monitorConfig(job: Job, queueMin = 0): MonitorConfig {
   const bound = job.timeoutMin + 30;
-  return { schedule: toCron(job.schedule ?? ""), timezone: "UTC", checkin_margin: bound, max_runtime: bound };
+  return {
+    schedule: toCron(job.schedule ?? ""),
+    timezone: "UTC",
+    checkin_margin: bound + queueMin,
+    max_runtime: bound,
+  };
 }
+
+/**
+ * Minutes a fleet lane may keep a due slot of this job queued (its TTL; `fleet/state.ts` `queueWaitMs`), 0 when the
+ * host's scheduler starts it on the slot. The dispatcher holds low-priority work while the agent leases are taken,
+ * so without this a busy hour shows a held half-hourly job as `missed` (and opens a monitor issue) although it
+ * starts within its queue time; a slot that never starts is the reaper's freshness item instead.
+ */
+export const queueMin = (s: Settings, job: string, now = Date.now()): number =>
+  s.stateDir ? Math.ceil(queueWaitMs(s.stateDir, s.product, job, now) / 60_000) : 0;
 
 /** Jobs this host's scheduler runs (same filter as `autopilot schedule`). */
 export const scheduledJobs = (s: Settings) =>
@@ -115,7 +133,9 @@ export async function syncMonitors(
     const remote = new Map(((await res.json()) as Remote[]).map((m) => [m.slug, m]));
     // `off`: this host stops scheduling the product (kit-fleet remove): every monitor it started is disabled
     const want = new Map(
-      jobs.filter((j) => projectOf(j) === project).map((j) => [checkInSlug(s, j.id), monitorConfig(j)]),
+      jobs
+        .filter((j) => projectOf(j) === project)
+        .map((j) => [checkInSlug(s, j.id), monitorConfig(j, queueMin(s, j.id))]),
     );
     const put = async (slug: string, body: Record<string, unknown>): Promise<{ status?: string; error?: string }> => {
       if (o.dryRun) return {};

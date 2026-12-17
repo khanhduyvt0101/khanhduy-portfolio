@@ -85,6 +85,7 @@ import {
   releasePreflight,
   runPageUrl,
 } from "./kit.ts";
+import { noteFirstRun } from "./kit-telemetry.ts";
 import { Ledger } from "./ledger.ts";
 import {
   closeDecision,
@@ -1283,7 +1284,7 @@ async function locked(
               },
               { exec, env },
             ).catch(() => false);
-          gitNotes.push(...checked.refused.map((x) => `[support] ${item.id}: refused ${x}`));
+          gitNotes.push(...checked.refused.map((x) => `[support] decision deny effect: ${item.id}: refused ${x}`));
           gitNotes.push(...(await applyEffects(admin, item, checked.ok, sent)).map((x) => `[support] ${x}`));
         } catch (e) {
           gitNotes.push(`[support] ${item.id}: effects not handled (${e instanceof Error ? e.message : e})`);
@@ -1419,6 +1420,12 @@ async function locked(
       output = a.output;
       ledger.upsertRun(rec);
       settleSession({ ...a, quota: null, lost: false });
+      // a research run carries out no effects: a request the session wrote anyway is refused, and the refusal recorded
+      const asked = readEffects(tree.dir);
+      if (asked !== null)
+        gitNotes.push(
+          `[effects] decision deny all: a support-research run takes no effects (${Array.isArray(asked) ? asked.length : 1} request(s) not carried out)`,
+        );
       const answer = readAnswer(tree.dir);
       if (!answer) throw new Stop("failed", "agent_error", "the session wrote no usable .autopilot/answer.json");
       writeAtomic(r.out, JSON.stringify({ ...answer, run_id: runId }));
@@ -2387,6 +2394,7 @@ async function locked(
     );
   // what the git guard put back (rule 11) goes into the run file
   const report = finishRun(ledger, s, rec, scrub([output, ...gitNotes].join("\n")), urgent);
+  noteFirstRun(s, rec);
   const delivery = interrupt.aborted ? null : await flushOutbox(ledger, s, env);
   if (interrupt.aborted && !rec.pr_url) await giveBack(rec, claimed, `run ${runId} interrupted`, false);
   if (!interrupt.aborted) {

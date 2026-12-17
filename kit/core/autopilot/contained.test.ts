@@ -26,6 +26,7 @@ import {
   dependencies,
   importWork,
   openForBox,
+  phaseEnv,
   takeBundle,
   WRITABLE_CACHES,
 } from "./src/sandbox/contained.ts";
@@ -114,6 +115,38 @@ describe("a contained phase's unit", () => {
       `${base.run}/egress.sock:/run/kit-sandbox/egress.sock`,
     );
     expect(web).toContain("PrivateNetwork=yes"); // still its own namespace: the endpoint is the only way out
+  });
+
+  test("only the session phase gets the model relay's env: a gate or rebase has no model URL, key or relay name", () => {
+    // tests in a boxed gate aimed their mock providers at the relay (AI SDKs read *_BASE_URL/*_API_KEY from env)
+    const d = temp();
+    const relay = join(d, "relay.json");
+    writeFileSync(
+      relay,
+      JSON.stringify({
+        upstream: "https://api.acme.test",
+        headers: { "x-api-key": "k" },
+        env: { ACME_TOKEN: "kit-relay" },
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(relay, 0o600);
+    const cfg = { relay, gateEnv: { TOOL_HOME: "/opt/tool" }, secrets: [] };
+    const given = { KIT_RUN_ID: "r1", ANTHROPIC_API_KEY: "sk-real", OPENAI_BASE_URL: "https://x" };
+    const model = /^(KIT_MODEL_|ANTHROPIC_|OPENAI_|ACME_TOKEN$)/;
+    for (const kind of ["gate", "rebase"] as const) {
+      const env = phaseEnv(cfg, kind, given, { bun: "/opt/bun" });
+      expect(Object.keys(env).filter((k) => model.test(k))).toEqual([]);
+      expect(env.KIT_RUN_ID).toBe("r1");
+    }
+    expect(phaseEnv(cfg, "gate", given, {}).KIT_GATE_SANDBOX).toBe("1");
+    expect(phaseEnv(cfg, "gate", given, {}).TOOL_HOME).toBe("/opt/tool");
+    const session = phaseEnv(cfg, "session", given, {});
+    expect(session.ANTHROPIC_BASE_URL).toBe(session.KIT_MODEL_URL);
+    expect(session.ANTHROPIC_API_KEY).toBe("kit-relay"); // a placeholder, never the runner's value
+    expect(session.OPENAI_BASE_URL).toBe(`${session.KIT_MODEL_URL}/v1`);
+    expect(session.ACME_TOKEN).toBe("kit-relay");
+    expect(session.TOOL_HOME).toBeUndefined();
   });
 
   test("a folder bound read-only is opened for the box's uid (runner umask 077); links not followed, nothing writable", () => {
@@ -330,6 +363,12 @@ describe("work out of the box", () => {
       expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "launch")).toBe(false);
       expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "aso")).toBe(true);
       expect(boxesKind("keywords", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "keywords")).toBe(false);
+      // a follow-up is never unboxed by the lever: not by its kind, its job id or `*`
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=followup,job:ops-followup\n");
+      expect(boxesKind("followup", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "ops-followup")).toBe(true);
+      writeFileSync(prod, "KIT_CONTAINED_UNBOXED=*\n");
+      expect(boxesKind("followup", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "ops-followup")).toBe(true);
+      expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "aso")).toBe(false);
       writeFileSync(prod, "KIT_CONTAINED_UNBOXED=job:Launch\n"); // not a job id: malformed, box all
       expect(boxesKind("custom", { KIT_HOST_ENV: host, KIT_ENV_FILES: prod }, "Launch")).toBe(true);
       // a job id in the host file (every product reads it) is malformed there: box everything

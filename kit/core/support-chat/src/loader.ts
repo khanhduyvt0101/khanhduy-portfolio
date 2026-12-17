@@ -18,6 +18,7 @@
  */
 import {
   CHAT_COOKIE_DAYS,
+  CHAT_OPENED_EVENT,
   CHAT_RESUME_PARAM,
   CHAT_RESUME_PATH,
   type ChatConfig,
@@ -341,10 +342,12 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
         const w = await waitForWidget();
         if (!w) return false;
         w.onShow?.(() => {
+          markOpened();
           launcher?.setOpen(true);
           placePanel();
         });
         w.onHide?.(() => {
+          isOpen = false;
           const hadFocus = document.activeElement === frameOf(config?.inboxID);
           hideSkeleton();
           launcher?.setOpen(false);
@@ -464,7 +467,20 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     }
   };
 
+  /** `CHAT_OPENED_EVENT` once per open (the desk's own show after our open is the same open). */
+  let isOpen = false;
+  function markOpened() {
+    if (isOpen || destroyed) return;
+    isOpen = true;
+    try {
+      window.dispatchEvent(new CustomEvent(CHAT_OPENED_EVENT, { detail: { returning: chatted() } }));
+    } catch {
+      // A listener's error must not break the chat.
+    }
+  }
+
   async function open(): Promise<boolean> {
+    markOpened();
     const seq = ++openSeq;
     const still = () => seq === openSeq && !destroyed;
     start(); // opened before the idle start (a Help button, #support-chat): start now
@@ -560,6 +576,7 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
   }
 
   function close() {
+    isOpen = false;
     openSeq++;
     clearTimeout(slowTimer);
     hideSkeleton();

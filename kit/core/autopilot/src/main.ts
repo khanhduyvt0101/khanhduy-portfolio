@@ -2,9 +2,11 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { settleTelemetry } from "../../cli/src/telemetry.ts";
 import { dropGitHookEnv } from "../../gates/src/git-env.ts";
 import { retryMinute } from "./busy-retry.ts";
 import { findJob, loadSettings, resolveJob, toCron } from "./config.ts";
+import { agedOpen, fileBreach } from "./issue-age.ts";
 import { parseFixes, queueTransition } from "./issues.ts";
 import { KIT_COMMAND_TIMEOUT_S } from "./kit.ts";
 import { Ledger } from "./ledger.ts";
@@ -68,7 +70,10 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
                             host stops scheduling the product), --paused those of jobs the scheduler holds paused (the
                             next sync without them enables them again). Exit 1
                             when a monitor could not be updated (or watch lacks the endpoint)
-  report digest [--fleet]   send the daily digest of this product (or one line per product of this machine)
+  report digest [--fleet]   send the daily digest of this product (or one line per product of this machine); the
+                            product digest also runs the issue-age check and files a breach
+  issue-age [--file]        watch issues of this product open > 24 h and not blocked on the owner (rule 18): exit 1
+                            lists them, --file hands ONE task a day to the follow-up job; exit 2 = watch could not tell
   report speed [--dry-run]  the fleet's delivery speed, last 7 days vs the week before (lead time p50, held %, gate
                             p50) as one report, at most once in 6 days (schedule it weekly); --dry-run only prints it
   status                    runs of the last 24 h, outbox backlog, held reports
@@ -104,7 +109,9 @@ function parse(argv: string[]) {
     if (!a.startsWith("--")) pos.push(a);
     else if (a.includes("=")) flags[a.slice(2, a.indexOf("="))] = a.slice(a.indexOf("=") + 1);
     else if (
-      ["json", "dry-run", "help", "fleet", "prune", "off", "shadow", "write", "stdin", "check"].includes(a.slice(2))
+      ["json", "dry-run", "help", "fleet", "prune", "off", "shadow", "write", "stdin", "check", "file"].includes(
+        a.slice(2),
+      )
     )
       flags[a.slice(2)] = "1";
     else flags[a.slice(2)] = argv[++i] ?? "";
@@ -355,9 +362,18 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
   }
   const ledger = Ledger.open(s.stateDir);
   try {
+    if (cmd === "issue-age") {
+      const c = await agedOpen(s, process.env);
+      const filed = flags.file === "1" ? fileBreach(ledger, s, c) : null;
+      const data = { ...c, filed };
+      const line = `${c.line}${filed ? ` (filed for the follow-up job: ${filed})` : ""}`;
+      return c.code === 0 ? ok(data, line) : fail(line, c.code === 1 ? EXIT.error : 2, data);
+    }
     if (cmd === "report" && arg === "digest") {
       // A production schedule can skip every job via precheck. Retry booking without starting a paid run.
       const delivery = s.environment === "production" && s.cashbook.url ? await flushOutbox(ledger, s) : undefined;
+      // the fix loop's daily check (rule 18): a product issue open > 24 h becomes one follow-up task; never fatal
+      if (!flags.fleet && s.watch.url) fileBreach(ledger, s, await agedOpen(s, process.env));
       await flushReports(ledger, s, s.product);
       const d = flags.fleet ? await fleetDigest(ledger, s) : await digest(ledger, s);
       return ok({ ...d, ...(delivery && { delivery }) }, d.sent ? d.text : "digest: nothing worth a message");
@@ -557,5 +573,6 @@ if (import.meta.main) {
     console.log(JSON.stringify({ status: out.status, reason: out.reason, data: out.data, next: out.next }));
   else if (out.code === EXIT.ok || out.human) console.log(out.human ?? "ok");
   else console.error(out.reason);
+  await settleTelemetry();
   process.exit(out.code);
 }

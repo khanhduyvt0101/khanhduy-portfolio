@@ -30,7 +30,7 @@ export function licenseAt(args: Args): { root: string; config: LicenseConfig | n
 }
 
 const BLOCK = "license";
-const SKILLS = ["kit-bootstrap", "kit-update", "kit-adopt", "kit-add-platform", "kit-autopilot-setup"];
+const SKILLS = ["kit-bootstrap", "kit-update", "kit-adopt", "kit-add-platform", "kit-autopilot-setup", "idea-research"];
 /** Where a configured kit checkout carries the notice: what agents and people read first, and every entry skill. */
 export const NOTICE_FILES = [
   "AGENTS.md",

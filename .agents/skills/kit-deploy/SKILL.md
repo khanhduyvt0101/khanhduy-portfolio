@@ -72,6 +72,9 @@ sample with the database locale in the old and new image (identical), restore th
 container on the new image and run `pg_amcheck --heapallindexed` (exit 0), do staging first, then after the prod
 recreate `REINDEX INDEX CONCURRENTLY` the indexes on collatable columns and `ALTER DATABASE <db> REFRESH COLLATION
 VERSION` (also `template0`) until Postgres logs no "collation version mismatch". Never move the database major here.
+Distro fix not in the upstream image yet: `bun kit/core/rollout/patch-image-cli.ts --base <image@digest> --name
+<product>/<svc> --package <pkg> ...` (only those packages upgraded, tag names the image ID), scan it, pin that ref,
+apply as above; back to the upstream digest once it carries the fix.
 
 ## Moving to another host (cutover) and removing the old one
 

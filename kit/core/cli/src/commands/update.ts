@@ -17,6 +17,7 @@ import { findRoot, hasLegacyKind, loadManifest, type Manifest, saveManifest } fr
 import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
 import { compareVersions, isVersion } from "../semver.ts";
+import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
 
 const PENDING = ".kit/update-pending.json";
@@ -176,6 +177,7 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
   const latestReleaseUrl = kitLatestReleaseUrl(kit.root);
   const feedback = kitFeedback(kit.root);
   const includedToolKeys = kitIncludedToolKeys(kit.root);
+  const telemetry = kitTelemetry(kit.root);
   // A release may move the repos made from it to a new update address, unless the owner chose one.
   const upstream = manifest.kit.upstreamChosen ? undefined : kitUpstream(kit.root);
   manifest.kit = {
@@ -188,6 +190,7 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
     ...(latestReleaseUrl ? { latestReleaseUrl } : {}),
     ...(feedback ? { feedback } : {}),
     ...(includedToolKeys ? { includedToolKeys } : {}),
+    ...(telemetry ? { telemetry } : {}),
   };
   saveManifest(root, manifest);
 
@@ -424,7 +427,39 @@ export async function update(ctx: Ctx): Promise<Result> {
     );
 
   const writes = wantsApply && !ctx.dryRun;
+  // Opt-in usage events (telemetry.ts): an applied or failed update, with the failed step; nothing when not opted in.
+  const from = manifest.kit.version;
+  const at: UpdateStep = { step: "fetch", startedAt: Date.now() };
+  try {
+    return await planOrApply(ctx, root, manifest, wantsApply, at);
+  } catch (error) {
+    if (writes)
+      sendTelemetry(
+        "kit_update_failed",
+        { from_version: from, to_version: at.target, step: at.step, error_code: errorCode(error) },
+        { root },
+      );
+    throw error;
+  }
+}
+
+/** Where an update is (for the failed-update event): fetch, plan or apply, and the version it goes to. */
+interface UpdateStep {
+  step: "fetch" | "plan" | "apply";
+  startedAt: number;
+  target?: string;
+}
+
+async function planOrApply(
+  ctx: Ctx,
+  root: string,
+  manifest: Manifest,
+  wantsApply: boolean,
+  at: UpdateStep,
+): Promise<Result> {
+  const writes = wantsApply && !ctx.dryRun;
   const kit = targetKit(ctx, root, manifest);
+  at.target = kit?.version;
   if (kit && writes && process.env[REEXEC] !== "1" && cliDiffers(kit.root)) reexec(ctx, root, kit);
   // One-time rewrite of the pre-rename kind "hq" (note 0.1.0-077); the plan reports it as pending.
   const kindRenamed = hasLegacyKind(root);
@@ -443,10 +478,23 @@ export async function update(ctx: Ctx): Promise<Result> {
     const result = upToDate(manifest);
     return withCompany(normalized.length ? { ...result, data: { ...result.data, normalized } } : result);
   }
+  at.step = "plan";
   const plan = buildPlan(root, manifest, kit, config.update?.replacedPlatforms);
   const merge = threeWay(ctx, root, manifest, kit, plan);
   if (!wantsApply || ctx.dryRun) return withCompany(planResult(plan, merge, wantsApply));
   const human = plan.changes.filter((c) => c.action === "human");
   if (human.length && !ctx.yes) return withCompany(planResult(plan, merge));
-  return withCompany(applyResult(plan, manifest, apply(root, manifest, kit, plan, merge)));
+  at.step = "apply";
+  const pending = apply(root, manifest, kit, plan, merge);
+  sendTelemetry(
+    "kit_update_applied",
+    {
+      from_version: plan.from,
+      to_version: plan.to,
+      conflicts: pending.files.length + pending.changes.length + pending.managed.length,
+      duration_s: (Date.now() - at.startedAt) / 1000,
+    },
+    { root },
+  );
+  return withCompany(applyResult(plan, manifest, pending));
 }

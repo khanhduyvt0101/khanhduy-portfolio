@@ -412,3 +412,35 @@ test("browser: identify, setPersonProperties and capture's $set drop email, name
     ["capture", "plan_changed", { plan: "pro" }, { $set: { plan: "pro" }, $set_once: undefined }],
   ]);
 });
+
+test("browser: every support chat open (window event of kit/core/support-chat) is sent as support_chat_opened", () => {
+  const calls: unknown[][] = [];
+  const w = browserWatch as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const saved = { init: w.init, register: w.register, setTag: w.setTag, capture: w.capture };
+  for (const k of Object.keys(saved)) w[k] = (...a: unknown[]) => void calls.push([k, ...a]);
+  const g = globalThis as { window?: unknown };
+  const page = Object.assign(new EventTarget(), { location: { origin: "https://kitdemo.test" } });
+  g.window = page;
+  try {
+    browser.resetKitForTests();
+    browser.initKit({
+      productId: "kitdemo",
+      key: KEY,
+      host,
+      environment: "production",
+      productionOrigins: ["https://kitdemo.test"],
+    });
+    page.dispatchEvent(new CustomEvent("kit-support-chat:opened", { detail: { returning: true } }));
+    page.dispatchEvent(new CustomEvent("kit-support-chat:opened", { detail: null }));
+    browser.resetKitForTests();
+    page.dispatchEvent(new CustomEvent("kit-support-chat:opened"));
+  } finally {
+    Object.assign(w, saved);
+    delete g.window;
+  }
+  expect(calls.filter((c) => c[0] === "capture")).toEqual([
+    ["capture", "support_chat_opened", { returning: true }],
+    ["capture", "support_chat_opened", { returning: false }],
+  ]);
+  expect(browser.SUPPORT_CHAT_OPENED).toBe("kit-support-chat:opened");
+});

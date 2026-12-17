@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bugfixPrecheck } from "./src/bugfix-precheck.ts";
 import { resolveSettings } from "./src/config.ts";
 import { featurePrecheck } from "./src/feature-precheck.ts";
 import { openTasks, toDigest } from "./src/followup.ts";
+import { agedOpen, fileBreach } from "./src/issue-age.ts";
 import { Ledger } from "./src/ledger.ts";
 import { urgentIssueOf } from "./src/pipeline.ts";
 import { digest } from "./src/report.ts";
@@ -89,6 +91,39 @@ describe("real-signal gates", () => {
     ledger.close();
   });
 
+  test("owed issues: a failed fix is urgent without a real user; an issue open > 6 h with nobody on it starts bugfix", async () => {
+    const stateDir = tmp("kit-owed-");
+    const w = { url: "http://watch.test", project: "demo", token: "t" };
+    const f = { stateDir, product: "demo" };
+    // a watch whose only open issues are a failed fix (DEMO-7) and an old unowned server error (DEMO-9), no real user
+    let aged: unknown[][] = [];
+    const watch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/v1/urgent")) return Response.json({ issues: [{ short_id: "DEMO-7" }] });
+      const q = String(JSON.parse(String(init?.body ?? "{}")).query ?? "");
+      if (q.includes("work_state = 'fix_failed' and id in"))
+        return Response.json({ rows: [[7, "svc", "fix_failed", 0]] });
+      if (q.includes("json_extract(work")) return Response.json({ rows: aged });
+      return Response.json({ rows: [] });
+    }) as typeof fetch;
+    const urgent = await urgentPrecheck(w, [], watch, [], f);
+    expect([urgent.code, urgentIssueOf(urgent.line)]).toEqual([0, "DEMO-7"]);
+    const s = resolveSettings({ autopilot: { product: "demo", stateDir, jobs: ["bugfix"] } }, tmp("kit-owedrepo-"), {});
+    const env = { WATCH_TOKEN: "t", FEEDBACK_APP_ID: "demo" };
+    const quiet = await bugfixPrecheck({ ...s, watch: { ...s.watch, url: w.url, project: "demo" } }, env, {
+      fetcher: watch,
+      reports: async () => null,
+    });
+    expect(quiet.code).toBe(1);
+    aged = [[9, "Failed query", null, 0]];
+    const owed = await bugfixPrecheck({ ...s, watch: { ...s.watch, url: w.url, project: "demo" } }, env, {
+      fetcher: watch,
+      reports: async () => null,
+    });
+    expect(owed.code).toBe(0);
+    expect(owed.line).toContain("KIT_INPUT_ISSUES: DEMO-9");
+  });
+
   test("feature precheck: a real user's idea or the issue book; team, internal and test reports are not", async () => {
     const r = (over: Partial<SignalReport>): SignalReport => ({
       id: `fb-${++seq}`,
@@ -154,6 +189,33 @@ describe("real-signal gates", () => {
     expect(handed.map((t) => t.run.job).sort()).toEqual(["feature", "growth"]);
     for (const t of handed) toDigest(ledger, s, t);
     expect(openTasks(ledger, s).digest).toHaveLength(0);
+    ledger.close();
+  });
+
+  test("issue age: an issue open > 24 h becomes ONE follow-up task a day; an older watch cannot tell", async () => {
+    const repo = tmp("kit-age-");
+    const s0 = resolveSettings(
+      { autopilot: { product: "demo", stateDir: join(repo, "state"), followup: true, jobs: ["bugfix"] } },
+      repo,
+      {},
+    );
+    const s = { ...s0, watch: { ...s0.watch, url: "http://watch.test", project: "demo" } };
+    const env = { WATCH_TOKEN: "t" };
+    const answer = (body: unknown) => (async () => Response.json(body)) as unknown as typeof fetch;
+    const item = { project: "demo", short_id: "DEMO-4", title: "x", work_state: null, owner: null, open_for_s: 90000 };
+    expect((await agedOpen(s, env, answer({ apps: [] }))).code).toBe(2);
+    expect((await agedOpen(s, env, answer({ open_over_24h_issues: [] }))).code).toBe(0);
+    const c = await agedOpen(s, env, answer({ open_over_24h_issues: [item, { ...item, project: "other" }] }));
+    expect([c.code, c.issues.length, c.line]).toEqual([1, 1, "issue age: 1 open > 24 h: DEMO-4 25h none"]);
+    const ledger = Ledger.open(s.stateDir);
+    const now = Date.now();
+    const id = fileBreach(ledger, s, c, now);
+    expect(id).toBeTruthy();
+    expect(fileBreach(ledger, s, c, now + 60_000)).toBe(id); // same day: the same task
+    const run = ledger.getRun(id as string);
+    expect(run).toMatchObject({ job: "bugfix", handoff: "followup" });
+    expect(run?.action).toContain("DEMO-4");
+    expect(fileBreach(ledger, s, { ...c, code: 0, issues: [] }, now)).toBeNull();
     ledger.close();
   });
 

@@ -6,7 +6,9 @@
  *   than `ATTEMPT_CAP` agent runs on it this week (an issue at the cap goes to the owner's digest instead); or
  * - a claimed/investigating issue that still hurts real users and nobody really works on: errors after the claim, or
  *   a claim older than 6 h (same cap); or
- * - an open `bug` report from a real user in the Feedback service (new, or triaged without a bug id).
+ * - an open `bug` report from a real user in the Feedback service (new, or triaged without a bug id);
+ * - an issue the fix loop owes an answer for, real user or not (`agedIssues`): a failed fix, open > 6 h with nobody
+ *   on it, or a claim/PR with no update for 24 h (owner target: no issue open > 24 h unless it waits on him).
  *
  *   bun kit/core/autopilot/src/bugfix-precheck.ts
  *
@@ -17,6 +19,7 @@
  */
 import { loadSettings } from "./config.ts";
 import {
+  agedIssues,
   applyCap,
   fromRealUser,
   openReports,
@@ -59,13 +62,26 @@ export async function bugfixPrecheck(
     ).filter((i) => !runningOn(s.stateDir, s.product, i.id, now));
     for (const i of again) if (!issues.some((x) => x.id === i.id)) issues.push(i);
     if (again.length) notes.push(`claimed but recurring/stale: ${again.map((i) => i.id).join(", ")}`);
+    // owed regardless of users: failed fixes, open > 6 h with nobody on it, stale claims/PRs (best effort: an older
+    // watch without the work columns leaves the real-user signal alone)
+    const owed = (await agedIssues(watch, { fetcher: deps.fetcher, now }).catch(() => [])).filter(
+      (i) => !issues.some((x) => x.id === i.id) && !runningOn(s.stateDir, s.product, i.id, now),
+    );
+    issues.push(...owed);
+    if (owed.length)
+      notes.push(
+        `open with nobody on it: ${owed
+          .slice(0, 5)
+          .map((i) => i.id)
+          .join(", ")}`,
+      );
     const { open, capped } = applyCap(s.stateDir, s.product, issues, now);
     if (capped.length)
       notes.push(`capped (owner digest): ${capped.map((c) => `${c.id} after ${c.attempts} runs`).join(", ")}`);
     if (open.length)
       return {
         code: 0,
-        line: `bugfix precheck: ${open.length} real-user issue(s): ${open
+        line: `bugfix precheck: ${open.length} issue(s): ${open
           .slice(0, 5)
           .map((i) => `${i.id} (${i.users} user${i.users === 1 ? "" : "s"})`)
           .join(", ")}${notes.length ? `; ${notes.join("; ")}` : ""}\nKIT_INPUT_ISSUES: ${open

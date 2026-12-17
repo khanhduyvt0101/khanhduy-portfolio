@@ -12,6 +12,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../util.ts";
+import { parseCron, period } from "./cron.ts";
 
 export const LANES = ["care", "release", "growth", "custom", "digest", "platform"] as const;
 export type Lane = (typeof LANES)[number];
@@ -114,6 +115,34 @@ export function writeManifest(stateDir: string, m: Manifest) {
 export const readOwners = (stateDir: string): Owners => readJson<Owners>(join(fleetDir(stateDir), "owners.json"), {});
 export const modeOf = (owners: Owners, product: string, lane: Lane, pm?: ProductManifest | null): Mode =>
   pm?.fleet?.off || pm?.fleet?.lanes?.[lane] === false ? "legacy" : (owners[product]?.[lane]?.mode ?? "legacy");
+
+const MIN = 60_000;
+/** How long a queued item may wait before it is dropped (stale urgent work is not replayed hours later). */
+export function ttlMs(e: Entry, now: number): number {
+  if (e.priority === 0) return 45 * MIN;
+  if (e.lane === "care" || e.lane === "platform") return Math.min(6 * 3600_000, Math.max(30 * MIN, periodOf(e, now)));
+  return 24 * 3600_000;
+}
+export function periodOf(e: Entry, now: number): number {
+  try {
+    return period(parseCron(e.cron), now);
+  } catch {
+    return 3600_000;
+  }
+}
+
+/**
+ * How long a due slot of this job may wait in a fleet lane's queue before it starts (its TTL; past it the reaper's
+ * freshness check owns the slot: dropped/expired, "expected step did not run"). 0 when no fleet lane runs the job
+ * (legacy or shadow lane, not in the manifest, no fleet state): its scheduler starts it on the slot. The job's Watch
+ * dead-man adds this to its margin, or a slot the dispatcher holds for leases under load shows as `missed`.
+ */
+export function queueWaitMs(stateDir: string, product: string, job: string, now: number): number {
+  const pm = readManifest(stateDir)?.products?.[product];
+  const e = pm?.entries?.find((x) => x.job === job);
+  if (!pm || !e) return 0;
+  return modeOf(readOwners(stateDir), product, e.lane, pm) === "fleet" ? ttlMs(e, now) : 0;
+}
 
 /**
  * Why a product (or one of its lanes or jobs) must not start now: the host kill switches `PAUSED` / `PAUSED.<p>`

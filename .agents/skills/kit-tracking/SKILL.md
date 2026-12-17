@@ -43,6 +43,13 @@ Feedback signals (thumbs, cancel or paywall reason, corrections) are watch event
 or the signal route of `kit/core/feedback`). A bug report or idea is not an event: it goes to the feedback
 service (`kit-wire-services` step 6).
 
+## 2b. Kit CLI usage events (buyer machines)
+
+Opt-in only (`tracking.md` rule 14): offer them with `telemetry: { url, licenceLink? }` in the kit copy's
+`kit.json`; never send without the person's yes (`kit init` question, `kit telemetry on`). Add an event only to
+`TELEMETRY_EVENTS` in `core/cli/src/telemetry.ts` with its allowed property names (codes and counts), then update the
+seller's FAQ and privacy page wording in the same release. Check: `bun test kit/core/cli/telemetry.test.ts`.
+
 ## 3. What not to track
 
 - Personal data or anything a user typed: email, name, phone, address, message, prompt, search text. The

@@ -25,6 +25,7 @@ import { tryReadJson, writeText } from "../fsx.ts";
 import { isSecureUrl, licenceOriginProblem, readUserFile, urlOf } from "../licence-trust.ts";
 import { LICENSE_KEY_ENV } from "../license.ts";
 import { KitError } from "../result.ts";
+import { seatHeaders, seatHint } from "../seat-session.ts";
 import type { ToolDeps } from "./lib.ts";
 
 export interface IncludedToolKeysConfig {
@@ -141,7 +142,12 @@ export async function fetchIncludedKey(
   try {
     response = await deps.fetch(config.url, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", "x-license-key": licence },
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        "x-license-key": licence,
+        ...(await seatHeaders(config.url, deps.env)),
+      },
       body: JSON.stringify({ tool: tool.name }),
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -155,6 +161,12 @@ export async function fetchIncludedKey(
   if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect")
     return {
       why: `the kit licence server answered with a redirect for the ${tool.title} key; the kit does not follow it. Set ${tool.keyEnv} instead (the key is in your purchase mail and on the download page)`,
+    };
+  const hint = seatHint(config.url, response);
+  if (hint) console.error(hint);
+  if (response.status === 401 && response.headers.get("x-kit-seat") === "login")
+    return {
+      why: `the kit licence server wants a seat login on this machine for the ${tool.title} key: run kit login --email <your address> once, or set ${tool.keyEnv}`,
     };
   if ([401, 403, 404, 410].includes(response.status))
     return {

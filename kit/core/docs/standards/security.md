@@ -159,6 +159,9 @@ prompt injection, and a determined attacker gets past every published one.
     executes what its session wrote in the OS sandbox of rule 10, one fresh unit per phase: the session and each fix
     round (the enforcing host, model through the relay), the gate (`kit gate` in the box: no network, so no build
     queue; the base's own `kit/` bound over the copy; the verdict for that commit only), a rebase onto a moved base.
+    Only a session or fix round gets the model relay: its socket and its env (`KIT_MODEL_*`, `ANTHROPIC_*`/`OPENAI_*`
+    URLs and placeholder keys, the relay file's own names); a gate or rebase gets neither, so the tree's code there
+    reaches no model and its tests never aim at one.
     Each unit gets a new standalone copy of the tree at an exact commit of the runner's own repository, writable at
     the worktree's path, plus the base worktree's dependencies (bun's `node_modules/.bun` store bound read-only, the
     rest of each `node_modules` copied, never chowned; a folder bound read-only is given read for others, as a
@@ -204,7 +207,8 @@ prompt injection, and a determined attacker gets past every published one.
     that needs a credentialed API, a product whose gate needs host tools); `job:<id>` in the same list names one job,
     so a job that truly cannot be boxed leaves the rest of its kind boxed (say why in a comment next to it); only the
     product's own env file (the last of `KIT_ENV_FILES`) may name a job (in a shared or the host file it is malformed:
-    box all). It is read only from owner files, never
+    box all). A follow-up is never unboxed (its kind, its `job:<id>` and `*` do not apply to it): a tainted task never
+    reaches its session (rule 5), so a contained follow-up only exists by its job's config and needs no host. It is read only from owner files, never
     from the process environment: the product's env files (`KIT_ENV_FILES`, the last one that sets the key wins as in
     the shim; empty = box all), else the host file. A listed file that is a link, writable by others, not the
     runner's or root's, inside the checkout the runner works in, or unreadable, and a malformed list, box everything. Every such run is noted before any work (a note that cannot be written boxes the run), a

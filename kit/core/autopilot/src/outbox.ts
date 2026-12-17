@@ -12,7 +12,7 @@ import {
   watchClient,
 } from "./issues.ts";
 import type { Ledger, OutboxRow } from "./ledger.ts";
-import { checkInSlug, monitorConfig } from "./monitors.ts";
+import { checkInSlug, monitorConfig, queueMin } from "./monitors.ts";
 import type { Job, RunRecord, Settings } from "./types.ts";
 import { ulid, writeAtomic } from "./util.ts";
 
@@ -564,7 +564,7 @@ export async function sendCheckIn(
     message: `${r.status}/${r.outcome}`.slice(0, 200),
     environment: "production",
     // the same config `autopilot monitors` registers whenever the schedule is (re)installed (monitors.ts)
-    monitor_config: monitorConfig(job),
+    monitor_config: monitorConfig(job, queueMin(s, job.id, now)),
   };
   const res = await fetch(`${s.watch.url.replace(/\/+$/, "")}/v1/batch`, {
     method: "POST",

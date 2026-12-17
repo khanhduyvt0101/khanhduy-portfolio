@@ -122,6 +122,8 @@ if (fixes.includes(scenario)) {
     git_global: process.env.GIT_CONFIG_GLOBAL ?? "",
   };
   writeFileSync(join(".autopilot", "answer.json"), JSON.stringify(answer));
+  if (existsSync(join(dir, "effects.json")))
+    writeFileSync(join(".autopilot", "effects.json"), readFileSync(join(dir, "effects.json"), "utf8"));
 } else if (scenario === "support-effects") {
   // A boxed support session: one report in the prompt; answers through .autopilot/effects.json, also tries what the
   // runner must refuse (another report, no report, a second reply, a status only the release sets, a link off the

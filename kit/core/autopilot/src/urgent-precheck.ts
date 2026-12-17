@@ -2,7 +2,8 @@
  * Zero-token precheck of the frequent outage `bugfix` job (`docs/standards/autopilot.md` rules 14 and 18): run a fix
  * session only when a health URL fails (a real outage), or watch holds an unclaimed urgent production issue of this
  * product that hit a real user (`signal.ts`: an errored distinct id with real-user events in the last 7 days) and
- * took fewer than `ATTEMPT_CAP` agent runs this week. An issue at the cap gets no further run: it is noted for the
+ * took fewer than `ATTEMPT_CAP` agent runs this week (a failed recorded fix counts without a real user: watch marks
+ * it urgent when it comes back). An issue at the cap gets no further run: it is noted for the
  * owner's daily digest (`<stateDir>/capped/`). The job keeps `source: "watch-urgent"` (the bugfix default); the
  * precheck names the issue to take (`KIT_URGENT_ISSUE:`), so the run claims that one, not a capped or unreal one.
  * An event-started run (`autopilot trigger --issue`, env `KIT_ISSUE`) checks that issue only.
@@ -18,7 +19,7 @@
  * own issues), else the runner's write token (`tokenEnv`).
  */
 import { loadSettings } from "./config.ts";
-import { applyCap, realIssues, SIGNAL_WINDOW_MS } from "./signal.ts";
+import { applyCap, failedFixes, realIssues, SIGNAL_WINDOW_MS } from "./signal.ts";
 import type { Settings } from "./types.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string; issue?: string; issues?: string[] };
@@ -64,6 +65,9 @@ async function realOnly(
   const wanted = f.issue ? [f.issue] : (found.issues ?? []);
   try {
     const real = await realIssues(watch, now - SIGNAL_WINDOW_MS, { only: wanted, active: false, fetcher });
+    // a regression after a recorded fix is owed at once, real user or not (rule 18): our fix did not hold
+    for (const i of await failedFixes(watch, wanted, fetcher).catch(() => []))
+      if (!real.some((x) => x.id === i.id)) real.push(i);
     const { open, capped } = applyCap(f.stateDir, f.product, real, now);
     const notes = [
       wanted.length > real.length ? `${wanted.length - real.length} without a real user` : "",
