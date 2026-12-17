@@ -245,6 +245,47 @@ test("gates contract: after orders steps; a dependency that did not pass skips, 
   }
 });
 
+test("gates contract: a step starts once its own dependencies are done, not after every earlier step", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-gates-graph-"));
+  try {
+    for (const dir of ["a", "b", "c"]) mkdirSync(join(root, dir));
+    const step = (id: string, run: string, cwd: string, extra: Partial<ResolvedStep> = {}): ResolvedStep => ({
+      id,
+      run,
+      cwd,
+      inputs: [`${cwd}/**`],
+      from: "deploy",
+      ...extra,
+    });
+    // `follow` needs only `quick`: it must run while `slow` (no relation) is still running
+    const steps = [
+      step("slow", "sleep 2 && touch ../slow.done", "a"),
+      step("quick", "exit 0", "b"),
+      step("follow", "test ! -e ../slow.done", "c", { after: ["quick"] }),
+      step("same-dir", "test -e ../slow.done", "a"),
+    ];
+    const outcome = await runGate({
+      root,
+      gate: "deploy",
+      steps,
+      files: listFiles(root),
+      changed: null,
+      useCache: false,
+      jobs: 4,
+      hosts: null,
+    });
+    // steps sharing a cwd still run in declared order (same-dir sees what slow wrote)
+    expect(outcome.results.map((r) => `${r.id}=${r.status}`)).toEqual([
+      "slow=ok",
+      "quick=ok",
+      "follow=ok",
+      "same-dir=ok",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("gates contract: --affected, an unaffected dependency never skips an affected step; a failed one still does", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-gates-affected-after-"));
   try {

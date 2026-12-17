@@ -14,7 +14,10 @@ shell (`sh` on POSIX, `cmd` on Windows): keep it a plain command without shell-s
   hit counts only while every output exists; otherwise the step re-runs. Declare them on build steps.
 - `{changed}` in `run` expands to the changed files (filtered by `inputs`); the step is skipped when there are none.
 - `{key}` in `run`, `cwd` and `inputs` resolves to the package path recorded in the manifest.
-- Steps sharing a `cwd` run in order; different directories run in parallel (`gates.jobs`, default 4).
+- Steps sharing a `cwd` run in order; different directories run in parallel (`gates.jobs`, default 4). Steps whose
+  work runs on the build queue (`gates.remote`, `host: "buildq"`, a pack step with `host: null`) are a group of their
+  own per directory, outside `jobs`: they run beside the local steps there, so a step that reads what another writes
+  names it in `after`.
 - `after: [id, ...]` orders steps (a build before the deploy plan that reads it): the step starts once those steps of
   the same gate run passed (`ok` or `hit`). A dependency that failed or was skipped skips the step with the reason
   (`after web:server:build: failed`), never a pass, except a dependency with nothing to do in an affected-only run

@@ -7,7 +7,7 @@ import { expandHome, git, headCommit, isLocalUpstream } from "./git.ts";
 import type { Manifest } from "./manifest.ts";
 import { RELEASE_EXIT, releaseKeyDeps, verifyTree } from "./release-sign.ts";
 import { KitError } from "./result.ts";
-import { isVersion, sortVersions } from "./semver.ts";
+import { isVersion, sortVersions, tagHoldsLine } from "./semver.ts";
 
 export interface PackStep {
   id: string;
@@ -65,6 +65,8 @@ export interface Kit {
   /** Default packs of a new product (kit.json `productPlatforms`, only those on disk). */
   productPlatforms: string[];
   patchNotesByCommit?: true;
+  /** Set when a version tag names a later patch than kit.json's line (`version` is the tag's): one tag per merge. */
+  lineTag?: true;
 }
 
 /** Git-ignored note of the kit checkout a repo was created from; `kit add platform` falls back to it. */
@@ -240,6 +242,14 @@ export function cloneSource(upstream: string): string {
   return bundlePath(path) ?? (isAbsolute(path) ? pathToFileURL(path).href : path);
 }
 
+/** `kit` as version tag `version`: the tag's version, marked when it names a later patch than kit.json. */
+export const asTagged = (kit: Kit, version: string): Kit =>
+  version === kit.version ? kit : { ...kit, version, lineTag: true };
+
+/** Tag `version` may hold kit.json `kitVersion`: exactly, or (not for an edition, which sets its own) a later patch. */
+const holds = (version: string, kitVersion: string, edition: boolean) =>
+  edition ? version === kitVersion : tagHoldsLine(version, kitVersion);
+
 /**
  * A checkout of the upstream at tag `<tagPrefix><version>`, kept under `.kit/cache/upstream/`. Full history: the plan
  * reads which notes were added after the product's installed commit (`notesAt`).
@@ -248,7 +258,9 @@ export function fetchKit(productRoot: string, origin: KitOrigin, version: string
   const { upstream } = origin;
   const tag = `${origin.tagPrefix}${version}`;
   const dir = join(productRoot, ".kit", "cache", "upstream", version);
-  if (tryReadJson<KitJson>(join(dir, "kit.json"))?.version === version) return loadKit(dir);
+  const cached = tryReadJson<KitJson>(join(dir, "kit.json"));
+  if (cached?.version && holds(version, cached.version, cached.patchNotesByCommit === true))
+    return asTagged(loadKit(dir), version);
   if (offline && !isLocalUpstream(upstream))
     throw new KitError(`${tag} is not cached and --offline forbids fetching ${upstream}`);
   rmSync(dir, { recursive: true, force: true });
@@ -268,11 +280,12 @@ export function fetchKit(productRoot: string, origin: KitOrigin, version: string
   ]);
   if (!run.ok) throw new KitError(`cannot fetch ${tag} from ${upstream}: ${run.err.split("\n").pop()}`, 2);
   const kit = loadKit(dir);
-  if (kit.version !== version) {
+  if (!holds(version, kit.version, kit.patchNotesByCommit === true)) {
     rmSync(dir, { recursive: true, force: true });
     throw new KitError(`${tag} holds kit ${kit.version}, not ${version}`, 2);
   }
-  return kit;
+  // a patch tag of the line kit.json names (one tag per merge): the tag is the version
+  return asTagged(kit, version);
 }
 
 /**

@@ -56,7 +56,9 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
 4. Every step MUST declare `inputs`, or it always runs. The kit itself (`kit/core/**`, `kit.config.ts`,
    `.kit/packs/**`) is an input of every step, so a kit update re-runs them all (kit docs, Markdown and the
    autopilot runner excepted: no step reads them). A gate MUST NOT be re-run to "make sure": an unchanged
-   tree is a cache hit (Git common directory `kit-gate/`, or `.kit/cache/gate` without Git).
+   tree is a cache hit (Git common directory `kit-gate/`, or `.kit/cache/gate` without Git). A gate offloaded to
+   the build queue sends only the steps this machine has not proven, keeps the job's passes here (the deploy gate
+   and a re-gate after a rebase reuse them) and runs its own build-queue steps beside the job.
    Why: an uncached step re-runs unchanged work on every call; a cached, affected-only gate is much faster.
    Check: a second `bun run kit gate full` on the same tree reports every step as `hit`.
 
@@ -91,10 +93,35 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
 
 9. "Merge it" means see it through: open the PR, wait for its checks with one blocking command, merge on
    green, confirm the release or deploy that follows ran, then clean up (`working-style.md` rule 14).
-10. One request is one PR. Split only for a concrete reason (one migration per PR, separate release trains) and
-    say why in the PR. A change across repos is linked PRs released in dependency order (skill `kit-release`).
-    Why (9-10): owner rules: merges were left waiting for a person; one request arrived as several PRs.
+10. One request is one PR, and changes ready for the same product at the same time ship as few PRs and one
+    release: fold them into one PR instead of releasing each. Split only what cannot merge together (one migration
+    per PR, a separate release train, a part still red) and say why in the PR. A change across repos is linked PRs
+    released in dependency order (skill `kit-release`).
+    Why (9-10): owner rules: merges were left waiting for a person; one request arrived as several PRs; one release
+    per small change multiplied lock waits and observe windows.
     Check: review of the PR list per request.
+
+11. Steps run as a dependency graph. Give independent steps their own `cwd` (one per workspace or platform folder;
+    steps sharing a `cwd` run one at a time) and name in `after` only steps whose output the step reads: a step
+    starts when its `after` steps are done, and `after` on a build-queue job step waits for the whole job.
+    Build-queue steps run beside local steps.
+    Why: root-folder steps and needless `after` made gates serial (one monorepo gate 635 -> 332 s once coverage and
+    typecheck got their own folders).
+    Check: `bun run kit gate full --plan --json`: independent steps have different `cwd` and no `after` between them.
+
+12. A native or device job builds in a git-ignored folder of its synced checkout, not in the job's temp folder (the
+    build queue runs one job per checkout, so the folder stays warm and unshared). A project whose Simulator jobs
+    name their devices per `$BUILDQ_SIM_SLOT` passes `--sim-slot` so its jobs run side by side. One build-queue
+    label per job kind (learned RAM and run time are per label).
+    Why: a cold per-job build cost minutes per gate (216 s -> 14 s warm); one project's Simulator jobs queued 38-61
+    min behind each other.
+    Check: the product's gate-remote scripts use no `TMPDIR` build root.
+
+13. A speed fix measures first (pass records `kit-gate/`, build-queue jobs, release logs), removes the measured cause
+    with the smallest change (product config before kit code, no new setting, flag, retry or watchdog) and measures
+    again on the same host. Safety and old clients stay as they are (`deploy.md` rule 19).
+    Why: owner rule: simple and effective; knobs and watchdogs added upkeep without speed.
+    Check: the PR states before and after seconds from the same host.
 
 ## Security check
 

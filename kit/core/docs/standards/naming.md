@@ -51,9 +51,13 @@ Applies to ids, scopes, bundle ids, env vars, branches, units, commits and chang
     Why: the same job kind under different names (`bugs` / `bugfix`) splits reports and config.
     Check: doctor findings `config-invalid` and `autopilot-job` (unknown kind).
 
-11. A kit version tag `<kit.json name>@x.y.z` MUST point at a commit every product of the fleet pins on its main
-    and ran its full gate green on, with `x.y.z` = `kit.json` `version` at that commit; never a tag on an untried
-    commit, never a moved tag. Right after a tag, one change sets `kit.json` to the next version (next minor while
-    0.x) and commits `bun run changelog`; new notes go to `releases/<next>/notes/`.
-    Why: a tag is what outside users update to by default; only a commit the whole fleet already ran is safe.
-    Check: every product's `.kit/manifest.json` `kit.commit` equals the tagged sha; `git tag -l '<name>@*'`.
+11. Every merge to the kit's `main` MUST get the next version tag `<kit.json name>@x.y.z`, cut right after the
+    merge by `bun run tag -- --sha <merge commit> --push` (the merge tool runs it): `x.y` is `kit.json` `version`'s
+    line, `z` one past the line's newest tag (`kit.json` holds `x.y.0`); the annotated tag's message is that tag's
+    changelog (notes and commits since the previous tag). Never a tag off `main`, never a moved tag, never a tag
+    behind the newest one. A new minor (a breaking change while 0.x) is one change that sets `kit.json` to
+    `x.(y+1).0`; its notes go to `releases/x.(y+1).0/notes/`, patch tags keep adding to `releases/x.y.0/notes/`.
+    Why: every main commit passed the full gate (merges require it), so a tag per merge gives editions and outside
+    users a semver version and a changelog for each change without waiting for a release train.
+    Check: `git tag -l '<name>@*' --contains <merge>`; `kit update` installs a patch tag of the line (it reads the
+    line's notes by commit).

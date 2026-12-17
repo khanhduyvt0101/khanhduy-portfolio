@@ -8,7 +8,9 @@ description: Use when writing or running tests. What to test, gates.
 Use when you write, run, move or judge tests, or split a large suite between gates. The rules are not
 repeated here: `kit/core/docs/standards/testing.md` (what may be tested, what is forbidden) and
 `kit/core/docs/standards/gates.md` (the four gates, their budgets, where checks run). The safety net for the
-small merge gate is the release: `.agents/skills/kit-release/SKILL.md`.
+small merge gate is the release: `.agents/skills/kit-release/SKILL.md`. Gate shape and speed (own `cwd` per
+independent step, `after` only for real inputs, warm native builds, measure before a speed fix): `gates.md`
+rules 11-13.
 
 `kit gate` is an optional shortcut: it runs the package's own test and typecheck scripts, cached. Running
 `bun test <file>` or a package script directly stays valid.

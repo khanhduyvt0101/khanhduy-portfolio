@@ -72,7 +72,7 @@ test("update --apply-pristine hands the run to the target kit's CLI when it diff
       [
         'import { writeFileSync } from "node:fs";',
         'const dir = process.argv[process.argv.indexOf("--dir") + 1] ?? ".";',
-        'writeFileSync(dir + "/reexec.json", JSON.stringify({ argv: process.argv.slice(2), guard: process.env.KIT_UPDATE_REEXEC, cwd: process.cwd() }));',
+        'writeFileSync(dir + "/reexec.json", JSON.stringify({ argv: process.argv.slice(2), guard: process.env.KIT_UPDATE_REEXEC, version: process.env.KIT_UPDATE_REEXEC_VERSION, cwd: process.cwd() }));',
         'console.log(JSON.stringify({ status: "ok", reason: "new cli", data: { newCli: true }, next: [] }));',
         "process.exit(0);",
         "",
@@ -87,6 +87,8 @@ test("update --apply-pristine hands the run to the target kit's CLI when it diff
     expect(applied.out.data).toEqual({ newCli: true });
     const record = JSON.parse(readFileSync(join(product, "reexec.json"), "utf8"));
     expect(record.guard).toBe("1");
+    // the version the parent resolved (a patch tag may name more than the checkout's kit.json)
+    expect(record.version).toBe("9.9.9");
     expect(record.argv).toEqual(expect.arrayContaining(["update", "--apply-pristine", "--json", "--kit", upstream]));
     // Same product, whatever symlinks the temp path goes through.
     expect(realpathSync(record.argv[record.argv.indexOf("--dir") + 1])).toBe(realpathSync(product));

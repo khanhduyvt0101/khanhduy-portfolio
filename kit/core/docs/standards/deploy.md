@@ -23,9 +23,16 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
    build, upload and switch checks) and MUST NOT re-run merge tests or a device matrix. Live proof in rule 14
    is triggered by the release or cut-over, not a repeat of the merge suite. For mobile qualification before
    handoff, use the one-run default in `testing.md` rule 10, not a separate staging rehearsal.
-   Why: re-running tests at deploy repeats work the merge gate already proved and can double deploy time.
+   A release script runs `gate:deploy` alone, never `gate:full` before it (the deploy gate holds every full step and
+   reuses its passes), and never inside the host's heavy slot (the gate offloads itself). A build script that wants
+   check or test proof reads the gate's pass records of that tree (`collectSteps`, `stepKey`, `hasPass`) instead of
+   running them again.
+   Why: re-running tests at deploy repeats work the merge gate already proved and can double deploy time; the
+   full+deploy pair ran the tests twice on a cache miss, and a wrapped gate queued minutes while holding the release
+   lock.
    Check: `bun run kit gate deploy` after a green `gate:full` reports those steps as `hit`;
-   `bun run kit gate deploy --plan --json` lists no deploy-only test step.
+   `bun run kit gate deploy --plan --json` lists no deploy-only test step; `rg -n 'gate.?full' <release scripts>`
+   is empty.
 
 3. A release MUST NOT hold an agent session open while waiting on external processing (notarization, store
    processing, long builds). Pack release scripts are split in two: a submit half that returns at once and a
@@ -114,3 +121,13 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
     for days while the repo and the scan said it was patched.
     Check: `stateful-cli.ts --service <svc> -- <compose command>` prints that each service runs its pinned image;
     the backup job's log names the apply line.
+18. The parts of one release (Workers, static sites, API and bot) roll out together through `kit/core/rollout`
+    (`rolloutParallel`): one observe window per stage, clients promoted after the API (`promoteAfter`), all-or-nothing
+    rollback; staging parts side by side too. No product-own canary code: rollout fixes reach the product with the
+    kit update.
+    Why: canaries one after another were most of the deploy time (768 -> 473 s and 522 -> 277 s on two products).
+    Check: the deploy log shows one observe window per stage; `deploy --dry-run` lists the parts of the stage together.
+19. A release never breaks clients already in users' hands (installed apps, extensions, bots, open web pages):
+    API and data changes are additive, and an old path is removed only once no supported client calls it.
+    Why: owner rule; store and desktop clients update late and cannot be rolled back.
+    Check: the upgrade-over-production proof in skill `kit-release` ("Client apps") passes; review of removed paths.

@@ -444,3 +444,28 @@ test("browser: every support chat open (window event of kit/core/support-chat) i
   ]);
   expect(browser.SUPPORT_CHAT_OPENED).toBe("kit-support-chat:opened");
 });
+
+test("browser: initKit starts on a window without DOM events (product test stubs) and skips chat-open counting", () => {
+  const calls: unknown[][] = [];
+  const w = browserWatch as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const saved = { init: w.init, register: w.register, setTag: w.setTag, capture: w.capture };
+  for (const k of Object.keys(saved)) w[k] = (...a: unknown[]) => void calls.push([k, ...a]);
+  const g = globalThis as { window?: unknown };
+  g.window = { location: { origin: "https://kitdemo.test" } };
+  try {
+    browser.resetKitForTests();
+    const started = browser.initKit({
+      productId: "kitdemo",
+      key: KEY,
+      host,
+      environment: "production",
+      productionOrigins: ["https://kitdemo.test"],
+    });
+    expect(started).not.toBeNull();
+    browser.resetKitForTests();
+  } finally {
+    Object.assign(w, saved);
+    delete g.window;
+  }
+  expect(calls.map((c) => c[0])).toEqual(["init", "register", "setTag"]);
+});

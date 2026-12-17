@@ -25,7 +25,7 @@ export interface ResolvedStep {
    */
   wants?: string[];
   timeoutSec?: number;
-  /** Full ids of steps of this gate run that must pass first; unset = runs in the first wave, in parallel. */
+  /** Full ids of steps of this gate run that must pass first; unset = starts at once, in parallel. */
   after?: string[];
   /** Gate the step was declared in. */
   from: GateName;
@@ -166,6 +166,94 @@ export function missingOutputDeps(steps: ResolvedStep[], changed: string[] | nul
   return forced;
 }
 
+/** Capabilities a step needs that this machine lacks. */
+function missingCaps(options: Pick<GateOptions, "hosts">, step: ResolvedStep): string[] {
+  return [step.host ?? []]
+    .flat()
+    .filter((cap) =>
+      options.hosts ? !options.hosts.includes(cap) : cap in OS_CAPS && OS_CAPS[cap] !== process.platform,
+    );
+}
+
+/**
+ * A step whose work runs on the build queue while this machine only waits: sent through `gates.remote`, a pack step
+ * the product placed itself (`host: null`), or a build-queue client (`host: "buildq"`). It does not wait for the
+ * local steps of its directory (they share no machine), only for the other build-queue steps there.
+ */
+export function onBuildQueue(options: GateOptions, step: ResolvedStep): boolean {
+  if (missingCaps(options, step).length > 0 && Boolean(options.remote)) return true;
+  return (step.dispatch === true && step.pack !== undefined) || [step.host ?? []].flat().includes("buildq");
+}
+
+/** The step's command with `{changed}` filled in; null when it has no relevant changed file. */
+function commandOf(options: Pick<GateOptions, "root" | "files" | "changed">, step: ResolvedStep): string | null {
+  if (!step.run.includes("{changed}")) return step.run;
+  const { root, changed } = options;
+  const pool = (changed ?? options.files).filter((f) => existsSync(join(root, f)));
+  const relevant = step.inputs?.length ? pool.filter((f) => matchesAny(f, step.inputs ?? [])) : pool;
+  if (relevant.length === 0) return null;
+  return step.run.replaceAll("{changed}", relevant.map((f) => quoteArg(f)).join(" "));
+}
+
+/** A step without inputs always runs, except in the deploy gate for steps the full gate already passed on this tree. */
+const cacheable = (gate: GateName, step: ResolvedStep) =>
+  Boolean(step.inputs?.length) || (gate === "deploy" && step.from === "full");
+
+type KeyOptions = Pick<GateOptions, "root" | "gate" | "files" | "changed">;
+
+/**
+ * Pass key of a step run on this tree without `gates.remote`, as a run here would record it. Null for a step another
+ * machine's pass must not stand for: `{changed}` (that machine picks its own files) and declared `outputs` (they stay
+ * there; an older build here would pass as this one).
+ */
+export function passKey(options: KeyOptions, step: ResolvedStep): string | null {
+  if (step.invalid || step.run.includes("{changed}") || step.outputs?.length) return null;
+  return stepKey(options.root, { run: step.run, cwd: step.cwd, inputs: step.inputs }, options.files);
+}
+
+/**
+ * Ids of the steps this machine already passed on this tree and can run (their outputs present, every capability
+ * here): a run here would be a cache hit.
+ */
+export function cachedSteps(options: KeyOptions & Pick<GateOptions, "hosts">, steps: ResolvedStep[]): string[] {
+  const dir = passDirectory(options.root);
+  return steps
+    .filter((step) => {
+      const command = step.invalid ? null : commandOf(options, step);
+      if (command === null || !cacheable(options.gate, step) || missingCaps(options, step).length) return false;
+      const key = stepKey(options.root, { run: command, cwd: step.cwd, inputs: step.inputs }, options.files);
+      const produced = (step.outputs ?? []).every((path) => existsSync(join(options.root, path)));
+      return produced && hasPass(options.root, key, dir);
+    })
+    .map((step) => step.id);
+}
+
+/** Record passes another machine proved for this tree (keys taken before the tree was sent there). */
+export function recordPasses(
+  root: string,
+  gate: GateName,
+  passes: { id: string; key: string; seconds: number }[],
+): void {
+  const dir = passDirectory(root);
+  for (const pass of passes) recordPass(root, pass.key, { step: pass.id, gate, seconds: pass.seconds }, dir);
+}
+
+/** Set by `stopSteps`: no further step starts in this process. */
+let stopping = false;
+
+/**
+ * Stop the gate run: no further step starts, every running one gets SIGTERM (a remote client cancels its job), then
+ * SIGKILL after the grace.
+ */
+export function stopSteps(graceSec = KILL_GRACE_S): void {
+  stopping = true;
+  const running = [...live];
+  for (const pid of running) killTree(pid, "SIGTERM");
+  setTimeout(() => {
+    for (const pid of running) if (live.has(pid)) killTree(pid, "SIGKILL");
+  }, graceSec * 1000).unref();
+}
+
 async function runStep(
   options: GateOptions,
   step: ResolvedStep,
@@ -180,11 +268,8 @@ async function runStep(
     ...(reason ? { reason } : {}),
   });
   if (step.invalid) return { ...done("failed", step.invalid), tail: step.invalid };
-  const missing = [step.host ?? []]
-    .flat()
-    .filter((cap) =>
-      options.hosts ? !options.hosts.includes(cap) : cap in OS_CAPS && OS_CAPS[cap] !== process.platform,
-    );
+  if (stopping) return { ...done("failed", "stopped"), tail: "stopped" };
+  const missing = missingCaps(options, step);
   const remote = missing.length > 0 && Boolean(options.remote);
   // an unaffected step needs no machine at all: a missing capability makes a run incomplete only for steps it must run
   if (
@@ -196,13 +281,8 @@ async function runStep(
     return done("skipped", "unaffected");
   if (missing.length && !remote) return { ...done("skipped", `needs host: ${missing.join(", ")}`), needs: missing };
 
-  let command = step.run;
-  if (command.includes("{changed}")) {
-    const pool = (changed ?? options.files).filter((f) => existsSync(join(root, f)));
-    const relevant = step.inputs?.length ? pool.filter((f) => matchesAny(f, step.inputs ?? [])) : pool;
-    if (relevant.length === 0) return done("skipped", "no changed files");
-    command = command.replaceAll("{changed}", relevant.map((f) => quoteArg(f)).join(" "));
-  }
+  let command = commandOf(options, step);
+  if (command === null) return done("skipped", "no changed files");
   // Remote: the rewritten command is the cache key, so only a remote exit 0 counts as this step's pass.
   if (remote)
     command = (options.remote ?? "")
@@ -212,12 +292,10 @@ async function runStep(
       .replaceAll("{cmd}", quoteArg(command));
   const via = remote ? { via: "remote" as const } : {};
 
-  // A step without inputs always runs, except in the deploy gate for steps the full gate already passed on this tree.
-  const cacheable = Boolean(step.inputs?.length) || (gate === "deploy" && step.from === "full");
   const key = stepKey(root, { run: command, cwd: step.cwd, inputs: step.inputs }, options.files);
   // Restore-or-rerun: the cache holds the pass, not the artifact, so a missing output means the step runs again.
   const produced = (step.outputs ?? []).every((path) => existsSync(join(root, path)));
-  if (options.useCache && cacheable && produced && hasPass(root, key, passDir)) return done("cached");
+  if (options.useCache && cacheable(gate, step) && produced && hasPass(root, key, passDir)) return done("cached");
 
   options.onStepStart?.(step);
   const started = performance.now();
@@ -296,33 +374,7 @@ async function runStep(
   return { id: step.id, status: "failed", seconds, reason, ...via, tail: trimTail(output) || reason, log };
 }
 
-/** One wave: one directory at a time per group (steps sharing a cwd run in order), `jobs` groups at once. */
-async function runWave(
-  options: GateOptions,
-  steps: ResolvedStep[],
-  byId: Map<string, StepResult>,
-  passDir: string,
-  forced: Set<string>,
-): Promise<void> {
-  const groups = new Map<string, ResolvedStep[]>();
-  for (const step of steps) groups.set(step.cwd, [...(groups.get(step.cwd) ?? []), step]);
-  const queue = [...groups.values()];
-  const worker = async () => {
-    for (let group = queue.shift(); group; group = queue.shift()) {
-      for (const step of group) byId.set(step.id, await runStep(options, step, passDir, forced));
-    }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, queue.length)) }, worker));
-}
-
-/**
- * Runs the steps in waves: a step with `after` starts once every step it names has a result in this run; steps
- * without `after` all start in the first wave. A step whose dependency did not pass (ok or cached) is skipped with the
- * reason, except a dependency with nothing to do in an affected-only run (`unaffected`, `no changed files`): its last
- * pass still holds, so the step decides for itself whether it is affected. A dependency that is not a step of this
- * run, or a cycle, fails the step. Results keep the declared order.
- */
-/** Skipped with nothing to do (affected-only run): the dependency's last pass still holds, so it never blocks. */
+/** A dependency with nothing to do in an affected-only run: its last pass still holds, so it never blocks. */
 const NOTHING_TO_DO = new Set(["unaffected", "no changed files"]);
 
 /** A dependency result that holds back the steps ordered after it: failed, or skipped for any other reason. */
@@ -331,7 +383,18 @@ function blocks(dep: StepResult): boolean {
   return !(dep.status === "skipped" && !dep.needs && NOTHING_TO_DO.has(dep.reason ?? ""));
 }
 
+/**
+ * Runs the steps as a dependency graph: a step starts as soon as every step it names in `after` has a result in this
+ * run (not when a whole earlier group is done); steps without `after` start at once. Steps sharing a cwd run one at a
+ * time, the first ready one in declared order next; at most `jobs` directories run local steps at once. Build-queue
+ * steps (`onBuildQueue`) of a directory are a line of their own, outside the `jobs` limit: this machine only waits for
+ * them, so they run beside its local steps (the build queue sizes and places them). A step whose dependency did not
+ * pass (ok or cached) is skipped with the reason, except a dependency with nothing to do in an affected-only run
+ * (`unaffected`, `no changed files`): its last pass still holds, so the step decides for itself whether it is
+ * affected. A dependency that is not a step of this run, or a cycle, fails the step. Results keep the declared order.
+ */
 export async function runGate(options: GateOptions): Promise<GateOutcome> {
+  stopping = false;
   const passDir = passDirectory(options.root);
   const forced = missingOutputDeps(options.steps, options.changed, options.root);
   const byId = new Map<string, StepResult>();
@@ -344,18 +407,17 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
     if (unknown.length) failNow(step, `after: ${unknown.join(", ")} is not a step of this gate`);
     else pending.push(step);
   }
-  while (pending.length) {
-    const ready = pending.filter((step) => (step.after ?? []).every((id) => byId.has(id)));
-    if (!ready.length) {
-      for (const step of pending) failNow(step, `after: cycle among ${step.after?.join(", ")}`);
-      break;
-    }
-    pending = pending.filter((step) => !ready.includes(step));
-    const runnable: ResolvedStep[] = [];
-    for (const step of ready) {
-      const blocker = (step.after ?? []).map((id) => byId.get(id)).find((dep) => dep && blocks(dep));
-      if (!blocker) runnable.push(step);
-      else
+  const lineOf = (step: ResolvedStep) => `${onBuildQueue(options, step) ? "queue" : "local"}:${step.cwd}`;
+  const busy = new Set<string>();
+  const running = new Set<Promise<void>>();
+  const maxLocal = Math.max(1, options.jobs);
+  let localBusy = 0;
+  for (;;) {
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const step of pending) {
+        const blocker = (step.after ?? []).map((id) => byId.get(id)).find((dep) => dep && blocks(dep));
+        if (!blocker) continue;
         byId.set(step.id, {
           id: step.id,
           status: "skipped",
@@ -364,9 +426,33 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
           // a dependency skipped for a missing capability leaves this step unchecked too (incomplete, --strict)
           ...(blocker.needs ? { needs: blocker.needs } : {}),
         });
+        changed = true;
+      }
+      pending = pending.filter((step) => !byId.has(step.id));
     }
-    await runWave(options, runnable, byId, passDir, forced);
+    const started = new Set<ResolvedStep>();
+    for (const step of pending) {
+      if (!(step.after ?? []).every((id) => byId.has(id))) continue;
+      const line = lineOf(step);
+      const local = line.startsWith("local:");
+      if (busy.has(line) || (local && localBusy >= maxLocal)) continue;
+      busy.add(line);
+      if (local) localBusy++;
+      started.add(step);
+      const run: Promise<void> = runStep(options, step, passDir, forced).then((result) => {
+        byId.set(step.id, result);
+        busy.delete(line);
+        if (local) localBusy--;
+        running.delete(run);
+      });
+      running.add(run);
+    }
+    pending = pending.filter((step) => !started.has(step));
+    // nothing runs and nothing could start: what is left waits on itself (a cycle)
+    if (!running.size) break;
+    await Promise.race(running);
   }
+  for (const step of pending) failNow(step, `after: cycle among ${step.after?.join(", ")}`);
   const results = options.steps.flatMap((step) => byId.get(step.id) ?? []);
   const needs = [...new Set(results.flatMap((r) => r.needs ?? []))].sort();
   return { ok: results.every((r) => r.status !== "failed"), results, incomplete: needs.length > 0, needs };

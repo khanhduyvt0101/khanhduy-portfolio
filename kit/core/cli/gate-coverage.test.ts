@@ -155,7 +155,7 @@ test("the build-queue job repeats the gate, never the caller's command or its lo
 });
 
 describe("offloaded proofs", () => {
-  test("a pass recorded without the coverage rule is not reused for a posted verdict; --no-cache runs again", () => {
+  test("a pass recorded without the coverage rule is not reused for a posted verdict; --no-cache runs again", async () => {
     const dir = join(tmp, "proof");
     mkdirSync(dir);
     g(dir, "init", "-q");
@@ -164,19 +164,26 @@ describe("offloaded proofs", () => {
     process.argv[1] = join(dir, "core/cli/src/main.ts");
     try {
       const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
-      expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0); // plain pass (pre-push)
-      expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, {})).toMatchObject({
+      expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0); // plain pass (pre-push)
+      expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, {})).toMatchObject({
         data: { reused: true },
       });
-      expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, { complete: true })).toBe(9);
+      expect(
+        await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, { complete: true }),
+      ).toBe(9);
       // the job is told to apply the rule
       const strict = 'case {cmd} in *"KIT_GATE_REQUIRE_COMPLETE=1"*) exit 0;; esac; exit 8';
-      expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: strict }, [], false, { complete: true })).toBe(0);
+      expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: strict }, [], false, { complete: true })).toBe(
+        0,
+      );
       expect(
-        offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, { complete: true }),
+        await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, { complete: true }),
       ).toMatchObject({ data: { reused: true } });
       expect(
-        offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, { complete: true, noCache: true }),
+        await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, [], false, {
+          complete: true,
+          noCache: true,
+        }),
       ).toBe(9);
     } finally {
       process.argv[1] = argv1 ?? "";

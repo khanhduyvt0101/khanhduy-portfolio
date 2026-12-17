@@ -9,14 +9,14 @@ import { kitFeedback } from "../feedback.ts";
 import { copyFile, hashFile, normalizeJson, tryReadJson, walk, writeJson } from "../fsx.ts";
 import { isLocalUpstream } from "../git.ts";
 import { packCopyPath } from "../install.ts";
-import { fetchKit, fetchRef, type Kit, loadKit, signedKit, upstreamVersions } from "../kitsource.ts";
+import { asTagged, fetchKit, fetchRef, type Kit, loadKit, signedKit, upstreamVersions } from "../kitsource.ts";
 import { checkLatestRelease, kitLatestReleaseUrl, kitUpstream, updateCheckUrl, updateLine } from "../latest-release.ts";
 import { kitLicense, requireLicense } from "../license.ts";
 import { syncManaged, templateDir } from "../managed.ts";
 import { findRoot, hasLegacyKind, loadManifest, type Manifest, saveManifest } from "../manifest.ts";
 import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
-import { compareVersions, isVersion } from "../semver.ts";
+import { compareVersions, isVersion, tagHoldsLine } from "../semver.ts";
 import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
 
@@ -85,6 +85,9 @@ function targetKit(ctx: Ctx, root: string, manifest: Manifest): Kit | null {
     kit = fetchRef(root, manifest.kit, ref, ctx.offline);
   } else if (explicit) {
     kit = loadKit(resolve(explicit));
+    // the re-run of an update by the target's CLI (reexec): the parent resolved a patch tag of kit.json's line
+    const tagged = process.env[REEXEC] === "1" ? process.env[REEXEC_VERSION] : undefined;
+    if (tagged && tagHoldsLine(tagged, kit.version) && !kit.patchNotesByCommit) kit = asTagged(kit, tagged);
   } else {
     let target = to;
     if (!target) {
@@ -338,6 +341,8 @@ function resolveChange(
 const KIT_JSON = [".kit/manifest.json", ".kit/managed.json", PENDING];
 /** Set on the update the CLI hands to the target kit's CLI, so that one never hands it on again. */
 const REEXEC = "KIT_UPDATE_REEXEC";
+/** The version the parent resolved for the target (a patch tag may name a later patch than the checkout's kit.json). */
+const REEXEC_VERSION = "KIT_UPDATE_REEXEC_VERSION";
 /** The sources this CLI runs from: its own files plus the core modules it imports. */
 const CLI_DIRS = ["cli/src", "gates/src", "config/src"];
 
@@ -370,7 +375,7 @@ function reexec(ctx: Ctx, root: string, kit: Kit): never {
   ];
   const run = spawnSync(process.execPath, [join(kit.root, "core", "cli", "src", "main.ts"), ...argv], {
     cwd: process.cwd(),
-    env: { ...process.env, [REEXEC]: "1" },
+    env: { ...process.env, [REEXEC]: "1", [REEXEC_VERSION]: kit.version },
     stdio: "inherit",
   });
   process.exit(run.status ?? EXIT.internal);
