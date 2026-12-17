@@ -119,6 +119,22 @@ written to `<state>/stateful-<svc>.failed`, so the next night skips it (exit 3) 
 after the nightly backup (quiet hour, fresh backup). Set `stop_grace_period` on a database service so a clean shutdown
 fits in it. Exit codes: 0 nothing to do or applied, 1 usage/tool failure, 3 drift left, 5 not healthy in time.
 
+## Patched base images (distro fix before upstream rebuilds)
+
+When the distro shipped a security fix but the upstream image (e.g. the official database image) has not been
+rebuilt yet, build a derived image instead of waiting:
+
+```sh
+bun kit/core/rollout/patch-image-cli.ts --base postgres:18-trixie@sha256:<digest> --name <product>/postgres \
+  --package passwd --package login.defs                          # prints the ref to pin, last line
+```
+
+It builds `FROM <base@digest>` plus one `apt-get install --only-upgrade <packages>` (Alpine: `apk upgrade <packages>`)
+step, restores the base's user, checks each package's version changed (else exit 3, nothing tagged: no fix in the
+mirror yet) and tags `<name>:<base tag>-<image id 12>`. Pin that ref with `pull_policy: never` and apply it with
+`stateful-cli.ts`; scan the new ref before rolling. Drop the derived image (back to the upstream digest) once
+upstream ships the fix. The image is local: a rebuild gets a new ID, so a new host means a new pin.
+
 ## Static assets under per-request splits
 
 Use `mergeImmutableAssets` in both directions on disposable artifacts, retaining earlier hashed chunks, CSS and fonts.

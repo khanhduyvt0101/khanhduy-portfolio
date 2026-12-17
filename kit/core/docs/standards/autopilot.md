@@ -22,7 +22,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
    Whatever (re)registers the entries also runs `autopilot monitors --prune` (watch monitor config without a run),
    so a changed schedule never shows as false `missed` slots until the job's next start. Pausing a job in the
    scheduler (a freeze, a cut-over) disables its monitor in the same step (`--paused <job,...>`) and resuming
-   enables it, or every paused slot shows as `missed`.
+   enables it, or every paused slot shows as `missed`. A job a fleet lane dispatches (rule 19) gets its queue time
+   (the lane's TTL) on its monitor's margin, in the sync and in every check-in: the dispatcher holds low-priority
+   slots while the agent leases are taken, and a slot that never starts is the reaper's freshness item, not `missed`.
 
 3. Jobs MUST be declared in `kit.config.ts` `autopilot.jobs` (`id`, `kind`, `schedule` in UTC, `needs`, ...).
    Every run has a turn and a time limit (the kind's defaults unless the job sets its own); the runner passes them
@@ -204,13 +206,22 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     `feature-precheck.ts`; `precheck: null` turns it off); the urgent precheck keeps only urgent issues that hit a
     real user (`--all-issues` for jobs that keep our own machines running). Reports from internal installs and the
     host's team installs (`KIT_TEAM_INSTALLS`) do not count. A feature job builds requests only, never ideas of its
-    own; a bug job never sweeps logs for work nobody reported. An issue that took 2 agent runs in 7 days gets no
-    third: the daily digest lists it for the owner. The follow-up job re-runs (`retry`) any job, but gives an agent
-    session only to failures and asks of signal jobs (kinds `bugfix`, `support`, `release`); those of other jobs go
-    to the digest.
+    own; a bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
+    without a real user: a failed fix (it came back after a recorded fix: urgent at once), an issue open > 6 h with
+    nobody on it, and a claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
+    > 24 h unless it is `blocked` with a note naming the owner's step: the product digest checks it daily
+    (`autopilot issue-age`) and hands a breach to the follow-up job as ONE task a day. A fix names its repro and how
+    it was verified; a close without a code change names the fix that shipped and the proof; watch records a resolve
+    only with its note and counts a return after such a close as `reopened`, never as a failed fix. An issue that
+    took 2 agent runs in 7 days gets no third: the daily digest lists it for the owner. The follow-up job re-runs
+    (`retry`) any job, but gives an agent session only to failures and asks of signal jobs (kinds `bugfix`,
+    `support`, `release`); those of other jobs go to the digest.
     Why: owner rule: tokens go to finding users; 89 % of maintenance tokens were spent on own ideas, log sweeps and
-    autopilots working on each other's asks, and one issue with 3 affected users took 33 runs.
-    Check: `bun test kit/core/autopilot/signal.test.ts`; `autopilot run feature --dry-run --json` names the precheck.
+    autopilots working on each other's asks, and one issue with 3 affected users took 33 runs. Owner target (later):
+    no issue open > 24 h; server and job errors without a user sat open for days, and closes without a fix
+    ("one-off") made two thirds of the 30-day "regressions after fix".
+    Check: `bun test kit/core/autopilot/signal.test.ts`; `autopilot run feature --dry-run --json` names the precheck;
+    `autopilot issue-age`.
 19. A host with many products schedules by fleet lanes, not one scheduler job per product job: six lanes (`care`,
     `release`, `growth`, `custom`, `digest`, `platform`) queue the entries whose own cron fired (zero tokens), ONE
     `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support/platform-lane

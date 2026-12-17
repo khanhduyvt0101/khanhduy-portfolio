@@ -48,6 +48,16 @@
           },
           "additionalProperties": false
         },
+        "telemetry": {
+          "description": "Copied from the kit's kit.json when it offers opt-in usage events; absent otherwise (the CLI never asks and never sends). Nothing is sent until the person says yes (kit telemetry on).",
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "url": { "type": "string", "minLength": 1 },
+            "licenceLink": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
         "includedToolKeys": {
           "description": "Copied from the kit's kit.json when it names a server for included tool keys; absent otherwise (kit tools add needs --key or the tool's environment variable).",
           "type": "object",

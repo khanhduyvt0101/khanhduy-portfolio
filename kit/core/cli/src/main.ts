@@ -15,15 +15,18 @@ import { forge } from "./commands/forge.ts";
 import { gate } from "./commands/gate.ts";
 import { add, init } from "./commands/init.ts";
 import { license, licenseAt } from "./commands/license.ts";
+import { login, logout, seats } from "./commands/login.ts";
 import { map } from "./commands/map.ts";
 import { release } from "./commands/release.ts";
 import { schema } from "./commands/schema.ts";
 import { services } from "./commands/services.ts";
+import { telemetry } from "./commands/telemetry.ts";
 import { tools } from "./commands/tools.ts";
 import { update } from "./commands/update.ts";
 import type { Ctx } from "./ctx.ts";
 import { refreshLicense, settleLicenseRefresh } from "./license.ts";
 import { EXIT, fail, KitError, ok, type Result, toJson } from "./result.ts";
+import { settleTelemetry } from "./telemetry.ts";
 
 // Run from a git hook, the CLI and every step it spawns must act on the directory they are in.
 dropGitHookEnv();
@@ -38,6 +41,9 @@ const HANDLERS: Record<string, (ctx: Ctx) => Promise<Result>> = {
   feedback,
   gate,
   license,
+  login,
+  logout,
+  seats,
   map,
   release,
   context,
@@ -45,6 +51,7 @@ const HANDLERS: Record<string, (ctx: Ctx) => Promise<Result>> = {
   forge,
   schema,
   services,
+  telemetry,
   tools: (ctx) => tools(ctx),
 };
 
@@ -102,5 +109,5 @@ else {
   if (result.human) (result.status === "error" ? console.error : console.log)(result.human);
   if (result.status !== "ok" && result.next.length) console.log(`next: ${result.next.join(" ; ")}`);
 }
-await settleLicenseRefresh();
+await Promise.all([settleLicenseRefresh(), settleTelemetry()]);
 process.exit(result.code);

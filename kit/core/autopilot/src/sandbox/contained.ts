@@ -202,12 +202,16 @@ function ownerSetting(file: string, name: string): string | null | undefined {
 /**
  * Whether a contained run of this job is boxed: not when the lever names its kind (or `*`), or the job itself as
  * `job:<id>` (the narrow form: a job that truly cannot be boxed does not unbox its whole kind).
+ * A follow-up is always boxed: the lever never names it. Its host work (secrets, runner env, Kit PRs) is for tasks of
+ * internal or operator lineage, which run with the operator profile anyway; a tainted task never reaches a follow-up
+ * session (`followup.ts` `openTasks`), so a contained follow-up (a job set to `profile: "contained"`) has no host need.
  */
 export const boxesKind = (
   kind: string,
   env: Record<string, string | undefined> = process.env,
   jobId?: string,
 ): boolean => {
+  if (kind === "followup") return true;
   const k = unboxedKinds(env);
   return !(k.has("*") || k.has(kind) || (jobId !== undefined && k.has(`job:${jobId}`)));
 };
@@ -548,18 +552,8 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         }
         progs = programs(o.env);
         if (!progs.bun) throw new SandboxUnavailable("no bun binary to run the box's bridge");
-        const facts = {
-          ...p.env,
-          // the gate in the box runs here (no build queue: no network, no token) and posts nothing
-          ...(p.kind === "gate"
-            ? { KIT_GATE_OFFLOADED: "1", KIT_GATE_REQUIRE_COMPLETE: "1", KIT_GATE_STATUS: "0", KIT_GATE_SANDBOX: "1" }
-            : {}),
-        };
         env = {
-          // the host's toolchain locations (KIT_SANDBOX_ENV), gate phases only; first, so nothing below is overridden
-          ...(p.kind === "gate" ? (c.gateEnv ?? {}) : {}),
-          ...boxEnv(facts, progs, session ? loadRelay(c.relay).env : {}, c.secrets),
-          ...gateFacts(facts),
+          ...phaseEnv(c, p.kind, p.env ?? {}, progs),
           ...(egress ? egressEnv() : {}),
           ...(svc ? servicesEnv(Object.keys(services)) : {}),
         };
@@ -654,6 +648,32 @@ function egressDeny(env: Record<string, string | undefined>): string[] {
 
 /** Where the box writes its bundle (bound from its state dir, outside the copy of the tree). */
 const BOX_OUT = "/run/kit-sandbox/out";
+
+/**
+ * A phase's environment before its endpoints (egress, services). Only the session gets the model relay's env (URLs,
+ * placeholder keys, the relay file's own names), as only it gets the relay socket: a gate or rebase runs the tree's
+ * code and gets no model env at all (security.md rule 13), so tests in it never aim at a model.
+ */
+export function phaseEnv(
+  c: Pick<BoxConfig, "relay" | "gateEnv" | "secrets">,
+  kind: PhaseKind,
+  given: Record<string, string | undefined>,
+  progs: Record<string, string>,
+): Record<string, string> {
+  const facts = {
+    ...given,
+    // the gate in the box runs here (no build queue: no network, no token) and posts nothing
+    ...(kind === "gate"
+      ? { KIT_GATE_OFFLOADED: "1", KIT_GATE_REQUIRE_COMPLETE: "1", KIT_GATE_STATUS: "0", KIT_GATE_SANDBOX: "1" }
+      : {}),
+  };
+  return {
+    // the host's toolchain locations (KIT_SANDBOX_ENV), gate phases only; first, so nothing below is overridden
+    ...(kind === "gate" ? (c.gateEnv ?? {}) : {}),
+    ...boxEnv(facts, progs, kind === "session" ? loadRelay(c.relay).env : null, c.secrets),
+    ...gateFacts(facts),
+  };
+}
 
 /** The gate flags of a gate phase pass through boxEnv's exact list. */
 function gateFacts(f: Record<string, string | undefined>): Record<string, string> {

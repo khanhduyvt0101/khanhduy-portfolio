@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSettings } from "./src/config.ts";
-import { monitorConfig, syncMonitors } from "./src/monitors.ts";
+import { monitorConfig, queueMin, syncMonitors } from "./src/monitors.ts";
 import { sendCheckIn } from "./src/outbox.ts";
 import type { AutopilotConfig } from "./src/types.ts";
 
@@ -20,7 +20,7 @@ const watch = Bun.serve({
   port: 0,
   async fetch(req) {
     const u = new URL(req.url);
-    const body = req.method === "PUT" ? ((await req.json()) as Record<string, unknown>) : null;
+    const body = req.method === "PUT" || req.method === "POST" ? ((await req.json()) as Record<string, unknown>) : null;
     calls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
     if (req.method === "GET" && u.pathname === "/v1/monitors")
       return Response.json(monitors.filter((m) => !m.project || m.project === u.searchParams.get("project")));
@@ -259,4 +259,64 @@ test("a job with its own watch project: monitor and check-in there (its key), ne
   expect(() => settings({ jobs: [{ id: "x", kind: "custom", watch: { project: "svc", keyEnv: "" } }] })).toThrow(
     "watch needs both project and keyEnv",
   );
+});
+
+test("a job a fleet lane dispatches gets its queue time on the margin (sync and check-in alike); legacy lanes do not", async () => {
+  const s = settings({ stateDir: join(dir, "fleet-state") });
+  const fleet = join(s.stateDir, "fleet");
+  mkdirSync(fleet, { recursive: true });
+  const entry = (job: string, lane: string, priority: number, cron: string) => ({
+    id: `acme-${job}`,
+    job,
+    kind: job,
+    lane,
+    priority,
+    cron,
+    shim: `/x/kit-ap-acme-${job}.sh`,
+  });
+  writeFileSync(
+    join(fleet, "manifest.json"),
+    JSON.stringify({
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      products: {
+        acme: {
+          repo: dir,
+          entries: [entry("marketing", "custom", 7, "30 3 * * 1,4"), entry("bugfix", "care", 3, "13 1 * * *")],
+        },
+      },
+    }),
+  );
+  // custom is fleet-owned (queue TTL 24 h); care still runs from the product's own scheduler jobs
+  writeFileSync(
+    join(fleet, "owners.json"),
+    JSON.stringify({ acme: { custom: { mode: "fleet" }, care: { mode: "legacy" } } }),
+  );
+  expect(monitorConfig(s.jobs[0]!, queueMin(s, "marketing"))).toEqual({
+    schedule: "30 3 * * 1,4",
+    timezone: "UTC",
+    checkin_margin: 105 + 24 * 60,
+    max_runtime: 105,
+  });
+  expect(queueMin(s, "bugfix")).toBe(0);
+  expect(queueMin(s, "ondemand")).toBe(0); // not in the manifest
+
+  monitors = [];
+  calls.length = 0;
+  await syncMonitors(s, env);
+  const put = (slug: string) =>
+    calls.find((c) => c.method === "PUT" && c.path.startsWith(`/v1/monitors/${slug}?`))?.body;
+  expect(put("autopilot-acme-marketing")?.checkin_margin).toBe(105 + 24 * 60);
+  expect(put("autopilot-acme-bugfix")?.checkin_margin).toBe(monitorConfig(s.jobs[1]!).checkin_margin);
+
+  calls.length = 0;
+  await sendCheckIn(s, s.jobs[0]!, { status: "ok", outcome: "done" }, { WATCH_KEY: "wk_acme" });
+  const sent = calls.find((c) => c.path === "/v1/batch")?.body as {
+    items: { monitor_config: { checkin_margin: number } }[];
+  };
+  expect(sent.items[0]!.monitor_config.checkin_margin).toBe(105 + 24 * 60);
+
+  // the cut-over is rolled back: the scheduler starts the job on the slot again, the margin is the job's own
+  writeFileSync(join(fleet, "owners.json"), JSON.stringify({ acme: { custom: { mode: "legacy" } } }));
+  expect(queueMin(s, "marketing")).toBe(0);
 });

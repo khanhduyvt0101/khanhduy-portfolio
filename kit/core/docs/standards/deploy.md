@@ -108,6 +108,8 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
     library (base OS) first proves the text collation unchanged (same sort in both images, `pg_amcheck` on a restore
     with the new image) and, when Postgres reports a new collation version, rebuilds the text indexes and refreshes
     the version (`kit-deploy`); a same-major database image only.
+    A distro security fix that the upstream image lacks is not waited for: pin a derived image from
+    `bun kit/core/rollout/patch-image-cli.ts` (upstream digest + only the fixed packages) and apply it the same way.
     Why: a release recreated only the app slots, so a pinned database image with security fixes stayed unapplied
     for days while the repo and the scan said it was patched.
     Check: `stateful-cli.ts --service <svc> -- <compose command>` prints that each service runs its pinned image;

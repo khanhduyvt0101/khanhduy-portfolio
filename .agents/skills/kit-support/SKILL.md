@@ -78,6 +78,10 @@ truth and rebuilds it from a release hook (`core/autopilot/src/release-hooks.ts`
 `/etc/kit/release-hooks.d`) and nightly; the responder sends only the sections a question needs (+ `{always}` ones)
 and every fact answer must cite one. A weak answer is fixed in the source (docs/support.md, the site), never by
 editing the pack.
+Capabilities: keep `docs/capabilities.md` (building blocks: each feature, included tool, integration, platform,
+agent ability or API, what it takes and gives, each line backed by code, docs or CLAIMS.md) current in the same
+change that adds or removes a block; the pack shows it whole, the bot answers "can it do X?" from it (combinations
+included) and `support-chat-kb verify` lists docs/site lines that contradict it.
 
 ### Support desk (the service behind live chat)
 

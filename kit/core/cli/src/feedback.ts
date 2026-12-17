@@ -5,6 +5,7 @@ import { readText, tryReadJson, writeText } from "./fsx.ts";
 import { licenceOriginProblem } from "./licence-trust.ts";
 import { LICENSE_KEY_ENV } from "./license.ts";
 import { KitError } from "./result.ts";
+import { seatHeaders, seatHint } from "./seat-session.ts";
 
 /**
  * Feedback extension point, off unless configured: `feedback` in a kit checkout's `kit.json`, copied to
@@ -149,6 +150,10 @@ export function newItem(
   };
 }
 
+/** Seat headers (`seat-session.ts`) for a feedback server that authenticates with the licence. */
+const seatHeadersFor = async (config: FeedbackConfig, env: NodeJS.ProcessEnv) =>
+  (config.auth ?? "license") === "license" ? await seatHeaders(config.url, env) : {};
+
 function headers(config: FeedbackConfig, env: NodeJS.ProcessEnv, version: string): Record<string, string> {
   const out: Record<string, string> = { accept: "application/json", "user-agent": `kit/${version}` };
   if ((config.auth ?? "license") === "license") {
@@ -172,7 +177,7 @@ export type SendOutcome =
 
 /** One POST. Network errors, timeouts, 429 and 5xx are "try later"; other non-2xx answers are final. */
 export async function post(config: FeedbackConfig, item: Item, env: NodeJS.ProcessEnv): Promise<SendOutcome> {
-  const head = headers(config, env, item.client.version);
+  const head = { ...headers(config, env, item.client.version), ...(await seatHeadersFor(config, env)) };
   let response: Response;
   try {
     response = await feedbackDeps.fetch(config.url, {
@@ -190,6 +195,8 @@ export async function post(config: FeedbackConfig, item: Item, env: NodeJS.Proce
   }
   if ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect")
     return { state: "refused", id: item.id, http: response.status, error: "redirect (not followed)" };
+  const hint = seatHint(config.url, response);
+  if (hint) console.error(hint);
   const answer = (await response.json().catch(() => ({}))) as { status?: unknown; error?: unknown };
   if (response.ok) return { state: "sent", id: item.id, status: String(answer.status ?? "received") };
   if (response.status === 429 || response.status >= 500)
@@ -281,7 +288,7 @@ export interface ServerItem {
 
 /** The server's list of this licence's items, or null when the endpoint has no list (or is unreachable). */
 export async function serverList(config: FeedbackConfig, env: NodeJS.ProcessEnv): Promise<ServerItem[] | null> {
-  const head = headers(config, env, "unknown");
+  const head = { ...headers(config, env, "unknown"), ...(await seatHeadersFor(config, env)) };
   try {
     const response = await feedbackDeps.fetch(config.url, {
       method: "GET",

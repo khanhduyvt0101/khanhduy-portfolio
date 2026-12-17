@@ -130,6 +130,25 @@ export const COMMANDS: CommandSpec[] = [
     options: [flag("--write", "notice: write the blocks instead of only checking them")],
   },
   {
+    name: "login",
+    usage: "kit login --email <address> [--invite <token>] | kit login --code <6 digits>",
+    summary:
+      "Off unless the edition sets seats (core/cli/src/seats-pin.json): log this machine in to your seat with a code emailed to you (any number of machines per seat; tokens in the system credential store, never in a repo). Without a login everything keeps working",
+    options: [
+      opt("--email", "Your address (the purchase address is seat 1; others need an invite)"),
+      opt("--invite", "The invite token from a seat invite mail"),
+      opt("--code", "The 6-digit code from the mail (finishes a login started without a terminal)"),
+    ],
+  },
+  { name: "logout", usage: "kit logout", summary: "End this machine's seat login", options: [] },
+  {
+    name: "seats",
+    usage: "kit seats [list | invite <email> | remove <seat id> | buy [n] | upgrade]",
+    summary:
+      "Seats of the licence (needs kit login). Owner: invite or remove a developer, buy extra seats, upgrade Solo to Studio (answers a Checkout link; nothing is charged here)",
+    options: [],
+  },
+  {
     name: "release",
     usage: "kit release keys | verify <unpacked kit folder>",
     summary:
@@ -153,6 +172,13 @@ export const COMMANDS: CommandSpec[] = [
     ],
   },
   { name: "map", usage: "kit map", summary: "Regenerate .kit/map.md", options: [] },
+  {
+    name: "telemetry",
+    usage: "kit telemetry on|off|status [--anonymous]",
+    summary:
+      "Off unless kit.json / the manifest configures `telemetry` AND you say yes: anonymous usage events of this CLI (install, first autopilot run, update result; version, OS family, step, error code, random install id; never code, paths, content or keys); status: what is decided and what would be sent",
+    options: [flag("--anonymous", "on: without the licence link even when the kit's wording offers one")],
+  },
   {
     name: "services",
     usage: "kit services list | install <name> | check <name> | uninstall <name> [--purge] [-- <installer args>]",

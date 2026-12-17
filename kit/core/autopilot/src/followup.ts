@@ -127,7 +127,11 @@ export function openTasks(
   for (const t of all.filter(agentWork)) {
     if (!tainted(t) || t.type === "retry") work.push(t);
     else if (t.type === "fix") work.push({ ...t, type: "retry" });
-    else digest.push({ ...t, why: "tainted: the ask comes from outsiders' input, not done with host permissions" });
+    else
+      digest.push({
+        ...t,
+        why: "tainted: the ask comes from outsiders' input; decision deny session: no host session for it",
+      });
   }
   return { tasks: work, superseded, digest };
 }

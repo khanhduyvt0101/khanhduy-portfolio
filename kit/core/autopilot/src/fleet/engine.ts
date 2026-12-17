@@ -44,11 +44,13 @@ import {
   openQueue,
   type ProductManifest,
   pausedFlag,
+  periodOf,
   readBreakers,
   readControl,
   readManifest,
   readOwners,
   startedPath,
+  ttlMs,
   writeBreakers,
 } from "./state.ts";
 
@@ -171,20 +173,6 @@ export async function sendCheckIns(items: CheckIn[], env: Record<string, string 
 }
 
 const MIN = 60_000;
-/** How long a queued item may wait before it is dropped (stale urgent work is not replayed hours later). */
-export function ttlMs(e: Entry, now: number): number {
-  if (e.priority === 0) return 45 * MIN;
-  if (e.lane === "care" || e.lane === "platform") return Math.min(6 * 3600_000, Math.max(30 * MIN, periodOf(e, now)));
-  return 24 * 3600_000;
-}
-function periodOf(e: Entry, now: number): number {
-  try {
-    return period(parseCron(e.cron), now);
-  } catch {
-    return 3600_000;
-  }
-}
-
 /** The retry markers (`<state>/retry/<p>.<job>.json`) of a product whose next try is due. */
 export function dueRetries(stateDir: string, product: string, now: number): string[] {
   const dir = join(stateDir, "retry");

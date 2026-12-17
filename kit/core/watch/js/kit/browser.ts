@@ -63,7 +63,21 @@ export function initKit(config: KitBrowserConfig): BrowserWatch | null {
   watch.register({ product: resolved.productId });
   watch.setTag("product", resolved.productId);
   started = watch;
+  window.addEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
   return started;
+}
+
+/**
+ * DOM event the support chat (`kit/core/support-chat`, `CHAT_OPENED_EVENT`) fires on `window` each time it opens;
+ * the same string there. Sent as `support_chat_opened {returning}` (sent by this entry like page views; not a core
+ * catalogue event, native apps have no chat), so every product with chat counts opens without wiring, not only
+ * clicks on its own "Chat with us" buttons.
+ */
+export const SUPPORT_CHAT_OPENED = "kit-support-chat:opened";
+
+function onChatOpened(event: Event): void {
+  const returning = (event as CustomEvent<{ returning?: unknown } | null>).detail?.returning === true;
+  started?.capture("support_chat_opened", { returning });
 }
 
 /** The started client, or null. */
@@ -121,6 +135,7 @@ export const setTrackingAllowed = (allowed: boolean): void => (allowed ? started
 
 /** Tests only: forget the started client. */
 export const resetKitForTests = (): void => {
+  if (typeof window !== "undefined") window.removeEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
   started = null;
   devLog = false;
 };

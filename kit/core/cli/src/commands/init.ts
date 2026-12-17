@@ -13,8 +13,10 @@ import { kitLicense, LICENSE_FILE, requireLicense } from "../license.ts";
 import { syncManaged } from "../managed.ts";
 import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
+import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
 import { copyTemplate, tokensFor } from "../tokens.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
+import { askOnInstall } from "./telemetry.ts";
 
 /** Where updates come from: `--upstream`, else kit.json `upstream`, else the kit checkout's origin, else the checkout. */
 export function upstreamOf(ctx: Ctx, kit: Kit): string {
@@ -60,6 +62,7 @@ export function newManifest(ctx: Ctx, kit: Kit, product: ProductInfo, kind: "pro
   const latestReleaseUrl = kitLatestReleaseUrl(kit.root);
   const feedback = kitFeedback(kit.root);
   const includedToolKeys = kitIncludedToolKeys(kit.root);
+  const telemetry = kitTelemetry(kit.root);
   return {
     schema: 1,
     kind,
@@ -74,6 +77,7 @@ export function newManifest(ctx: Ctx, kit: Kit, product: ProductInfo, kind: "pro
       ...(latestReleaseUrl ? { latestReleaseUrl } : {}),
       ...(feedback ? { feedback } : {}),
       ...(includedToolKeys ? { includedToolKeys } : {}),
+      ...(telemetry ? { telemetry } : {}),
     },
     product,
     modules: {},
@@ -99,6 +103,41 @@ export async function init(ctx: Ctx): Promise<Result> {
     ]);
 
   const kit = resolveKit(ctx.args, root, null);
+  // The one question about opt-in usage events (telemetry.ts), before any work, so a failed install can be reported.
+  const asked = askOnInstall(ctx, kitTelemetry(kit.root), kit.root);
+  const at: InstallStep = { step: "licence", startedAt: Date.now() };
+  try {
+    const result = await install(ctx, kind, id, root, kit, at);
+    const platforms = Object.keys((result.data.platforms as Record<string, unknown> | undefined) ?? {}).join(",");
+    if (!ctx.dryRun)
+      sendTelemetry("kit_installed", { kind, platforms, duration_s: (Date.now() - at.startedAt) / 1000 }, { root });
+    if (!asked) return result;
+    // No terminal (an agent runs the install): the agent puts the question to its owner; nothing is sent meanwhile.
+    const relay = asked.question
+      ? `\nusage events are off. Ask your owner: "${asked.question}" Only if they say yes: bun run kit telemetry on`
+      : "";
+    return { ...result, data: { ...result.data, telemetry: asked }, human: `${result.human ?? ""}${relay}` };
+  } catch (error) {
+    if (!ctx.dryRun)
+      sendTelemetry("kit_install_failed", { kind, step: at.step, error_code: errorCode(error) }, { root: kit.root });
+    throw error;
+  }
+}
+
+/** Where an install is (for the failed-install event). */
+interface InstallStep {
+  step: "licence" | "template" | "modules" | "platforms" | "write";
+  startedAt: number;
+}
+
+async function install(
+  ctx: Ctx,
+  kind: "product" | "platform",
+  id: string,
+  root: string,
+  kit: Kit,
+  at: InstallStep,
+): Promise<Result> {
   // Only a kit that configures a licence checks one; the licence file travels with the kit checkout.
   const license = kitLicense(kit.root);
   // First install from the kit checkout this CLI runs from: its licence origin becomes the user's trusted one, once
@@ -110,9 +149,11 @@ export async function init(ctx: Ctx): Promise<Result> {
   if (kind === "platform" && !str(ctx.args, "name") && str(ctx.args, "company"))
     product.name = str(ctx.args, "company") ?? id;
   const manifest = newManifest(ctx, kit, product, kind);
+  at.step = "template";
   const copied = copyTemplate(join(kit.root, "templates", kind), root, tokensFor(manifest.product), ctx.dryRun);
   const modules = kind === "platform" ? kit.platformModules : kit.baseModules;
   let coreFiles = 0;
+  at.step = "modules";
   for (const moduleId of modules) coreFiles += installModule(kit, moduleId, root, manifest, ctx.dryRun);
 
   // A product gets the full skeleton (kit.json `productPlatforms`) unless `--platforms` names a list; `none` = bare.
@@ -120,11 +161,13 @@ export async function init(ctx: Ctx): Promise<Result> {
   const defaults = kind === "product" ? kit.productPlatforms.join(",") : "";
   const platforms = (asked ?? defaults).split(",").filter((id) => id && id !== "none");
   const human: unknown[] = [];
+  at.step = "platforms";
   for (const platform of platforms) {
     const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
     human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
   }
   let initialized = false;
+  at.step = "write";
   if (!ctx.dryRun) {
     saveManifest(root, manifest);
     writeText(join(root, SOURCE_NOTE), `${kit.root}\n`);

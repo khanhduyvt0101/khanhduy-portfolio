@@ -37,6 +37,13 @@ export const CHAT_RESUME_PARAM = "lc_resume";
 /** Desk path that trades that token for the conversation's chat session (`POST {token}` -> `{ inbox_id, session }`). */
 export const CHAT_RESUME_PATH = "/_responder/resume";
 
+/**
+ * DOM event fired on `window` each time the chat opens (launcher, `openSupportChat()`, `#support-chat`, a reply-email
+ * link, the desk's own controls); detail `{ returning }` = the visitor already had a conversation on this browser.
+ * The kit's browser telemetry (`@kit/watch/kit/browser` `initKit`) sends it as `support_chat_opened`.
+ */
+export const CHAT_OPENED_EVENT = "kit-support-chat:opened";
+
 /** Chat cookies are re-issued by the product API for this long (browsers cap at 400 days). */
 export const CHAT_COOKIE_DAYS = 400;
 

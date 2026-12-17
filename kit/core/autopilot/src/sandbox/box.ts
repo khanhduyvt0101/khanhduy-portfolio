@@ -395,14 +395,29 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
   ];
 }
 
-/** The box's whole environment: nothing of the runner's but the run's own facts. */
+/**
+ * The box's whole environment: nothing of the runner's but the run's own facts. `relayEnv` null = a phase without
+ * the model relay (gate, rebase): no model URL or placeholder key at all, so tools and tests in it never aim at a
+ * model (security.md rule 13); an object = an agent session: the relay's URLs plus the relay file's placeholders.
+ */
 export function boxEnv(
   facts: Record<string, string | undefined>,
   progs: Record<string, string>,
-  relayEnv: Record<string, string>,
+  relayEnv: Record<string, string> | null,
   secrets: string[],
 ): Record<string, string> {
   const url = `http://127.0.0.1:${MODEL_PORT}`;
+  const model: Record<string, string> = relayEnv
+    ? {
+        // the model through the relay; the keys are placeholders (the relay sets the real credential)
+        KIT_MODEL_URL: url,
+        KIT_MODEL_KEY: "kit-relay",
+        ANTHROPIC_BASE_URL: url,
+        ANTHROPIC_API_KEY: "kit-relay",
+        OPENAI_BASE_URL: `${url}/v1`,
+        OPENAI_API_KEY: "kit-relay",
+      }
+    : {};
   const env: Record<string, string> = {
     HOME: "/tmp",
     TMPDIR: "/tmp",
@@ -414,13 +429,7 @@ export function boxEnv(
     KIT_RUN_SANDBOXED: "1",
     KIT_CODEX_SANDBOX: "danger-full-access",
     CODEX_HOME: "/tmp/.codex",
-    // the model through the relay; the keys are placeholders (the relay sets the real credential)
-    KIT_MODEL_URL: url,
-    KIT_MODEL_KEY: "kit-relay",
-    ANTHROPIC_BASE_URL: url,
-    ANTHROPIC_API_KEY: "kit-relay",
-    OPENAI_BASE_URL: `${url}/v1`,
-    OPENAI_API_KEY: "kit-relay",
+    ...model,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -440,7 +449,7 @@ export function boxEnv(
     if (facts[k] !== undefined) env[k] = facts[k] as string;
   for (const name of PROGRAMS) if (progs[name]) env[`KIT_${name.toUpperCase()}_BIN`] = `${BOX_BIN}/${name}`;
   // the relay file may name its own placeholders (e.g. an OAuth login: CLAUDE_CODE_OAUTH_TOKEN=kit-relay)
-  for (const [k, v] of Object.entries(relayEnv)) if (/^[A-Z][A-Z0-9_]*$/.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(relayEnv ?? {})) if (/^[A-Z][A-Z0-9_]*$/.test(k)) env[k] = v;
   return env;
 }
 

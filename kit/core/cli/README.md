@@ -29,6 +29,7 @@ Exit codes: `0` ok (also `action_required` when an agent can continue alone), `1
 | `kit tools list`, `kit tools add <name> [--key <licence>] [--agent claude\|codex\|all\|none] [--no-service]`, `kit tools doctor [name]` | the included marketing tools (`docs/INCLUDED-TOOLS.md`, catalogue `src/tools/catalog.ts`): `add` installs the official signed build, activates the licence (`--key`, the tool's env var, or, when `kit.json` sets `includedToolKeys: { url }` (manifest `kit.includedToolKeys`), the key included with the kit licence fetched with `KIT_LICENSE_KEY`; never printed or written; contract `src/tools/keys.ts`), registers the MCP server for Claude Code / Codex, and lists what is left for a person in `data.human` (`action_required`, exit 0); `doctor` = pass/fail/warn/skip per check with `fix`, exit 5 on a fail, plus `key-source` (where the activated key came from); every step is safe to re-run |
 | `kit license check`, `kit license notice [--write]` | off unless configured (`license` in `kit.json`, `kit.license` in the manifest); see Licence |
 | `kit feedback send\|list\|flush` | off unless configured (`feedback` in `kit.json`, `kit.feedback` in the manifest); see Feedback |
+| `kit telemetry on\|off\|status` | opt-in usage events, offered only when `kit.json` has `telemetry`; see Usage events |
 | `kit map` | regenerate `.kit/map.md` |
 | `kit context --job <job id>` | briefing for an autopilot job (`data.briefing`); missing services are reported, not fatal |
 | `kit fleet status\|update\|run --fleet <file> --root <dir> [--only a,b] [-- <kit command>]` | the same across every product checkout |
@@ -103,6 +104,18 @@ a hash, never the key). `kit init` and `kit update` refuse with the same codes a
 reports `license`. `kit license notice [--write]` checks (exit 5) or writes the `kit:begin license` block in a kit
 checkout: root `AGENTS.md`, `CLAUDE.md`, `README.md`, five entry skills, the shared autopilot prompt.
 
+## Seats (extension point, off by default)
+
+An edition turns it on by setting `url` in `src/seats-pin.json` (empty here) to its seat API base. Then
+`kit login --email <address> [--invite <token>]` gets a code mailed by that server (`POST <url>/login/start` with the
+licence key, then `/login/verify`; without a terminal `kit login --code <digits>` finishes it), `kit logout` ends it
+and `kit seats [list|invite <email>|remove <id>|buy [n]|upgrade]` manages seats. Tokens (15-minute access, 30-day
+rotating refresh) live in the credential store (macOS Keychain via `security`, Linux Secret Service via
+`secret-tool`), else `~/.config/kit/seat-session.json` (0600); `KIT_SEAT_STORE=file:<path>` forces a file. Requests
+of `kit tools add` and `kit feedback` to the pinned origin carry `x-kit-protocol: 2` and `x-kit-session` when logged
+in; without a login they go as before, and an answer with `x-kit-seat: login` prints a one-time suggestion
+(`src/seat-session.ts`). The pin is a file next to the CLI, not a manifest field, so older CLIs never see it.
+
 ## Feedback (extension point, off by default)
 
 A kit copy turns it on with `feedback: { url, auth? }` in its `kit.json` (`auth`: `license`, the default, or
@@ -117,6 +130,19 @@ Unreachable, 429 or 5xx: the item waits in `.kit/feedback-outbox/` (git-ignored,
 feedback` run sends it first. Exit 10 no key, 11 key refused (401/403). `kit feedback list` merges the local log with
 the server's `GET <url>` `{ items: [{ id, status, note?, ... }] }`. An explicit public `note` appears in text and
 JSON and is not written to the local log; `flush` only retries. Wire contract: `src/feedback.ts`.
+
+## Usage events (extension point, opt-in)
+
+A kit copy offers them with `telemetry: { url, licenceLink? }` in its `kit.json` (copied to `kit.telemetry` of the
+manifest like `feedback`). Nothing is sent until the person says yes: `kit init` asks once on a terminal (Enter = no;
+without a terminal the result carries the question for the agent to relay), `kit telemetry on|off|status`
+(`--anonymous`: without the licence link) changes it. The decision, the agreed address and a random install id live
+in `~/.config/kit/telemetry.json` (0600); events go only to that address. Sent: `kit_installed`,
+`kit_install_failed`, `autopilot_first_run_completed|failed` (once each), `kit_update_applied|failed`,
+`kit_telemetry_opted_in`, each with kit name and version, OS family, CPU arch and its listed codes and counts (step,
+error code, packs, duration). Never code, paths, product names, content or keys. `licence_ref` (HMAC keyed with the
+key's SHA-256) only when `licenceLink` was in the agreed wording and the address is a trusted licence server.
+`KIT_TELEMETRY=0` / `DO_NOT_TRACK=1` stop every send. One try, 3 s, never fails a command. Contract: `src/telemetry.ts`.
 
 ## Managed parts
 

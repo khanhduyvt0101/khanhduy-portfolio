@@ -93,6 +93,8 @@ paths or regexps; `false` = no launcher, the product's own Help button opens the
   open and goes back to the tab after). Phones (the panel fills the screen): the launcher hides and the panel's own
   header close button closes, so nothing covers the send and attach buttons.
   `launcher: false` shows only this close button while the chat is open. `toggle()` opens or closes.
+- Every open fires `kit-support-chat:opened` on `window` (`CHAT_OPENED_EVENT`, detail `{ returning }`); the kit's
+  browser telemetry (`initKit`) sends it as `support_chat_opened`, so opens are counted without product wiring.
 - `#support-chat` in the URL or any `[data-support-chat]` element opens the chat. `refresh()` after an in-page
   sign-in or sign-out (`<SupportChat userId>` does it when the id changes).
 - The launcher: a full round button (48 px, 44 px on phones) at the product's corner everywhere (desktop, phone,
