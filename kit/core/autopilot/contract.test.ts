@@ -1715,7 +1715,7 @@ describe("pipeline", () => {
   });
 
   test("outbox: an issue's states leave in the order they were queued, whatever the wall clock; a backing-off row holds the later ones", async () => {
-    // live (m6 Linux VM): Watch got [pr_open, fixed, claimed] - rows were ordered by their wall-clock stamp
+    // live (a Linux VM): Watch got [pr_open, fixed, claimed] - rows were ordered by their wall-clock stamp
     const s = setup();
     const ledger = Ledger.open(s.stateDir);
     const r = record({ ended_at: Date.now() });

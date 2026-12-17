@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
-import type { ResolvedStep } from "../gates/src/index.ts";
+import { type ResolvedStep, runGate } from "../gates/src/index.ts";
 import {
   callerDeps,
   callerSteps,
@@ -24,11 +24,11 @@ function repo(): string {
   return dir;
 }
 
-function asKit<T>(root: string, fn: () => T): T {
+async function asKit<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const argv1 = process.argv[1];
   process.argv[1] = join(root, "core/cli/src/main.ts");
   try {
-    return fn();
+    return await fn();
   } finally {
     process.argv[1] = argv1 ?? "";
   }
@@ -129,7 +129,7 @@ function product(
   return g("rev-parse", "HEAD");
 }
 
-test("an unaffected fast gate stays local on a busy host", () => {
+test("an unaffected fast gate stays local on a busy host", async () => {
   const dir = repo();
   try {
     product(
@@ -241,67 +241,67 @@ test("posting kit/gate-full (or failing to) never puts a line on --json stdout: 
 
 describe("offloadGate", () => {
   const root = repo();
-  test("off unless both settings are set", () => {
-    expect(offloadGate(root, "full", { ...NO_HOST })).toBeNull();
-    expect(offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7" })).toBeNull();
+  test("off unless both settings are set", async () => {
+    expect(await offloadGate(root, "full", { ...NO_HOST })).toBeNull();
+    expect(await offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7" })).toBeNull();
   });
-  test("room here: runs here", () => {
+  test("room here: runs here", async () => {
     expect(
-      offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7", KIT_GATE_OFFLOAD_CHECK: "true" }),
+      await offloadGate(root, "full", { ...NO_HOST, KIT_GATE_OFFLOAD: "exit 7", KIT_GATE_OFFLOAD_CHECK: "true" }),
     ).toBeNull();
   });
-  test("busy: the template runs the same kit call and its exit code is the gate's", () => {
+  test("busy: the template runs the same kit call and its exit code is the gate's", async () => {
     const dir = repo();
     try {
-      asKit(dir, () => {
+      await asKit(dir, async () => {
         const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 7" })).toBe(7);
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 7" })).toBe(7);
         const template = 'case {cmd} in *"KIT_GATE_OFFLOADED=1"*"core/cli/src/main.ts"*) exit 0;; esac; exit 9';
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template })).toBe(0);
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template })).toBe(0);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("an offloaded pass is reused for the same tree (pre-push after the agent's gate), not after a change", () => {
+  test("an offloaded pass is reused for the same tree (pre-push after the agent's gate), not after a change", async () => {
     const dir = repo();
     try {
-      asKit(dir, () => {
+      await asKit(dir, async () => {
         const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0);
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0);
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
           code: 0,
           data: { reused: true },
         });
-        expect(offloadGate(dir, "fast", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
+        expect(await offloadGate(dir, "fast", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toMatchObject({
           code: 0,
           data: { reused: true },
         });
-        expect(offloadGate(dir, "extended", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // other gate: runs
+        expect(await offloadGate(dir, "extended", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // other gate: runs
         writeFileSync(join(dir, "a.txt"), "two\n");
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // changed tree: runs
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBe(9); // changed tree: runs
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("the deploy gate always runs here: the release ships the builds it makes in this checkout", () => {
+  test("the deploy gate always runs here: the release ships the builds it makes in this checkout", async () => {
     const dir = repo();
     try {
-      asKit(dir, () => {
+      await asKit(dir, async () => {
         const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
-        expect(offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBeNull(); // busy host: here
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0); // full still offloads
-        expect(offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBeNull(); // no reused pass either
+        expect(await offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBeNull(); // busy host: here
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 0" })).toBe(0); // full still offloads
+        expect(await offloadGate(dir, "deploy", { ...env, KIT_GATE_OFFLOAD: "exit 9" })).toBeNull(); // no reused pass either
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("never nested", () => {
+  test("never nested", async () => {
     for (const guard of ["KIT_GATE_OFFLOADED", "RUN_HEAVY", "BUILDQ_JOB"])
       expect(
-        offloadGate(root, "full", {
+        await offloadGate(root, "full", {
           ...NO_HOST,
           KIT_GATE_OFFLOAD: "exit 7",
           KIT_GATE_OFFLOAD_CHECK: "false",
@@ -325,18 +325,18 @@ describe("offloadGate", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  test("build-queue clients stay with the caller: left out of the job, run here after it passed", () => {
+  test("build-queue clients stay with the caller: left out of the job, run here after it passed", async () => {
     const dir = repo();
     try {
-      asKit(dir, () => {
+      await asKit(dir, async () => {
         const env = { ...NO_HOST, KIT_GATE_OFFLOAD_CHECK: "false" };
         const template = "case {cmd} in *KIT_GATE_CALLER_STEPS=*mac:test,mac:app*) exit 0;; esac; exit 9";
-        const left = offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template }, ["mac:test", "mac:app"]);
+        const left = await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: template }, ["mac:test", "mac:app"]);
         expect(left).toMatchObject({ callerSteps: ["mac:test", "mac:app"] });
         // no proof yet: the caller's steps have not run
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, ["mac:test"])).toBe(9);
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 9" }, ["mac:test"])).toBe(9);
         // the job's failure is the gate's, nothing left to run here
-        expect(offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 5" }, ["mac:test"])).toBe(5);
+        expect(await offloadGate(dir, "full", { ...env, KIT_GATE_OFFLOAD: "exit 5" }, ["mac:test"])).toBe(5);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -405,3 +405,110 @@ describe("callerSteps", () => {
     expect(steps[4]?.after).toEqual(["ios:unit", "typecheck"]); // input untouched
   });
 });
+
+// Speed: a build-queue step never waits for the local steps of its directory, and an offloaded gate runs the
+// caller's steps beside its job and keeps the job's passes (deploy gate, re-gate after a rebase).
+const WAIT_FOR_MARK = 'for i in $(seq 100); do [ -f "$MARK" ] && exit 0; sleep 0.1; done; exit 1';
+
+test("a build-queue step runs beside the local steps of its directory, even with one job", async () => {
+  const dir = repo();
+  const mark = join(dir, "mark");
+  try {
+    const outcome = await runGate({
+      root: dir,
+      gate: "full",
+      steps: [
+        { id: "unit", run: WAIT_FOR_MARK.replaceAll("$MARK", mark), cwd: ".", from: "full" },
+        { id: "ios", run: `touch ${mark}`, cwd: ".", host: "buildq", from: "full" },
+      ],
+      files: ["a.txt"],
+      changed: null,
+      useCache: false,
+      jobs: 1,
+      hosts: ["linux", "buildq"],
+    });
+    expect(outcome.results.map((r) => [r.id, r.status])).toEqual([
+      ["unit", "ok"],
+      ["ios", "ok"],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an offloaded gate: caller steps beside the job, the job's passes kept for the deploy gate and a re-gate", async () => {
+  const dir = repo();
+  try {
+    product(
+      dir,
+      "https://example.test/acme/app.git",
+      `export default { gates: { full: [
+        { id: "lint", run: "sh lint.sh", inputs: ["src/**", "lint.sh"] },
+        { id: "ios", run: "sh ios.sh", inputs: ["src/**", "ios.sh"], host: "buildq" },
+      ] } };\n`,
+    );
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src/app.ts"), "export {};\n");
+    writeFileSync(join(dir, "lint.sh"), `${WAIT_FOR_MARK}\n`);
+    writeFileSync(join(dir, "ios.sh"), 'touch "$MARK"\n');
+    const gate = (name: string, template: string, ...flags: string[]) =>
+      Bun.spawnSync([process.execPath, "kit.ts", "gate", name, "--no-status", ...flags], {
+        cwd: dir,
+        env: {
+          ...gitEnv(),
+          ...NO_HOST,
+          MARK: join(dir, "mark"),
+          KIT_HOST_CAPS: "linux,buildq",
+          KIT_GATE_OFFLOADED: "",
+          RUN_HEAVY: "",
+          BUILDQ_JOB: "",
+          KIT_GATE_REQUIRE_COMPLETE: "",
+          KIT_GATE_OFFLOAD_CHECK: "false",
+          KIT_GATE_OFFLOAD: template,
+        },
+      });
+    // The job runs in its own copy of the tree (its passes stay there), like a build-queue host's checkout. Its lint
+    // waits for the mark the caller's ios step writes: it passes only when both run at the same time.
+    const job = 'd=$(mktemp -d) && cp -R . "$d" && cd "$d" && sh -c {cmd}';
+    const first = gate("full", job);
+    expect({ code: first.exitCode, err: first.stderr.toString() }).toMatchObject({
+      code: 0,
+      err: expect.stringContaining("ran here beside it: ios"),
+    });
+    // A change outside every step's inputs (a rebase onto docs): nothing left for a job, no queue at all.
+    writeFileSync(join(dir, "README.md"), "docs\n");
+    rmSync(join(dir, "mark"), { force: true });
+    const regate = gate("full", "exit 9", "--json");
+    expect(regate.exitCode).toBe(0);
+    expect(JSON.parse(regate.stdout.toString())).toMatchObject({
+      data: { counts: { ok: 0, cached: 2 } },
+    });
+    // The deploy gate (always here) reuses the job's pass of lint.
+    const deploy = gate("deploy", "exit 9", "--json");
+    expect(deploy.exitCode).toBe(0);
+    expect(JSON.parse(deploy.stdout.toString())).toMatchObject({
+      data: {
+        steps: [
+          { id: "lint", status: "cached" },
+          { id: "ios", status: "cached" },
+        ],
+      },
+    });
+    // A lint change: only lint goes to the job (ios stays a cache hit here).
+    writeFileSync(join(dir, "lint.sh"), `true\n`);
+    const onlyLint = gate(
+      "full",
+      `case {cmd} in *CALLER_STEPS=*lint*) exit 9;; *CALLER_STEPS=*) ${job};; *) exit 9;; esac`,
+    );
+    expect({ code: onlyLint.exitCode, err: onlyLint.stderr.toString() }).toMatchObject({ code: 0 });
+    // The job fails while a caller step runs beside it: that step is stopped, the gate ends with the job's code.
+    writeFileSync(join(dir, "ios.sh"), "sleep 30\n");
+    writeFileSync(join(dir, "lint.sh"), "true # again\n");
+    const started = Date.now();
+    const failed = gate("full", "sleep 1; exit 7");
+    expect(failed.exitCode).toBe(7);
+    expect(Date.now() - started).toBeLessThan(20_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

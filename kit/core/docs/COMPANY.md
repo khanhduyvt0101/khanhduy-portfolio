@@ -49,7 +49,7 @@ skill that holds the procedure; this page is the order and the map. `KIT` = a ch
    (`kit-wire-services`), first deploy (`kit-deploy`), then `kit-autopilot-setup` and `kit-fleet install <product>`.
 5. **Keep it running.** Nightly: `bun run fleet:update -- --root <dir with one checkout per product>` in the company
    repo applies the kit update in each checkout; gate, open a PR and merge each one (skill `kit-update`). Your own
-   fleet may follow the kit's `main` for speed; tag a version only on a commit all products ran green on
+   fleet may follow the kit's `main` for speed; a version tag is cut on every merge to the kit's `main`
    (`standards/naming.md` rule 11, README "Versions and updates"). Then
    `kit-fleet doctor --all` (release preflight per product). Every fix made outside a run ends with
    `kit-record` (`infra/host-runner/README.md`). Pause one product with the file `PAUSED.<product>` in the runner's

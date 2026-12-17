@@ -188,10 +188,16 @@ export function buildPlan(root: string, manifest: Manifest, kit: Kit, replacedPl
   const done = new Set([...manifest.changes.applied, ...Object.keys(manifest.changes.skipped)]);
   // Notes of the installed version added after the installed commit are changes too: a newer commit of that version,
   // or a newer version whose predecessor still got notes after this product's commit (a branch merged after a tag).
-  const baseline = kit.patchNotesByCommit ? `${from.split(".").slice(0, 2).join(".")}.0` : from;
+  // A version with no notes directory of its own (a patch tag of the line, naming.md rule 11) reads the line's x.y.0
+  // notes by commit too.
+  const line = `${from.split(".").slice(0, 2).join(".")}.0`;
+  // installed from a patch tag of a line (naming.md rule 11): no notes directory of its own; the line's notes by commit
+  const crossesLine = kit.version.split(".").slice(0, 2).join(".") !== line.slice(0, -2);
+  const patchTag = (kit.lineTag === true || crossesLine) && !existsSync(join(kit.root, "releases", from));
+  const baseline = kit.patchNotesByCommit || patchTag ? line : from;
   let baselineNotes: Change[] | undefined;
   let known: Set<string> | null = null;
-  if (kit.patchNotesByCommit) {
+  if (kit.patchNotesByCommit || patchTag) {
     baselineNotes = readReleaseNotes(kit.root, baseline);
     if (baselineNotes.length) known = patchNotesAt(kit, manifest.kit, baseline);
   } else if (compareVersions(kit.version, from) >= 0 && kit.commit !== manifest.kit.commit) {

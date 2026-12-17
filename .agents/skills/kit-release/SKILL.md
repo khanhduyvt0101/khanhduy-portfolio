@@ -8,6 +8,8 @@ description: Use when releasing. Reuse gate full, roll out, roll back.
 Use when a platform release is run or a rollback must be handled. The ordered steps of one deploy are in
 `.agents/skills/kit-deploy/SKILL.md`. Rules (reuse of `gate full`, no tests at release time, scripted rollback
 decision, one migration per PR, no open session during an external wait): `kit/core/docs/standards/deploy.md`.
+Release speed (one batched release, deploy gate only, parts rolled out together, old clients kept working):
+`deploy.md` rules 2, 18, 19 and `gates.md` rules 10-13; follow them, do not invent another flow.
 
 The scripts below are the default stack's and ship in the packs. They call external tools (hosting CLI, build,
 signing, store tools): never copy such a command from memory; check the tool's current docs or `--help` and the
@@ -30,9 +32,9 @@ Store and desktop apps (signing, notarization, testers, review, phased rollout, 
 
 ## Steps
 
-1. Confirm the gates: `bun run kit gate full --json`, then `bun run kit gate deploy --strict --platform <pack>
-   --json`, on the commit to release (`gates.md` rule 7). Verify: both exit 0, `data.needsHost` is empty, the
-   shared steps of `deploy` are `hit`.
+1. Confirm the gate: `bun run kit gate deploy --strict --platform <pack> --json` on the commit to release, alone
+   (it holds every `full` step; never `gate full` first, never inside the heavy slot: `deploy.md` rule 2, `gates.md`
+   rule 7). Verify: exit 0, `data.needsHost` is empty, the steps `full` proved are `hit`.
 2. Preview where the script has a dry run (see the platform below). Verify: the printed plan names the restore
    point, the gradual step, the observation window and the decision.
 3. Run the platform's release script. Verify: its exit code is 0. Exit `5` means it rolled back: go to

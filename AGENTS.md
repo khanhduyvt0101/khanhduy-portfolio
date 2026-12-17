@@ -41,7 +41,7 @@ the package's own scripts. Nothing breaks when a kit command was not used.
 
 Detail: `kit/core/docs/standards/<topic>.md`, read on demand.
 
-- Green only: merge or deploy after `bun run gate:full` passes. Never skip, mute or weaken a check. Two fix
+- Merge on green `gate:full`, release with `gate:deploy` only. Never skip, mute or weaken a check. Two fix
   rounds per gate, then report (`gates.md`).
 - Work on a branch, never on `main`. One DB migration per PR.
 - Tests only for an essential flow, money or data-loss code, or a bug that came back (`testing.md`).

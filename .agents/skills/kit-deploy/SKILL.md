@@ -8,7 +8,7 @@ description: Use when shipping a green tree. Gate, staged rollout, check.
 Automatically release green web/API/bot/service through the configured path. Batch store apps and
 direct-download macOS on the release schedule (`kit-app-release`). For pack scripts and rollback, read
 `.agents/skills/kit-release/SKILL.md` first.
-Rules: `kit/core/docs/standards/deploy.md`.
+Rules: `kit/core/docs/standards/deploy.md`; release speed: its rules 2, 18, 19 and `gates.md` rules 10-13.
 
 ## Conventions
 
@@ -28,11 +28,12 @@ Rules: `kit/core/docs/standards/deploy.md`.
 
 1. Pin the tree. Verify: `git status --short` prints nothing; record the commit id as `<sha>`
    (`git log -1 --format=%H`).
-2. `bun run kit gate full --json` on `<sha>`. Verify: exit 0 and an empty `data.needsHost`. A step skipped for
-   a missing capability must first pass on a machine that has it (`kit-hosts`). Cache hits are fine.
-3. `bun run kit gate deploy --strict --platform <pack> --json` on the same `<sha>` (`gates.md` rule 7; without
-   `--platform` any skipped step fails it). Verify: exit 0, the shared steps are `hit`. Run no
-   other test and no device matrix.
+2. Check the merge proof: `bun run kit forge status get <sha> --context kit/gate-full --json` is `success` for
+   `<sha>` or the PR head it came from. Do not run `gate full` again.
+3. `bun run kit gate deploy --strict --platform <pack> --json` on `<sha>`, alone and not inside the heavy slot
+   (`deploy.md` rule 2, `gates.md` rule 7; without `--platform` any skipped step fails it). Verify: exit 0, an empty
+   `data.needsHost`, the steps `full` proved are `hit`. A step skipped for a missing capability must first pass on
+   a machine that has it (`kit-hosts`). Run no other test and no device matrix.
 4. If the release holds database migrations:
    - Verify at most one per PR; apply the batched migrations in merge order.
    - Record a restore point before applying migrations (the default stack's deploy scripts do this; otherwise the
@@ -90,7 +91,7 @@ apply as above; back to the upstream digest once it carries the fix.
 
 - Exit `4`, a step would spend money or change DNS, or a store submission is not already authorized under
   `kit-app-release`. Use `--yes` only within recorded owner approval.
-- `gate full` or `gate deploy` is not green on exactly `<sha>` after 2 fix rounds.
+- `gate deploy` is not green on exactly `<sha>` after 2 fix rounds, or `<sha>` has no green `kit/gate-full`.
 - More than one migration is in a PR, a migration is not backward compatible, or no restore point
   could be recorded.
 - Undoing a migration: it loses data written since the restore point.

@@ -63,7 +63,8 @@ export function initKit(config: KitBrowserConfig): BrowserWatch | null {
   watch.register({ product: resolved.productId });
   watch.setTag("product", resolved.productId);
   started = watch;
-  window.addEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
+  // A page without DOM events (test stubs, non-DOM runtimes) still starts watch; only chat-open counting is skipped.
+  if (typeof window.addEventListener === "function") window.addEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
   return started;
 }
 
@@ -135,7 +136,8 @@ export const setTrackingAllowed = (allowed: boolean): void => (allowed ? started
 
 /** Tests only: forget the started client. */
 export const resetKitForTests = (): void => {
-  if (typeof window !== "undefined") window.removeEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
+  if (typeof window !== "undefined" && typeof window.removeEventListener === "function")
+    window.removeEventListener(SUPPORT_CHAT_OPENED, onChatOpened);
   started = null;
   devLog = false;
 };

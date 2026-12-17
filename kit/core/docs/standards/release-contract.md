@@ -65,8 +65,9 @@ the owner saw "deploy failed" for problems no code change could fix.
    already done (per-part state such as `<part>.sha`, upload-if-missing, tags created only once); a re-run of a failed
    release continues where it stopped. A release never needs a person to clean up a lock, a half-written file or a
    dirty checkout: locks are flocks or pid files taken over when their holder is gone or past its limit.
-6. **Heavy steps go through the host's resource gate.** Builds and tests inside a release run through `heavy` /
-   `run-heavy` on a shared host (the release passes `HEAVY` to `from-main-checkout.sh`). Builds started by a deploy or
+6. **Heavy steps go through the host's resource gate.** Builds inside a release run through `heavy` /
+   `run-heavy` on a shared host (the release passes `HEAVY` to `from-main-checkout.sh`); `kit gate deploy` is not
+   wrapped: it offloads itself (`deploy.md` rule 2). Builds started by a deploy or
    release script stay on the host (their output is shipped from there) and wait for headroom before they start;
    everything else offloads to the build queue while the host is busy. Test timeouts are sized for a loaded machine
    (no 5 s defaults on subprocess-heavy suites), never raised to hide a real hang.

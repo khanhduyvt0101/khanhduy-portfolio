@@ -4,21 +4,26 @@ import { join, relative } from "node:path";
 import type { GateStep } from "../../../config/src/index.ts";
 import { GLOBAL_INPUTS } from "../../../gates/src/cache.ts";
 import {
+  cachedSteps,
   changedFiles,
   declaredOnly,
   fileHash,
   formatResults,
   type GateName,
+  type GateOptions,
   type GateOutcome,
   hasPass,
   hostCaps,
   isOsCap,
   listFiles,
   matchesAny,
+  passKey,
   type ResolvedStep,
   recordPass,
+  recordPasses,
   runGate,
   sha256,
+  stopSteps,
   unproven,
   verdict,
 } from "../../../gates/src/index.ts";
@@ -334,14 +339,21 @@ function treeHash(root: string): string {
  * Returns a terminal result (an exit code for a human-mode dispatch), null to run here, or the caller steps still
  * to run here plus the proof key to record when they pass.
  */
-export function offloadGate(
+export async function offloadGate(
   root: string,
   gate = "full",
   given: Record<string, string | undefined> = process.env,
   callerSteps: string[] = [],
   json = false,
-  opts: { complete?: boolean; noCache?: boolean } = {},
-): number | Result | null | { callerSteps: string[]; key: string; counts?: GateCounts } {
+  opts: {
+    complete?: boolean;
+    noCache?: boolean;
+    /** Pass keys of the job's steps on this tree, taken before it is sent: each step the job proves is recorded here. */
+    jobKeys?: Map<string, string>;
+    /** The caller's steps that wait for no job step: started once the job is sent, so both run at the same time. */
+    alongside?: () => Promise<GateOutcome>;
+  } = {},
+): Promise<number | Result | null | OffloadedPart> {
   const env = offloadEnv(given);
   const template = env.KIT_GATE_OFFLOAD;
   const check = env.KIT_GATE_OFFLOAD_CHECK;
@@ -377,35 +389,74 @@ export function offloadGate(
   const install = `if [ -f package.json ]; then ${setup}bun install --frozen-lockfile >/dev/null || exit $?; fi; `;
   const cmd = `${install}${checks}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
   let line = template.replaceAll("{root}", quoteArg(root)).replaceAll("{cmd}", quoteArg(cmd));
-  // A split gate's verdict is posted by the caller after its own steps: it needs the job's counts too, or the status
-  // reads "0 ran" for a change the job did check (people stream the job's output, so it is copied, not held back).
-  const copyDir =
-    callerSteps.length && !json && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "kit-offload-")) : "";
+  // The job's output is copied (people stream it, so it is not held back): its counts go into a split gate's
+  // verdict (else the status reads "0 ran" for a change the job did check) and its step lines are the passes to keep.
+  const copyDir = !json && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "kit-offload-")) : "";
   const copy = copyDir ? join(copyDir, "out") : "";
   if (copy) {
     line = `{ (${line}); echo $? > ${quoteArg(`${copy}.code`)}; } | tee ${quoteArg(copy)}; exit "$(cat ${quoteArg(`${copy}.code`)} 2>/dev/null || echo 1)"`;
   }
-  const run = Bun.spawnSync(shellArgv(line), {
+  const run = Bun.spawn(shellArgv(line), {
     cwd: root,
     stdin: "ignore",
     stdout: json ? "pipe" : "inherit",
     stderr: "inherit",
     env: { ...process.env, KIT_GATE_OFFLOADED: "1" },
   });
-  const code = run.exitCode ?? 1;
-  const result = json ? offloadedResult(gate, code, run.stdout?.toString() ?? "") : undefined;
+  const early = opts.alongside?.();
+  const stdout = json ? await new Response(run.stdout as ReadableStream).text() : "";
+  const code = (await run.exited) ?? 1;
+  const result = json ? offloadedResult(gate, code, stdout) : undefined;
   let copied = "";
   if (copy) {
     copied = existsSync(copy) ? readFileSync(copy, "utf8") : "";
     rmSync(copyDir, { recursive: true, force: true });
   }
-  if (result?.status === "error") return result;
-  if (code === 0 && callerSteps.length) {
-    const counts = countsOf(result?.data.counts) ?? countsInText(copied);
-    return counts ? { callerSteps, key, counts } : { callerSteps, key };
+  if (code !== 0 || result?.status === "error") {
+    // the job decided the gate: the caller's steps still running are stopped (a build-queue client cancels its job)
+    if (early) {
+      stopSteps();
+      await early;
+    }
+    return result ?? code;
   }
-  if (code === 0) recordGateProof(root, key, gate);
+  // Keep the job's step passes here (keys of the tree that was sent): the deploy gate, a re-gate after a rebase and
+  // the next offload reuse them instead of running the same steps again.
+  const passes = jobPasses(result, copied).flatMap((p) => {
+    const k = opts.jobKeys?.get(p.id);
+    return k ? [{ ...p, key: k }] : [];
+  });
+  recordPasses(root, gate as GateName, passes);
+  if (callerSteps.length) {
+    const counts = countsOf(result?.data.counts) ?? countsInText(copied);
+    return { callerSteps, key, ...(counts ? { counts } : {}), ...(early ? { early: await early } : {}) };
+  }
+  recordGateProof(root, key, gate);
   return result ?? code;
+}
+
+/** The caller's half of an offloaded gate: its steps, the tree proof to record when they pass, the job's counts. */
+export interface OffloadedPart {
+  callerSteps: string[];
+  key: string;
+  counts?: GateCounts;
+  /** Outcome of the caller's steps that ran beside the job (`alongside`). */
+  early?: GateOutcome;
+}
+
+/** Steps the job passed (ran or hit its cache): from its JSON, else from its human step lines (`formatResults`). */
+export function jobPasses(result: Result | undefined, text: string): { id: string; seconds: number }[] {
+  const steps = result?.data.steps;
+  if (Array.isArray(steps))
+    return (steps as { id?: unknown; status?: unknown; seconds?: unknown }[]).flatMap((s) =>
+      typeof s.id === "string" && (s.status === "ok" || s.status === "cached")
+        ? [{ id: s.id, seconds: typeof s.seconds === "number" ? s.seconds : 0 }]
+        : [],
+    );
+  return [...text.matchAll(/^(?:ok {3}(\S+) {2}([\d.]+)s|hit {2}(\S+) {2}cached)$/gm)].map((m) => ({
+    id: (m[1] ?? m[3]) as string,
+    seconds: Number(m[2] ?? 0),
+  }));
 }
 
 /**
@@ -584,6 +635,61 @@ export function onlySteps(steps: ResolvedStep[], ids: string[]): ResolvedStep[] 
     .map((step) => (step.after ? { ...step, after: step.after.filter((id) => keep.has(id)) } : step));
 }
 
+/**
+ * Steps of `steps` (not in `caller`) this machine already passed on this tree: the caller runs them as cache hits and
+ * the job leaves them out (a re-gate after a rebase, or a deploy after an offloaded full gate, runs only what changed).
+ * A build whose `outputs` a job step reads stays in the job: those outputs would not be on the build machine.
+ */
+export function provenHere(
+  steps: ResolvedStep[],
+  caller: string[],
+  keyOptions: Parameters<typeof cachedSteps>[0],
+): string[] {
+  const left = new Set(caller);
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const proven = new Set(
+    cachedSteps(
+      keyOptions,
+      steps.filter((step) => !left.has(step.id)),
+    ),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const step of steps)
+      if (!left.has(step.id) && !proven.has(step.id))
+        for (const dep of step.after ?? [])
+          if (proven.has(dep) && byId.get(dep)?.outputs?.length) {
+            proven.delete(dep);
+            grew = true;
+          }
+  }
+  return steps.filter((step) => proven.has(step.id)).map((step) => step.id);
+}
+
+/** Steps of `here` ordered after no job step (directly or through other steps): they start beside the job. */
+export function besideJob(steps: ResolvedStep[], here: Set<string>): string[] {
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  const free = new Map<string, boolean>();
+  const isFree = (id: string, seen: Set<string>): boolean => {
+    const known = free.get(id);
+    if (known !== undefined) return known;
+    if (!here.has(id) || seen.has(id)) return false;
+    seen.add(id);
+    const result = (byId.get(id)?.after ?? []).every((dep) => isFree(dep, seen));
+    free.set(id, result);
+    return result;
+  };
+  return steps.filter((step) => isFree(step.id, new Set())).map((step) => step.id);
+}
+
+/** One outcome of the parts of a gate run separately, results in declared order. */
+export function mergeOutcomes(steps: ResolvedStep[], parts: GateOutcome[]): GateOutcome {
+  const byId = new Map(parts.flatMap((part) => part.results.map((r) => [r.id, r] as const)));
+  const results = steps.flatMap((step) => byId.get(step.id) ?? []);
+  const needs = [...new Set(results.flatMap((r) => r.needs ?? []))].sort();
+  return { ok: results.every((r) => r.status !== "failed"), results, incomplete: needs.length > 0, needs };
+}
+
 /** The capability of steps that run only outside the autopilot's OS sandbox: no machine declares it. */
 export const OUTSIDE_SANDBOX = "outside-sandbox";
 
@@ -697,7 +803,11 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const leftToCaller = (process.env.KIT_GATE_OFFLOADED && process.env.KIT_GATE_CALLER_STEPS?.split(",")) || [];
   if (leftToCaller.length) {
     const ids = new Set(leftToCaller);
-    steps = steps.filter((step) => !ids.has(step.id));
+    // ordering on a step the caller already proved (a cache hit there) is dropped; its own steps' followers are its too
+    steps = onlySteps(
+      steps,
+      steps.filter((step) => !ids.has(step.id)).map((step) => step.id),
+    );
     console.error(`kit gate ${name}: left to the calling machine: ${leftToCaller.join(", ")}`);
   }
   const foreign = notInThisJob(steps, host.caps, Boolean(remote));
@@ -740,12 +850,54 @@ export async function gate(ctx: Ctx): Promise<Result> {
     ]);
   }
   // Keep the normal local verdict for unaffected steps without syncing or queuing the tree.
+  const files = listFiles(root);
+  const useCache = ctx.args.flags["no-cache"] !== true;
+  const keyOptions = { root, gate: name, files, changed, hosts: host.caps };
+  const gateOptions = (only: ResolvedStep[]): GateOptions => ({
+    root,
+    gate: name,
+    steps: only,
+    files,
+    changed,
+    useCache,
+    jobs: Number(str(ctx.args, "jobs") ?? jobs ?? Math.min(4, cpus().length)),
+    hosts: host.caps,
+    ...(remote ? { remote } : {}),
+    ...(remoteWaitSec !== undefined ? { remoteWaitSec } : {}),
+    ...(ctx.json
+      ? {}
+      : {
+          onStepStart(step) {
+            console.error(`kit gate ${name}: starting ${step.id.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
+          },
+          onRemoteLine(step, line) {
+            if (BUILD_RUN_PROGRESS.test(line) || BUILDQ_PROGRESS.test(line))
+              ctx.print(`  ${step.id}: ${line.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
+          },
+        }),
+  });
+  // An offloaded gate: the job runs what this machine has not proven yet; the caller's own steps (build-queue
+  // clients, cache hits, builds re-run for their outputs) that wait for no job step run beside it, the rest after it.
+  const caller = callerSteps(steps, host.caps, Boolean(remote));
+  const proven = useCache ? provenHere(steps, caller, keyOptions) : [];
+  const leave = steps.filter((step) => caller.includes(step.id) || proven.includes(step.id)).map((step) => step.id);
+  const jobSteps = steps.filter((step) => !leave.includes(step.id));
+  const ours = new Set([...leave, ...callerDeps(steps, host.caps, caller)]);
+  const beside = besideJob(steps, ours);
+  const started = performance.now();
   const offloaded =
-    changed !== null && noSelectedSteps
+    (changed !== null && noSelectedSteps) || jobSteps.length === 0
       ? null
-      : offloadGate(root, name, process.env, callerSteps(steps, host.caps, Boolean(remote)), ctx.json, {
+      : await offloadGate(root, name, process.env, leave, ctx.json, {
           complete: requireComplete,
-          noCache: ctx.args.flags["no-cache"] === true,
+          noCache: !useCache,
+          jobKeys: new Map(
+            jobSteps.flatMap((step) => {
+              const key = passKey(keyOptions, step);
+              return key ? [[step.id, key] as const] : [];
+            }),
+          ),
+          ...(beside.length ? { alongside: () => runGate(gateOptions(onlySteps(steps, beside))) } : {}),
         });
   if (offloaded !== null && (typeof offloaded === "number" || "code" in offloaded)) {
     const code = typeof offloaded === "number" ? offloaded : offloaded.code;
@@ -763,42 +915,23 @@ export async function gate(ctx: Ctx): Promise<Result> {
   }
   let proof: string | undefined;
   let queued: GateCounts | undefined;
+  let outcome: GateOutcome;
   if (offloaded) {
-    // builds whose outputs a tool step taken over here reads (they stayed on the build machine)
-    const deps = callerDeps(steps, host.caps, offloaded.callerSteps);
+    const early = offloaded.early;
+    const after = [...ours].filter((id) => !early || !beside.includes(id));
     console.error(
-      `kit gate ${name}: offloaded part passed; running here: ${offloaded.callerSteps.join(", ")}` +
-        (deps.length ? ` (and again for their outputs: ${deps.join(", ")})` : ""),
+      `kit gate ${name}: offloaded part passed` +
+        (early ? `; ran here beside it: ${beside.join(", ")}` : "") +
+        (after.length ? `; running here: ${after.join(", ")}` : ""),
     );
-    steps = onlySteps(steps, [...deps, ...offloaded.callerSteps]);
+    steps = onlySteps(steps, [...ours]);
     proof = offloaded.key;
     queued = offloaded.counts;
-  }
-
-  const started = performance.now();
-  const outcome = await runGate({
-    root,
-    gate: name,
-    steps,
-    files: listFiles(root),
-    changed,
-    useCache: ctx.args.flags["no-cache"] !== true,
-    jobs: Number(str(ctx.args, "jobs") ?? jobs ?? Math.min(4, cpus().length)),
-    hosts: host.caps,
-    ...(remote ? { remote } : {}),
-    ...(remoteWaitSec !== undefined ? { remoteWaitSec } : {}),
-    ...(ctx.json
-      ? {}
-      : {
-          onStepStart(step) {
-            console.error(`kit gate ${name}: starting ${step.id.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
-          },
-          onRemoteLine(step, line) {
-            if (BUILD_RUN_PROGRESS.test(line) || BUILDQ_PROGRESS.test(line))
-              ctx.print(`  ${step.id}: ${line.replace(/[\p{Cc}\p{Cf}]/gu, " ")}`);
-          },
-        }),
-  });
+    outcome =
+      early && (!early.ok || !after.length)
+        ? early
+        : mergeOutcomes(steps, [...(early ? [early] : []), await runGate(gateOptions(onlySteps(steps, after)))]);
+  } else outcome = await runGate(gateOptions(steps));
   const seconds = Math.round((performance.now() - started) / 100) / 10;
   for (const line of formatResults(outcome.results)) ctx.print(line);
 

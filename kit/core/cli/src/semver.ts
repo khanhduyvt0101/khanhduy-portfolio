@@ -4,6 +4,16 @@ export function isVersion(value: string): boolean {
   return PATTERN.test(value);
 }
 
+/**
+ * True when a version tag `tag` may sit on a commit whose kit.json says `kitJson`: the same version, or a later patch
+ * of the same major.minor line (kit tags count patches per merge while kit.json holds the line, naming.md rule 11).
+ */
+export function tagHoldsLine(tag: string, kitJson: string): boolean {
+  if (tag === kitJson) return true;
+  const [a, b] = [PATTERN.exec(tag), PATTERN.exec(kitJson)];
+  return !!a && !!b && a[1] === b[1] && a[2] === b[2] && Number(a[3]) > Number(b[3]);
+}
+
 export function compareVersions(a: string, b: string): number {
   const pa = PATTERN.exec(a)?.slice(1).map(Number) ?? [0, 0, 0];
   const pb = PATTERN.exec(b)?.slice(1).map(Number) ?? [0, 0, 0];
