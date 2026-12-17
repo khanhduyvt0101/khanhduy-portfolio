@@ -8,6 +8,7 @@ export {
   liveVersions,
   liveVersionsAsync,
   SPLIT_RETRY_DELAYS_MS,
+  sourceVersion,
   splitTraffic,
   trySplit,
   trySplitAsync,

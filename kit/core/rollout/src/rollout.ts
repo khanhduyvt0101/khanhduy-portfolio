@@ -51,7 +51,10 @@ export interface RolloutOptions {
   /** Error events for the release since `sinceMs`; omitted = decide on health alone. */
   errors?: (sinceMs: number) => Promise<ErrorCheck>;
   maxErrors?: number;
-  /** Incumbent code and HTML with the union of immutable assets. Verify before any candidate HTML is exposed. */
+  /**
+   * Incumbent code and HTML with the union of immutable assets. Verify before any candidate HTML is exposed. Uploaded
+   * before the candidate, so the newest upload is the version that serves 100 % after a promotion.
+   */
   compatiblePrevious?: {
     upload: () => string | Promise<string>;
     verify: (bridge: string) => Promise<{ ok: boolean; detail: string }>;
@@ -168,6 +171,17 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
       detail: `${name}: release monitoring budget used up by earlier components`,
     };
   let previous = incumbent;
+  // The asset bridge is uploaded BEFORE the candidate so that the newest uploaded version is the one that ends at 100 %:
+  // a host such as Workers refuses secret writes while its latest upload is not the deployed version.
+  let bridge: string | undefined;
+  if (options.compatiblePrevious) {
+    log(`> ${name}: upload incumbent asset bridge`);
+    try {
+      bridge = await options.compatiblePrevious.upload();
+    } catch (error) {
+      return { outcome: "failed", reached: [], detail: `asset bridge upload threw: ${String(error)}` };
+    }
+  }
   log(`> ${name}: upload version`);
   const next = await driver.upload();
   const reached: number[] = [];
@@ -192,8 +206,7 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
 
   let monitor: ReturnType<typeof monitoring> | undefined;
   try {
-    if (options.compatiblePrevious) {
-      const bridge = await options.compatiblePrevious.upload();
+    if (options.compatiblePrevious && bridge !== undefined) {
       if (bridge === previous || bridge === next)
         return { outcome: "failed", reached, detail: "bridge must be a distinct version" };
       if ((await driver.current()) !== previous)

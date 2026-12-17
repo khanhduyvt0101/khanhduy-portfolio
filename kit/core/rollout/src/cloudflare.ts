@@ -137,6 +137,34 @@ export function liveVersions(cf: Cf, worker: Worker): { id: string; percentage: 
   return parseStatus(wrangler(cf, worker, statusArgs(worker), { allowFailure: true }));
 }
 
+type VersionInfo = { id: string; number?: number; annotations?: Record<string, string> };
+type VersionView = { resources?: { script?: { etag?: string } } };
+
+/**
+ * The uploaded version whose code and assets version `id` runs. A secret write makes a new version (annotation
+ * `workers/triggered_by: secret`) of the same script and assets that no release uploaded, so state a release keeps per
+ * uploaded version (e.g. a retained asset artifact) is found under this id. Cloudflare accepts a secret write only
+ * while the newest version is the deployed one, so the version before a secret version is its source; it must have
+ * the same script etag. Returns `id` itself for an uploaded version.
+ */
+export function sourceVersion(cf: Cf, worker: Pick<Worker, "cwd" | "name">, id: string): string {
+  if (cf.dryRun) return id;
+  const list = parseJson<VersionInfo[]>(
+    wrangler(cf, worker, ["versions", "list", "--name", worker.name, "--json"]).stdout,
+  );
+  const versions = [...(list ?? [])].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+  let at = versions.findIndex((v) => v.id === id);
+  while (at > 0 && versions[at]?.annotations?.["workers/triggered_by"] === "secret") at--;
+  const source = versions[at]?.id;
+  if (!source || source === id) return id;
+  const etag = (v: string) =>
+    parseJson<VersionView>(wrangler(cf, worker, ["versions", "view", v, "--name", worker.name, "--json"]).stdout)
+      ?.resources?.script?.etag;
+  const own = etag(id);
+  if (!own || own !== etag(source)) throw new Error(`${worker.name} ${id}: script differs from its source ${source}`);
+  return source;
+}
+
 /** `wrangler versions upload` arguments of a release. */
 const uploadArgs = (worker: Worker, release: string) => [
   "versions",

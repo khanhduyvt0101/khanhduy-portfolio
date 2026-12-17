@@ -216,6 +216,67 @@ test("rollout: mixed HTML and immutable asset requests survive canary, promotion
   }
 });
 
+test("rollout: with an asset bridge the newest upload is the version that ends at 100%", async () => {
+  for (const failPromotion of [false, true]) {
+    const { options } = fakeHost(() => true);
+    const uploads: string[] = [];
+    const splits: Split[][] = [];
+    const result = await rollout({
+      ...options,
+      driver: {
+        current: () => "old",
+        upload: () => {
+          uploads.push("next");
+          return "next";
+        },
+        split: (parts) => {
+          splits.push(parts);
+          return true;
+        },
+      },
+      compatiblePrevious: {
+        upload: () => {
+          uploads.push("bridge");
+          return "bridge";
+        },
+        verify: async () => ({ ok: true, detail: "bridge ready" }),
+      },
+      promoted: async () => ({ ok: !failPromotion, detail: "exact release smoke" }),
+    });
+    expect(uploads).toEqual(["bridge", "next"]);
+    const final = splits.at(-1);
+    if (failPromotion) {
+      expect(result.outcome).toBe("rolled-back");
+      expect(final).toEqual([{ id: "bridge", percentage: 100 }]);
+    } else {
+      expect(result.outcome).toBe("deployed");
+      // a host refuses secret writes while its latest upload is not deployed: the latest must be the live one
+      expect(final).toEqual([{ id: uploads.at(-1) as string, percentage: 100 }]);
+    }
+  }
+  const { options } = fakeHost(() => true);
+  let uploaded = false;
+  const failed = await rollout({
+    ...options,
+    driver: {
+      ...options.driver,
+      upload: () => {
+        uploaded = true;
+        return "v2";
+      },
+    },
+    compatiblePrevious: {
+      upload: () => {
+        throw new Error("upload refused");
+      },
+      verify: async () => ({ ok: true, detail: "" }),
+    },
+  });
+  expect(failed).toMatchObject({ outcome: "failed", reached: [] });
+  expect(failed.detail).toContain("asset bridge upload threw");
+  expect(uploaded).toBe(false);
+});
+
 test("rollout: healthy canary goes 10% -> 100% on the fake deploy API", async () => {
   const { splits, options } = fakeHost(() => true);
   const result = await rollout(options);
