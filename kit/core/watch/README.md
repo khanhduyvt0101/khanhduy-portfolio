@@ -24,7 +24,11 @@ entry per runtime so every product starts watch the same way.
   or unknown environment, a test runner, a debug build); nothing throws. Rules: `docs/standards/tracking.md`.
 - Not in the kit entries, by decision: a per-call `service`, a tracer, a log sink, user scopes, lazy import of the
   browser SDK, a visitor-id bootstrap. A product that needs one keeps its own thin seam on top of the kit entry.
-- `core-events.json`: the core event names (friendly -> wire) and the blocked property keys. Every wrapper mirrors
-  it (`track`, `identifyUser`, `captureHandled`) and its contract test compares the two.
+- `core-events.json`: the core event names (friendly -> wire), their layer and properties (`core`), the machine event
+  names (`machine`: runners, collectors, webhook bookkeeping, never user activity) and the blocked property keys.
+  Every wrapper mirrors the names (`track`, `identifyUser`, `captureHandled`) and its contract test compares the two.
+- `events.schema.json` + `catalogue.ts` (`validateCatalogue`): the format of a product's `telemetry/events.json`
+  and its check (no dependencies). `ignore-defaults.json`: browser noise every wrapper drops. Store labels and the
+  privacy-page paragraph: `docs/privacy-labels.md`.
 - No default host anywhere: every SDK needs the ingest host of your own watch server (`WATCH_HOST`), and every
   kit entry passes it explicitly and stays off without one (asserted in each contract test).

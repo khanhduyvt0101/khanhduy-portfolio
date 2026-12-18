@@ -22,7 +22,7 @@ export interface KitWatchConfig {
   key?: string | undefined;
   /** Ingest host, e.g. `https://watch-in.example.com`. Missing = off. */
   host?: string | undefined;
-  /** Release id on every item (git sha or version). Default `dev`. */
+  /** Release id on every item: `<product>-<unit>@<semver+build|12-char sha>` (`releaseId`). Default `dev`. */
   release?: string | undefined;
   /**
    * Required and explicit: `production`, `preview`, `development` or `test`, from the deploy config, never guessed
@@ -131,6 +131,29 @@ export function resolveKitWatch(
     environment,
     service: config.service?.trim() || defaultService,
   };
+}
+
+/**
+ * Release id format (tracking.md rule 16): `<product>-<unit>@<version>`, version = `<semver>+<build>` for store or
+ * installed artefacts, the 12-character git sha for continuously deployed units. Example: `acme-website@0123456789ab`.
+ */
+export const RELEASE_FORMAT = /^[a-z0-9-]+@(\d+\.\d+\.\d+\+[0-9a-z.]+|[0-9a-f]{12})$/;
+
+/** `releaseId("acme", "api", sha)`: a git sha is cut to 12 characters; a semver must carry its `+build`. */
+export function releaseId(product: string, unit: string, version: string): string {
+  const v = version.trim();
+  return `${product}-${unit}@${/^[0-9a-f]{12,40}$/.test(v) ? v.slice(0, 12) : v}`;
+}
+
+/**
+ * Why `release` is not a valid production release id, or null when it is. Deploy checks stop on a non-null answer
+ * before anything is built (blank, `dev`, `unknown` or another shape).
+ */
+export function releaseProblem(release: string | undefined): string | null {
+  const r = release?.trim() ?? "";
+  if (r === "" || r === "dev" || r === "unknown") return `release is ${r === "" ? "blank" : `"${r}"`}`;
+  if (!RELEASE_FORMAT.test(r)) return `release "${r}" is not <product>-<unit>@<semver+build|12-char sha>`;
+  return null;
 }
 
 /** Cron monitor of a scheduled job: slug, crontab and the margins (minutes) before watch opens an issue. */

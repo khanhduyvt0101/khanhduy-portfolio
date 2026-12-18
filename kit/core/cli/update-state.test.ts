@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { formatJson, writeJson } from "./src/fsx.ts";
 
 const main = join(import.meta.dir, "src", "main.ts");
-const template = join(import.meta.dir, "..", "..", "templates", "product", ".kit", "managed.json");
+const template = join(import.meta.dir, "..", "templates", "product", ".kit", "managed.json");
 
 function kit(cwd: string, ...args: string[]) {
   const env = { ...process.env };

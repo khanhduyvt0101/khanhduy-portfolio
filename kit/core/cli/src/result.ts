@@ -1,7 +1,8 @@
 /** The output contract of every command (docs/ARCHITECTURE.md section 6). */
 export type Status = "ok" | "action_required" | "error";
 
-export const EXIT = { ok: 0, internal: 1, login: 2, human: 3, confirm: 4, checks: 5 } as const;
+/** The exit table of docs/standards/cli.md (the same as core/cli-kit; test/cli-contract.test.ts keeps them equal). */
+export const EXIT = { ok: 0, internal: 1, login: 2, human: 3, confirm: 4, checks: 5, skip: 75 } as const;
 
 export interface Result {
   status: Status;

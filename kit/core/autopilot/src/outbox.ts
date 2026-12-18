@@ -204,7 +204,11 @@ export function queueRunEvent(ledger: Ledger, s: Settings, r: RunRecord): void {
           ask: askOf(r) ?? "",
           handoff: r.handoff ?? "",
           summary: r.summary.slice(0, 1000),
+          limits: r.limits,
           cost_usd: Math.round(r.cost_usd * 1e6) / 1e6,
+          // engineering.md 6.1: a session whose driver reports no cost is `unknown`, never a real 0 (readers that
+          // only sum cost_usd keep working)
+          ...(!r.cost_known && !r.cost_usd ? { cost: "unknown" } : {}),
           turns: r.turns,
           tokens: r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens,
           pr_url: r.pr_url,

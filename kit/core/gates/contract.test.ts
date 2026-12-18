@@ -1,9 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "./src/git-env.ts";
-import { hostCaps, listFiles, type ResolvedStep, runGate, stepKey, trimTail, unproven, verdict } from "./src/index.ts";
+import {
+  declaredOnly,
+  hostCaps,
+  listFiles,
+  type ResolvedStep,
+  runGate,
+  stepKey,
+  trimTail,
+  unproven,
+  verdict,
+} from "./src/index.ts";
 
 test("gates contract: pass is cached by input content, failure is trimmed", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-gates-"));
@@ -136,6 +146,30 @@ test("gates contract: pass is cached by input content, failure is trimmed", asyn
     });
     expect(detected.source).toBe("detected");
     expect(detected.caps.slice(1)).toEqual(["android-emulator", "android-sdk"]);
+    // wine and flatpak are probed (an offloaded gate's job can have them), signing never is
+    expect([declaredOnly("wine"), declaredOnly("flatpak"), declaredOnly("signing")]).toEqual([false, false, true]);
+    // maestro: its installer's folder under HOME counts like PATH (a fresh HOME without it: not this cap).
+    expect(
+      hostCaps(["maestro"], { HOME: root, PATH: "", KIT_HOST_CAPS_FILE: join(root, "no-such-file") }).caps,
+    ).not.toContain("maestro");
+    mkdirSync(join(root, ".maestro/bin"), { recursive: true });
+    writeFileSync(join(root, ".maestro/bin/maestro"), "");
+    // Not executable: not the cap.
+    expect(
+      hostCaps(["maestro"], { HOME: root, PATH: "", KIT_HOST_CAPS_FILE: join(root, "no-such-file") }).caps,
+    ).not.toContain("maestro");
+    chmodSync(join(root, ".maestro/bin/maestro"), 0o755);
+    // No HOME given: the process user's home is not searched.
+    expect(hostCaps(["maestro"], { PATH: "", KIT_HOST_CAPS_FILE: join(root, "no-such-file") }).caps).not.toContain(
+      "maestro",
+    );
+    // On PATH only.
+    expect(
+      hostCaps(["maestro"], { PATH: join(root, ".maestro/bin"), KIT_HOST_CAPS_FILE: join(root, "no-such-file") }).caps,
+    ).toContain("maestro");
+    expect(
+      hostCaps(["maestro"], { HOME: root, PATH: "", KIT_HOST_CAPS_FILE: join(root, "no-such-file") }).caps,
+    ).toContain("maestro");
     expect(trimTail("x\n".repeat(100)).split("\n").length).toBe(30);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -389,6 +423,8 @@ test("gates contract: --affected, an unaffected dependency whose outputs are mis
       "typecheck=ok",
       "docs=skipped:unaffected",
     ]);
+    // a changed generator re-checks every step that reads its output
+    expect(line(await run(["types/t.json"]))).toEqual(["types=ok", "typecheck=ok", "docs=ok"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

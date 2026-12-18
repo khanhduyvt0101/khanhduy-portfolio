@@ -1,5 +1,8 @@
 # Standard: agent context budget
 
+Part of `engineering.md` (section 7); rule numbers here stay for links, and `engineering.md` wins where
+the two differ.
+
 Applies to every file an agent loads or reads. Contract: `docs/ARCHITECTURE.md` section 9.
 
 1. Root `AGENTS.md` MUST be at most 4 kB: what the product is, the package map, the commands, the hard rules.

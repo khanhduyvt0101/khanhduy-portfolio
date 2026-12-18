@@ -52,4 +52,12 @@ export {
   rollout,
   type Split,
 } from "./rollout.ts";
+export {
+  parseSlotsConfig,
+  type SlotHost,
+  type SlotOptions,
+  type SlotsConfig,
+  slotStatus,
+  switchSlot,
+} from "./slots.ts";
 export { DEFAULT_LOOKBACK_MS, type ErrorScope, errorsQuery, errorsSince } from "./watch-errors.ts";

@@ -1,4 +1,4 @@
-import type { Usage } from "./agent.ts";
+import { driverLimits, type Usage } from "./agent.ts";
 import { askOf, handoffOf, NEXT_RUN } from "./asks.ts";
 import { actorOf, watchClient } from "./issues.ts";
 import type { Ledger } from "./ledger.ts";
@@ -8,7 +8,10 @@ import { acquireLock } from "./trigger.ts";
 import type { Job, RunRecord, Settings } from "./types.ts";
 
 export function blankRun(s: Settings, job: Job, runId: string, now: number): RunRecord {
+  const limits = driverLimits(s.agent.command ?? "");
   return {
+    limits: ["time", limits.turns && "turns", limits.usd && "usd"].filter(Boolean).join(","),
+    cost_known: false,
     run_id: runId,
     product: s.product,
     job: job.id,
@@ -44,6 +47,7 @@ export function addUsage(rec: RunRecord, u: Usage | null): void {
   rec.cache_read_tokens += u.cache_read_tokens;
   rec.cache_write_tokens += u.cache_write_tokens;
   rec.cost_usd += u.cost_usd;
+  rec.cost_known ||= u.cost_known;
   rec.model = u.model ?? rec.model;
 }
 

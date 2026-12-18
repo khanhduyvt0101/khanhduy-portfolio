@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kit.example/schemas/pack.schema.json",
-  "title": "Platform pack (platforms/<id>/pack.json)",
+  "title": "Platform pack (packs/<id>/pack.json)",
   "type": "object",
-  "required": ["id", "version", "title", "packages", "gates"],
+  "required": ["id", "title", "packages", "gates"],
   "properties": {
     "$schema": {
       "type": "string"
@@ -12,11 +12,26 @@
       "$ref": "#/$defs/id"
     },
     "version": {
-      "$ref": "#/$defs/version"
+      "$ref": "#/$defs/version",
+      "description": "Dropped: a pack is versioned by the kit it ships in. Older packs still carry it."
     },
     "title": {
       "type": "string",
       "minLength": 1
+    },
+    "extends": {
+      "description": "Shared layer(s) under packs/layers/<layer>/template/ laid into a package before the pack's own template (the pack's file wins). A string for a one-package pack, or { \"<package key>\": \"<layer>\" }.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      ]
     },
     "packages": {
       "type": "object",
@@ -41,6 +56,15 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "packs": {
+          "description": "Packs (\"<pack>\" or \"<pack>:<package key>\") that must be installed first, e.g. a thin client on the web pack's server.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*(:[a-z0-9][a-z0-9-]*)?$"
           }
         }
       }
@@ -144,9 +168,17 @@
             "type": "string"
           },
           "verify": {
-            "type": "string"
+            "type": "string",
+            "description": "A command (product root) that exits 0 once the item is done; doctor, the manual adapter and agents run it instead of asking."
           }
         }
+      }
+    },
+    "channels": {
+      "description": "Stores, marketplaces or hosts a release goes to. Each names an adapter under packs/channels/<adapter>/ (adapter.json declares its rollback class). Publish credentials stay apart from runtime wire.env.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/channel"
       }
     },
     "autopilot": {
@@ -171,7 +203,20 @@
       "pattern": "^\\d+\\.\\d+\\.\\d+$"
     },
     "capability": {
-      "enum": ["simulator", "xcode", "signing", "android-emulator", "android-sdk", "windows", "docker"]
+      "enum": [
+        "simulator",
+        "xcode",
+        "signing",
+        "android-emulator",
+        "android-sdk",
+        "windows",
+        "linux",
+        "docker",
+        "wine",
+        "flatpak",
+        "chrome",
+        "maestro"
+      ]
     },
     "step": {
       "type": "object",
@@ -231,6 +276,118 @@
         "fallback": {
           "description": "Command used instead of `run` when `run` is `bun run <script>` and the package has no such script.",
           "type": "string"
+        }
+      }
+    },
+    "rollbackClass": {
+      "description": "pointer: move a pointer back (minutes); republish: ship the old code under a higher version; rereview: a new store review (days).",
+      "enum": ["pointer", "republish", "rereview"]
+    },
+    "channel": {
+      "type": "object",
+      "required": ["id", "adapter"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "adapter": {
+          "$ref": "#/$defs/id"
+        },
+        "artifact": {
+          "description": "What the adapter publishes, e.g. \"{ext}/.output/*-chrome.zip\".",
+          "type": "string"
+        },
+        "money": {
+          "description": "Money path of this channel, e.g. \"stripe\", \"native:<store>\", \"mpp\", \"none\".",
+          "type": "string"
+        },
+        "requires": {
+          "description": "Store conditions, e.g. \"public-source\", \"gh-provenance\".",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "credentials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["env", "kind"],
+            "additionalProperties": false,
+            "properties": {
+              "env": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]*$"
+              },
+              "kind": {
+                "enum": ["secret", "var"]
+              },
+              "expiresDays": {
+                "description": "The store expires this credential after so many days; the credential-expiry job warns before.",
+                "type": "integer",
+                "minimum": 1
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "human": {
+          "description": "Ids of human[] items this channel needs (the manual adapter prints them; their verify commands decide status).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "checklist": {
+          "description": "Steps a person does in the store UI (manual adapter).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "adapter": {
+      "description": "packs/channels/<id>/adapter.json: a channel adapter. `run` takes <publish|status|rollback> --channel <id> --dir <product> [--json] and exits 0 done, 3 a human must act, 4 waiting (review), 5 failed.",
+      "type": "object",
+      "required": ["id", "title", "rollback", "run"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rollback": {
+          "$ref": "#/$defs/rollbackClass"
+        },
+        "run": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "layer": {
+      "description": "packs/layers/<id>/layer.json: files under template/ shared by the packs that extend it.",
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
         }
       }
     }

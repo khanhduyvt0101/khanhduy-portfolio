@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -30,6 +30,40 @@ function answers(argv: string[]): boolean {
   }
 }
 
+/**
+ * Flatpaks build here: flatpak + flatpak-builder (>= 1.4.4) are installed and bubblewrap runs, either directly or (a distro that
+ * restricts unprivileged user namespaces with AppArmor, such as Ubuntu 24.04) under the distro's own `flatpak`
+ * profile, which flatpak-builder's `flatpak build` calls run in.
+ */
+export function flatpakSandbox(): boolean {
+  if (!Bun.which("flatpak") || !Bun.which("flatpak-builder")) return false;
+  // Flathub's linter needs the URLs flatpak-builder >= 1.4.4 composes (--compose-url-policy)
+  const help = Bun.spawnSync(["flatpak-builder", "--help"], {
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: PROBE_TIMEOUT_MS,
+  });
+  if (!help.stdout.toString().includes("--compose-url-policy")) return false;
+  const bwrap = ["bwrap", "--ro-bind", "/", "/", "true"];
+  if (answers(bwrap)) return true;
+  let restricted = "";
+  try {
+    restricted = readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim();
+  } catch {}
+  return restricted === "1" && answers(["aa-exec", "-p", "flatpak", "--", ...bwrap]);
+}
+
+/** An executable file at an absolute path (a relative one, from an unset HOME, never counts). */
+function runnable(path: string): boolean {
+  if (!path.startsWith("/")) return false;
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 const sdkDir = (env: Env) => [env.ANDROID_HOME, env.ANDROID_SDK_ROOT].find((dir) => dir && existsSync(dir));
 
 /** One cheap, deterministic probe per capability. `signing` and names of your own have none: they are declared. */
@@ -38,7 +72,25 @@ const PROBES: Record<string, (env: Env) => boolean> = {
   simulator: () => answers(["xcrun", "simctl", "help"]),
   docker: () => answers(["docker", "version", "--format", "{{.Server.Version}}"]),
   go: () => Bun.which("go") !== null,
+  // x86_64 Linux that builds and runs Windows apps without Windows: a virtual display + Microsoft's MSIX packer (the
+  // windows pack fetches its own pinned Wine)
+  wine: (env) =>
+    process.platform === "linux" &&
+    process.arch === "x64" &&
+    Bun.which("Xvfb") !== null &&
+    (Bun.which("makemsix") !== null || Boolean(env.KIT_MAKEMSIX)),
+  // Linux that builds Flatpaks: flatpak-builder with a working bubblewrap sandbox, or Docker for Flathub's CI image
+  flatpak: () => process.platform === "linux" && (flatpakSandbox() || PROBES.docker?.({}) === true),
+  // a full Chrome or Chromium (not the headless shell) for smoke runs that load an extension; CHROME_PATH names one
+  chrome: (env) =>
+    [env.CHROME_PATH, ...["chromium", "chromium-browser", "google-chrome", "chrome"].map((bin) => Bun.which(bin))].some(
+      (path) => Boolean(path && existsSync(path) && !realpathSync(path).includes("headless")),
+    ),
   "android-sdk": (env) => sdkDir(env) !== undefined,
+  // Mobile UI flows (ios/android packs, gate:extended): the CLI on PATH or in its own installer's folder.
+  maestro: (env) =>
+    Bun.which("maestro", { PATH: env.PATH ?? "" }) !== null ||
+    runnable(join(env.HOME ?? "", ".maestro", "bin", "maestro")),
   "android-emulator": (env) => {
     const sdk = sdkDir(env);
     return Boolean(sdk) && ["emulator", "emulator.exe"].some((name) => existsSync(join(sdk ?? "", "emulator", name)));

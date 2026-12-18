@@ -23,7 +23,7 @@ autopilot: {
 | `{max_turns}`, `{max_budget_usd}` | no Codex flag: the runner's `timeoutMin` bounds the session; `dailyBudgetUsd` still caps the product |
 
 Usage: `turns` = completed items (commands, edits, messages; not model calls), `input_tokens` includes the cached
-part (`cache_read_tokens`), cost 0 (Codex reports none; plan runs are allocated by run count). The events name no
+part (`cache_read_tokens`), and the runner records cost as unknown because Codex reports none. The events name no
 model: the ledger shows one only when the job sets `model`. Exit: the CLI's code, or 1 on a failed turn; a
 usage-limit message makes the run `skipped / quota`. `KIT_CODEX_BIN` points at another binary. Login: the CLI's own
 login or key in the scheduler's environment. Test: `bun test kit/core/autopilot/agent-hosts` (a stand-in CLI).

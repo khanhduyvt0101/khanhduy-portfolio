@@ -74,12 +74,12 @@ real chats on the live inboxes (low-confidence escalations name the weak product
 real model: unit tests use the fake model; live end-to-end chats run in the desk's hidden QA inbox (never in the team's
 lists or counts) and get the stub reply there only; a test that must use a product inbox deletes its contact in `finally`.
 Knowledge packs (`kbDir`, `src/knowledge.ts`): the operator builds `<dir>/latest.md` per product from the sources of
-truth and rebuilds it from a release hook (`core/autopilot/src/release-hooks.ts`, executables in
+truth and rebuilds it from a release hook (`host/autopilot/src/release-hooks.ts`, executables in
 `/etc/kit/release-hooks.d`) and nightly; the responder sends only the sections a question needs (+ `{always}` ones)
 and every fact answer must cite one. A weak answer is fixed in the source (docs/support.md, the site), never by
 editing the pack.
 Capabilities: keep `docs/capabilities.md` (building blocks: each feature, included tool, integration, platform,
-agent ability or API, what it takes and gives, each line backed by code, docs or CLAIMS.md) current in the same
+agent ability or API, what it takes and gives, each line backed by code, docs or `docs/claims.md`) current in the same
 change that adds or removes a block; the pack shows it whole, the bot answers "can it do X?" from it (combinations
 included) and `support-chat-kb verify` lists docs/site lines that contradict it.
 
@@ -102,48 +102,9 @@ bump of `image.rev`, then install. A fix to desk code goes to the kit (`kit-cont
 - A week after the release: the error group is quiet and no new report came, or the bug is reopened (`support.md`
   rule 11).
 
-## 6. Company mailbox (`team@<company-domain>`)
+6. Company mailbox: `references/company-mailbox.md`
 
-Not a user channel: vendors, app stores, the payments provider, domain and legal mail, partners
-(`support.md` rule 1). Recommended tool: the Himalaya CLI, https://github.com/pimalaya/himalaya (its README is the
-documentation; checked 2026-12-02). Why: one CLI for IMAP and SMTP with JSON output for agents, several accounts,
-and the password read from a command (a password manager or the secret store) instead of a file.
-
-1. Install it with the method its README gives for this OS, then read its current `--help`: commands change
-   between releases, so this skill names capabilities, not flags.
-2. One-time account config (IMAP and SMTP host of the mailbox provider, the address as login). The password
-   comes from the vault or secret store through the tool's password-command setting; never write it into the
-   config file, the repo, a prompt or a log (`secrets.md`). Ask the owner for the vault entry if it is missing.
-3. Read: list and search envelopes as JSON (unread, by sender, by date), read a message without marking it seen
-   when another reader may need it. Flag what needs a human; move processed mail into folders (vendors, stores,
-   billing, legal) so the inbox holds only what is open.
-4. A real user's mail that arrived here: forward it to the feedback service's inbound support address and
-   archive the original. The answer then happens in the service (section 4), never from the mailbox.
-5. Vendor or store mail that names a problem (a rejected build, a failed payout, an expiring certificate, a
-   policy notice): treat it as a bug or an owner decision, not as reading material.
-6. Never paste a mail body with personal data into a commit, a report, a lesson or a log: summarise with the
-   sender's organisation and the subject topic.
-
-## 7. Live chat on the website
-
-Rule: `support.md` rule 13. Module: `kit/core/support-chat/README.md`. Websites only; apps keep in-app feedback.
-
-1. Desk side (owner's platform, the `support-desk` service, section 4b): one live chat inbox per product with the
-   product's domain and `*.<domain>` as trusted domains; its UUID and secret key exist. Ask for them when missing;
-   never create a second desk.
-2. API: mount `supportChatResponse` on `SUPPORT_CHAT_PATH` (web pack: `packages/server/lib/support-chat.ts`, already
-   mounted). Set `LIBREDESK_URL` and `LIBREDESK_INBOX_ID` as production vars and `LIBREDESK_INBOX_SECRET` as a
-   production secret by name (`kit-wire-services` step 7); `ownDomain` = the product's registrable domain.
-3. Sites: `<SupportChat endpoint=... userId=... consent=... />` once in the root layout of each site (web pack: the
-   website root and the app's `App`), or `mountSupportChat({ endpoint })` on a static site. List routes where the
-   launcher must not show (`launcher.hideOn`: checkout, editors, full-screen views); a product with its own Help
-   button sets `launcher: false` and opens the chat with `data-support-chat` or `openSupportChat()`.
-4. Verify on the live site after the release, desktop and phone width: the launcher covers no fixed/sticky UI and no
-   link or button at the top and bottom of the key pages (`test/support-chat-e2e/overlap.ts` in the kit, or look at
-   the screenshots yourself; ordinary text may scroll under it) and a test message from the
-   live page reaches the desk's QA inbox (the test swaps the page's inbox id for the QA inbox's; delete its contact).
-5. Answering chats: the desk's conversations are user conversations under rules 3-5; a bug found in a chat is
-   linked to a bug id like a report.
+7. Live chat on the website: `references/website-chat.md`
 
 ## 8. A problem with the kit itself
 

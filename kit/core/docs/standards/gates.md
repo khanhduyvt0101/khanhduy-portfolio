@@ -15,19 +15,19 @@ the repo. This is the only place the rule is stated.
 | `git push` | `kit gate fast` (instant when cached) | lefthook pre-push (same file) |
 | The agent finishes a task | `bun run gate:fast` | the rule in `AGENTS.md`, which every agent tool reads |
 | Autopilot merge | `kit gate full`, at most 2 fix rounds | the runner (`kit/core/autopilot`) |
-| Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`core/cli/src/lockfile.ts`) |
-| `kit gate full` | Security check of what the change adds: gitleaks over the commits since the base; osv-scanner only when a lockfile changed, failing only on a new high/critical vulnerability with a same major.minor fix (rest: warning lines). Pinned scanners; missing scanner or network = warning. Cached per base and head (~1 s; ~2 s with a lockfile change) | `kit gate` (`core/gates/src/security/gate-check.ts`) |
-| After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`core/cli/src/forge/gate-status.ts`) |
+| Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`host/cli/src/lockfile.ts`) |
+| `kit gate full` | Security check of what the change adds: gitleaks over the commits since the base; osv-scanner only when a lockfile changed, failing only on a new high/critical vulnerability with a same major.minor fix (rest: warning lines). Pinned scanners; missing scanner or network = warning. Cached per base and head (~1 s; ~2 s with a lockfile change) | `kit gate` (`host/gates/src/security/gate-check.ts`) |
+| After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`host/cli/src/forge/gate-status.ts`) |
 
 The git host only receives the verdict: `kit gate full` posts `kit/gate-full` for the exact commit it proved (clean
 tree only; nothing when the commit is not pushed yet: the verdict is recorded and `kit forge pr merge` posts it for the
 PR head before merging). No forge, no login or no remote = a warning, never a failed gate. `--no-status` /
 `KIT_GATE_STATUS=0` skip it; `--status` posts for another gate (`kit/gate-<name>`). A repo that wants the forge to
 refuse unproven merges requires the `kit/gate-full` status on its default branch. A buyer who still wants hosted CI
-can copy the optional `extras/forge-ci/gate.yml` from the kit repo (off by default, never shipped into a product).
+can copy the optional `host/forge-ci/gate.yml` from the kit repo (off by default, never shipped into a product).
 
 Agent host: Hermes Agent, Claude Code or Codex, for interactive work and for the autopilot (drivers:
-`core/autopilot/agent-hosts/`). Enforcement still uses only the tool-neutral paths above, so no rule depends on a host's hooks. The
+`host/autopilot/agent-hosts/`). Enforcement still uses only the tool-neutral paths above, so no rule depends on a host's hooks. The
 product template also ships `.claude/settings.json` (an edit hook running `kit/core/cli/scripts/hook-format.ts`,
 a stop hook running `hook-stop.ts`) as an optional convenience for users of that tool; nothing depends on it.
 
@@ -35,10 +35,14 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
 
 1. Every repo MUST expose four gates and no other merge or deploy check (`bun run kit gate <name>`). Steps
    come from the packs and from `gates.fast`, `gates.full`, `gates.deploy`, `gates.extended` in `kit.config.ts`.
-   - `fast`: related tests and a cheap typecheck of what changed. Under 30 s.
+   - `fast`: related tests and a cheap typecheck of what changed. Under 30 s. Never a native build or a native
+     unit suite (Xcode, Gradle, Simulator, emulator): those run in `full`; the ios and android packs have no
+     `fast` steps.
    - `full` (before merge): typecheck, unit tests, at most one smoke per platform.
    - `deploy`: reuses what `full` proved for the same tree (cache hit); build, upload, switch only. No tests.
    - `extended` (optional): broad, slow or edge-case suites. Large existing suites move here, none is deleted.
+     A new end-to-end runner (the packs' `maestro` step) starts here and replaces the `full` smoke of its platform
+     only after 3 green runs in a row on the build host, so `full` keeps one smoke per platform.
    Why: re-running the whole check at deploy and test matrices at merge cost far more than they catch; four
    fixed tiers replace per-repo check scripts and their variants.
    Check: `bun run kit gate full --plan --json` shows at most one smoke step per platform; `bun run kit gate
@@ -49,8 +53,11 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    Why: owner rule. Slow suites at merge make agents wait on gates instead of working.
    Check: `rg -n 'gate.extended' lefthook.yml .claude/settings.json packages/*/scripts` returns nothing.
 
-3. A merge or deploy MUST follow a green `gate:full` on that tree. `gate:fast` alone is not enough.
-   Why: changed-only test selection misses fixture and workspace-import inputs.
+3. A merge or deploy MUST follow a green `gate:full` on that tree. `gate:fast` alone is not enough. A merge gate
+   (`kit forge pr merge` on a head with no green `kit/gate-full`, the autopilot) runs `gate full --affected --base
+   origin/<base>`: every step whose declared inputs the PR touches, so a server-only PR skips the native lanes.
+   Why: changed-only test selection misses fixture and workspace-import inputs; a fresh clone has no passes, so a
+   plain full gate there re-ran a 58 min simulator lane for a server-only PR.
    Check: `git push` runs the pre-push hook; `bun test kit/core/autopilot/contract.test.ts` covers the runner.
 
 4. Every step MUST declare `inputs`, or it always runs. The kit itself (`kit/core/**`, `kit.config.ts`,
@@ -126,7 +133,7 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
 ## Security check
 
 The gate never fails on an old finding: it looks only at the commits and lockfile changes of this branch. The daily
-`security` job (`core/autopilot/prompts/security.md`) scans everything, sends findings to the owner's digest, and
+`security` job (`host/autopilot/prompts/security.md`) scans everything, sends findings to the owner's digest, and
 applies through this gate same major.minor fixes of vulnerable dependencies and, for High/Critical ones, a fix in a
 later minor of the same major (never `0.x`, held 72 h after first seen, one per run, 2 tries per fixed version, no
 code change; majors stay a digest line). Host drift of the confirmed sshd/firewall/upgrades files is put back by the

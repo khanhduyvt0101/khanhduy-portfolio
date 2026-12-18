@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kit.example/schemas/changes.schema.json",
-  "title": "Release changes (releases/<version>/changes.json)",
+  "title": "Release changes (legacy releases/<version>/changes.json; new notes go to notes/<id>.json)",
   "type": "object",
   "required": ["version", "changes"],
   "additionalProperties": false,

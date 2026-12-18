@@ -1,5 +1,8 @@
 # Standard: repo layout
 
+Part of `engineering.md` (section 1); rule numbers here stay for links, and `engineering.md` wins where
+the two differ.
+
 Applies to every product repo and the company platform repo. Contract: `docs/ARCHITECTURE.md` sections 2 and 4.
 
 1. A product repo MUST have these at the root: `AGENTS.md`, `kit.config.ts`, `.kit/manifest.json`,

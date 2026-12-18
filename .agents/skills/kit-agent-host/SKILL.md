@@ -70,7 +70,7 @@ without chat, reports go to a webhook or a mail command (`kit-reporting`). Rules
    `input_tokens` of a one-turn run is the start context every run pays. Tell the user the number.
 6. Optional, for heavy use only: more than one model account. This is the host's own feature: set it up from the
    host's current docs, verify with one tiny non-interactive run, never print tokens. If the kit checkout has an
-   `extras/` directory about your host's accounts (in a platform repo: its installed copy under `infra/`), read
+   `host/` directory about your host's accounts (in a platform repo: its installed copy under `infra/`), read
    its README before this step.
 7. Set the host's limit on parallel scheduled jobs from what the user chose with `kit-hosts`; set
    `KIT_MAX_AGENT_RUNS=<n>` (agent sessions per machine across products) in `/etc/kit/host.env` to the same number.

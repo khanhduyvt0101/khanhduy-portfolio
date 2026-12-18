@@ -21,7 +21,7 @@ rebuild a shipped iOS app from the template, use the separate recipe in `kit/cor
 - Never rename or move existing directories. The manifest records the real paths.
 - Never print secret values. Every change request description ends with `Rollback: <exact action>`.
 - Until `kit/core/cli` exists in the repo, run the CLI from a kit checkout:
-  `bun <kit-checkout>/core/cli/src/main.ts`. Afterwards use `bun run kit`.
+  `bun <kit-checkout>/host/cli/src/main.ts`. Afterwards use `bun run kit`.
 - The repo keeps its stack (hosting, auth, payments, email, git host). Record each layer that differs from
   the default stack in `.kit/customizations.md`; packs are verified only on the default (skill `kit-stack`).
 - Machines: if the product has native platforms or more than one machine is involved, load `kit-hosts` first.
@@ -56,20 +56,8 @@ rebuild a shipped iOS app from the template, use the separate recipe in `kit/cor
    - For each platform: `kit adopt platform <id> --dry-run --json`, check the path mapping, then
      `kit adopt platform <id> --map <pack>.<key>=<dir> --json`. Keep directory names; correct the mapping.
    - Check: `kit doctor --json` has no `pack-path-missing` or `pack-copy-missing` finding. Rollback: revert.
-3. Replace vendored SDK copies with `kit/core` modules (watch SDK copies, cashbook client copies). Per copy:
-   - Compare the copy with the module `kit add modules` installed:
-     `git diff --no-index --stat <vendored-dir> kit/core/<module>`. A packed or built copy cannot be diffed:
-     compare its version and source commit with `kit/core/<module>/UPSTREAM.json` and record a difference.
-   - Equal: switch imports and dependencies to `kit/core/<module>`, delete the copy.
-   - Different: write the diff as a customization line and re-apply it on the kit module before deleting
-     the copy. Do not drop local changes silently.
-   - A copy that also shipped a command-line tool (deviation `script-uses-vendored` lists the scripts): switch the
-     script to the module's functions (`kit/core/watch/js/src/sourcemaps.ts`) and run that step against a local
-     fake before the copy goes. No gate runs the deploy path, so nothing else catches it.
-   - Delete `node_modules`, run `bun install`, and find one new symbol in the installed copy, so the build
-     does not keep using a cached old package.
-   - Check: `bun test kit/core/<module>/contract.test.ts` passes for each module touched.
-   - Rollback: revert; the vendored copy returns with it.
+3. Replace vendored SDK copies: `references/replace-vendored-sdks.md`
+
 4. Replace per-app wrappers (analytics or watch wrapper, cost wrapper) with the kit one-line init from the
    module `README.md`. Keep exported names that callers use as thin re-exports for one release.
    - The kit entries carry no tracer, log sink, user scopes, per-call service, lazy import or visitor-id

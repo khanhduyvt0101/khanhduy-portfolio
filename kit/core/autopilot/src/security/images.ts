@@ -3,6 +3,10 @@
  * which running images carry High/Critical (or known exploited) packages with a fix and which product runs each image
  * (compose project, mapped by the host's `vulns.owners`). This product's images become one finding each; the agent
  * rebuilds or re-pins them through the product's own release (prompt `security.md`, "image fix" lines).
+ * Weekly rebuild (`app-security.md` row 37): an image of this product built more than `maxAgeDays` ago (the scan
+ * records each image's build time) with no fix line is an `image rebuild` finding: rebuilt from its own definition
+ * (fresh pinned base + the distro's security updates) through the same release, so fixes that no scanner names yet
+ * and bases that moved never pile up.
  *
  * The report is written by root from scanner output: every field is re-checked here (types, safe charset, caps)
  * because it reaches an agent prompt.
@@ -17,6 +21,8 @@ export const VULNS_REPORT = "/var/lib/kit-host-security/scan/vulns.json";
 export const REPORT_MAX_AGE_H = 36;
 /** Packages named per image (worst first); the rest are counted. */
 const MAX_PACKAGES = 40;
+/** Default age (days) after which a running image is rebuilt; host setting `KIT_SECURITY_IMAGE_MAX_AGE_DAYS`, 0 = off. */
+export const IMAGE_MAX_AGE_DAYS = 7;
 
 const clean = (v: unknown, max = 60) =>
   typeof v === "string" ? v.replace(/[^A-Za-z0-9._+:~@/-]/g, "_").slice(0, max) || "_" : "_";
@@ -45,6 +51,7 @@ export function imageFindings(
   product: string,
   hostOwner: boolean,
   now: number,
+  maxAgeDays = IMAGE_MAX_AGE_DAYS,
 ): { findings: Finding[]; note?: string } {
   if (raw === null) return { findings: [] };
   let r: { at?: unknown; hits?: unknown; images?: unknown };
@@ -56,14 +63,15 @@ export function imageFindings(
   const at = Number(r.at);
   if (!Number.isFinite(at) || now - at > REPORT_MAX_AGE_H * 3600_000) return { findings: [] };
   if (!Array.isArray(r.images) || !Array.isArray(r.hits)) return { findings: [] };
-  const mine = new Map<string, { services: string[]; unowned: boolean }>();
-  for (const i of r.images as { ref?: unknown; owners?: unknown; services?: unknown }[]) {
+  const mine = new Map<string, { services: string[]; unowned: boolean; built?: number }>();
+  for (const i of r.images as { ref?: unknown; owners?: unknown; services?: unknown; built?: unknown }[]) {
     if (!i || typeof i.ref !== "string") continue;
     const owners = Array.isArray(i.owners) ? i.owners.filter((o): o is string => typeof o === "string") : [];
     const unowned = owners.length === 0;
     if (!owners.some((o) => ownedBy(o, product)) && !(hostOwner && unowned)) continue;
     const services = Array.isArray(i.services) ? i.services.slice(0, 8).map((x) => clean(x, 80)) : [];
-    mine.set(clean(i.ref, 80), { services, unowned });
+    const built = typeof i.built === "string" ? Date.parse(i.built) : Number.NaN;
+    mine.set(clean(i.ref, 80), { services, unowned, ...(Number.isFinite(built) ? { built } : {}) });
   }
   const pkgs = new Map<string, Map<string, ImagePackage>>();
   for (const h of r.hits as Record<string, unknown>[]) {
@@ -113,6 +121,21 @@ export function imageFindings(
         packages: list.slice(0, MAX_PACKAGES),
         more: Math.max(0, list.length - MAX_PACKAGES),
       },
+      ...(hostOwner ? { quiet: true } : {}),
+    });
+  }
+  // weekly rebuild: an old image without a fix line (a fix line rebuilds it anyway); images nobody owns stay with
+  // their host owner's fix lines only (a rebuild of a third-party tool image is the host's call)
+  for (const [ref, use] of [...mine.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    if (maxAgeDays <= 0 || use.built === undefined || use.unowned || pkgs.has(ref)) continue;
+    const days = Math.floor((now - use.built) / 86400_000);
+    if (days < maxAgeDays) continue;
+    findings.push({
+      kind: "image",
+      // a new build is a new finding (and a new attempt budget)
+      fp: `image|${ref}|rebuild|${new Date(use.built).toISOString().slice(0, 19)}`,
+      text: `image ${ref}${use.services.length ? ` (${use.services.slice(0, 3).join(", ")})` : ""}: built ${days} days ago, weekly rebuild due`,
+      image: { ref, services: use.services, packages: [], more: 0, rebuild: true },
       ...(hostOwner ? { quiet: true } : {}),
     });
   }

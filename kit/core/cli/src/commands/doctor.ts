@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { listFiles } from "../../../gates/src/index.ts";
 import fleetSchema from "../../schemas/fleet.schema.json" with { type: "json" };
+import packSchema from "../../schemas/pack.schema.json" with { type: "json" };
 import { AGENTS_MAX_BYTES } from "../agents-budget.ts";
 import { str } from "../args.ts";
 import { loadConfig } from "../config.ts";
@@ -16,13 +17,17 @@ import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { countLines, productSources } from "../sources.ts";
 import { type Schema, validate } from "../validate.ts";
 import { deployWithoutRollout, hasWorkerConfig, healthWithoutVersion } from "./adopt-checks.ts";
+import { checkEnvSchema, checkStores } from "./doctor-appcore.ts";
 import { checkAdoptDebt, checkAutopilot, checkEnforcement, checkWatchKeys, checkWiring } from "./doctor-checks.ts";
 import { checkEnvironments, checkForeignNonprod } from "./doctor-env.ts";
 import { checkForge } from "./doctor-forge.ts";
 import { releaseChecks } from "./doctor-release.ts";
-import { checkIndexes, checkLessons } from "./doctor-store.ts";
+import { newCounts, readBaseline, score, writeBaseline } from "./doctor-score.ts";
+import { checkEngineering, checkSecurity } from "./doctor-standards.ts";
+import { checkIndexes, checkLessons, checkSigningKeys } from "./doctor-store.ts";
 import { supportReport } from "./doctor-support.ts";
 import { type Fleet, fleetProblems } from "./fleet.ts";
+import { collectSteps } from "./gate.ts";
 
 export interface Finding {
   id: string;
@@ -114,13 +119,32 @@ function checkDocs(root: string, manifest: Manifest, findings: Finding[]) {
 
 function checkPlatforms(root: string, manifest: Manifest, findings: Finding[]) {
   for (const [id, platform] of Object.entries(manifest.platforms)) {
-    if (!existsSync(join(root, packCopyPath(id))))
+    const copy = tryReadJson<{ requires?: { packs?: string[] } }>(join(root, packCopyPath(id)));
+    if (!copy)
       findings.push({
         id: "pack-copy-missing",
         severity: "error",
         path: packCopyPath(id),
         message: `gates of platform ${id} cannot run without it`,
       });
+    const invalid = copy ? validate(copy, packSchema as Schema) : [];
+    if (invalid.length)
+      findings.push({
+        id: "pack-invalid",
+        severity: "error",
+        path: packCopyPath(id),
+        message: `${invalid.slice(0, 3).join("; ")} (pack.schema.json; kit update refreshes the copy)`,
+      });
+    for (const need of copy?.requires?.packs ?? []) {
+      const [packId = "", key] = need.split(":");
+      if (!manifest.platforms[packId] || (key !== undefined && !manifest.platforms[packId]?.paths[key]))
+        findings.push({
+          id: "pack-requires-missing",
+          severity: "error",
+          path: packCopyPath(id),
+          message: `platform ${id} needs ${need}: kit add platform ${packId}`,
+        });
+    }
     for (const [key, path] of Object.entries(platform.paths))
       if (!existsSync(join(root, path)))
         findings.push({
@@ -287,6 +311,7 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   const modules = checkCore(root, manifest, findings);
   checkDocs(root, manifest, findings);
   checkLessons(root, findings);
+  checkSigningKeys(root, manifest, findings);
   checkPlatforms(root, manifest, findings);
   findLongFiles(root, config.doctor?.maxFileLines ?? 500, config.doctor?.ignore ?? [], findings);
   const files = listFiles(root);
@@ -295,6 +320,8 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   checkWatchKeys(root, manifest, files, findings);
   checkEnvironments(root, manifest, files, findings);
   checkIndexes(root, files, findings);
+  checkStores(root, manifest, config, files, findings);
+  checkEnvSchema(root, manifest, files, findings);
   if (fleet && manifest.kind !== "platform") checkForeignNonprod(root, manifest.product.id, fleet, files, findings);
   checkAutopilot(root, config, findings);
   checkEnforcement(root, manifest, config, findings);
@@ -308,6 +335,15 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
         : [];
   for (const gap of gradual) findings.push({ id: gap.kind, severity: "warn", path: gap.path, message: gap.detail });
   checkAdoptDebt(root, manifest, files, modules, gradual, findings);
+  // docs/standards/app-security.md and engineering.md findings (warnings; the ratchet below gives them teeth)
+  checkSecurity(root, manifest, config, files, findings);
+  const stepIds = configError
+    ? null
+    : await collectSteps(root, manifest, "full").then(
+        (plan) => plan.steps.map((step) => step.id),
+        () => null,
+      );
+  checkEngineering(root, manifest, files, stepIds, findings);
 
   // Off unless the kit names a latest-release URL and the owner left it on; never a failure, silent when up to date.
   const newer = updateLine(await checkLatestRelease(updateCheckUrl(manifest.kit), manifest.kit.version, ctx.offline));
@@ -330,6 +366,25 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
     errors,
     warnings,
   };
+  // engineering.md 9: --score (one JSON line, display only), --baseline (record legacy counts), --ratchet (exit 5 on new)
+  if (ctx.args.flags.baseline === true && !ctx.dryRun) writeBaseline(root, findings);
+  if (ctx.args.flags.score === true) {
+    const line = score(manifest.product.id, manifest.kit.commit ?? "", findings, readBaseline(root));
+    return ok({ ...line }, JSON.stringify(line));
+  }
+  if (ctx.args.flags.ratchet === true) {
+    const added = newCounts(findings, readBaseline(root));
+    if (Object.keys(added).length)
+      return fail(
+        `new doctor findings since the baseline: ${Object.entries(added)
+          .map(([id, n]) => `${id} +${n}`)
+          .join(", ")}`,
+        EXIT.checks,
+        { new: added },
+        ["kit doctor --json"],
+      );
+    return ok({ new: {} }, "doctor ratchet: no new findings");
+  }
   for (const f of findings.filter((f) => f.severity !== "info"))
     ctx.print(`${f.severity === "error" ? "ERROR" : "warn "} ${f.id}${f.path ? ` ${f.path}` : ""}: ${f.message}`);
   const summary = `doctor: ${errors} errors, ${warnings} warnings (kit ${manifest.kit.version}, ${Object.keys(modules).length} modules)`;

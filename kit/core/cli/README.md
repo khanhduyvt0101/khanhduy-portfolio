@@ -29,6 +29,8 @@ Exit codes: `0` ok (also `action_required` when an agent can continue alone), `1
 | `kit tools list`, `kit tools add <name> [--key <licence>] [--agent claude\|codex\|all\|none] [--no-service]`, `kit tools doctor [name]` | the included marketing tools (`docs/INCLUDED-TOOLS.md`, catalogue `src/tools/catalog.ts`): `add` installs the official signed build, activates the licence (`--key`, the tool's env var, or, when `kit.json` sets `includedToolKeys: { url }` (manifest `kit.includedToolKeys`), the key included with the kit licence fetched with `KIT_LICENSE_KEY`; never printed or written; contract `src/tools/keys.ts`), registers the MCP server for Claude Code / Codex, and lists what is left for a person in `data.human` (`action_required`, exit 0); `doctor` = pass/fail/warn/skip per check with `fix`, exit 5 on a fail, plus `key-source` (where the activated key came from); every step is safe to re-run |
 | `kit license check`, `kit license notice [--write]` | off unless configured (`license` in `kit.json`, `kit.license` in the manifest); see Licence |
 | `kit feedback send\|list\|flush` | off unless configured (`feedback` in `kit.json`, `kit.feedback` in the manifest); see Feedback |
+| `kit events check\|gen\|audit` | the event catalogue `telemetry/events.json`: rules + release diff + ratchet, typed `events.gen.ts`, daily Watch audit (tracking.md rule 2) |
+| `kit stripe catalog plan\|apply` | the product's Stripe catalogue (`stripe-catalog.ts` spec: products, prices by lookup key, tax codes, portal, webhook) against its account: plan = changes, apply = idempotent (skill kit-billing) |
 | `kit telemetry on\|off\|status` | opt-in usage events, offered only when `kit.json` has `telemetry`; see Usage events |
 | `kit map` | regenerate `.kit/map.md` |
 | `kit context --job <job id>` | briefing for an autopilot job (`data.briefing`); missing services are reported, not fatal |
@@ -65,7 +67,7 @@ Environment rules: `standards/environments.md`.
 
 ## Update
 
-Updates read `releases/<version>/notes/` and legacy `changes.json`. For the first plan from an older
+Updates read `notes/` and legacy `changes.json`. For the first plan from an older
 CLI, run the target checkout’s CLI with `update --plan --kit <target> --dir <product>`. Apply already switches.
 
 For every customized file the agent must merge, the CLI gives three repo-relative paths: `ours` (the product

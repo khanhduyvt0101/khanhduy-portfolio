@@ -170,3 +170,83 @@ Add host version metadata for pinned probes too (`kit adopt` warns `health-no-ve
 `kit doctor` warn `deploy-not-gradual` for production deploy scripts that bypass gradual rollout.
 
 Test: `bun test kit/core/rollout/contract.test.ts` (mixed static assets, exact SHA, traffic and cohort rollback).
+
+## Release result of a Worker product's own deploy command
+
+A product that releases its Workers with its own script (`kit release` level T2) gets the `$KIT_RESULT` evidence
+without code of its own: wrap the deploy command.
+
+```sh
+bun kit/core/rollout/release-workers-cli.ts --worker <api-worker>@packages/server --worker <site-worker>@packages/website \
+  -- bun scripts/deploy.ts production --yes
+```
+
+It reads what each Worker serves before and after the command and exits by the release contract: 0 `live` (or `noop`
+when nothing moved), 5 `restored` when every Worker is back on its previous version, 4 `unchanged` when the command
+failed before any switch, 1 otherwise (one Worker promoted and another not = partial: `kit release` holds the product).
+
+## Release of a product with own command targets
+
+A product whose targets are its own commands (an API container, a static build, a bot) declares them in one JSON file
+and keeps no release glue (result file, exit table, previous ids, rollback script):
+
+```json
+{ "state": "/var/lib/acme/release-prev.json",
+  "always": "^(bun\\.lock|package\\.json)$",
+  "targets": [
+    { "id": "api", "changed": "^packages/server/", "live": "<prints the live id>", "build": "<build {commit}>",
+      "deploy": "<switch to {sha7}>", "restore": "<put {previous} back>", "check": "<{current} restorable?>",
+      "selfRestores": true } ] }
+```
+
+```sh
+bun kit/core/rollout/release-targets-cli.ts run release-targets.json               # release command
+bun kit/core/rollout/release-targets-cli.ts rollback release-targets.json          # release.rollback (tier A)
+bun kit/core/rollout/release-targets-cli.ts rollback --check release-targets.json  # release.rollbackCheck
+```
+
+Targets come from `KIT_LAST_DEPLOYED..KIT_COMMIT` (path regexes, plus the ids an optional `select` command prints for
+`{from}..{commit}`, e.g. a lockfile closure; a failing `select` selects every target); previous live ids are recorded before anything moves; every build
+runs before the first switch (in parallel), then `$KIT_READY`, then the deploys in order. Exit: 0 `live`/`noop`, 4
+`unchanged` (nothing switched), 5 `restored` only when every switched target is back AND declares `selfRestores`,
+1 otherwise (held). Test: `bun test kit/core/rollout/release-targets.test.ts`.
+
+## Slots (blue/green on one host)
+
+Keep the switch in `deploy/slots.json`. Build or unpack the release first and keep the previous artifact for rollback.
+
+```json
+{
+  "project": "example",
+  "envs": { "prod": { "root": "/srv/example/prod", "observe": 60, "watch": true, "vars": {} } },
+  "components": {
+    "api": {
+      "driver": "systemd", "strategy": "traffic", "unit": "example-api@{env}-{color}", "link": "current-api",
+      "health": { "url": "http://example/health", "unix": "{root}/{color}.sock", "release": true },
+      "watchService": "api", "maxErrors": 3
+    }
+  }
+}
+```
+
+```sh
+bun kit/core/rollout/slots-cli.ts --config deploy/slots.json prod api --release <sha> --dir <release-dir> \
+  [--observe <seconds>] [--summary <file>] [--dry-run]
+bun kit/core/rollout/slots-cli.ts --config deploy/slots.json prod [component] --status
+```
+
+Use the release SHA as the directory name. Both `--observe` and environment `observe` accept at most 240 seconds.
+For Compose set `driver` to `compose` and pass the full image ID starting with `sha256:` to `--image`.
+Replace `unit` and `link` with `compose` (command array), `service`, `container` (both with `{color}`) and
+`imageVar`. Set `health` to `{"container":true}` to check Docker health and the image ID. Commands take
+argument arrays. Use `{env}`, `{color}`, `{dir}`, `{release}`, `{bun}`, `{root}` and keys from the environment's `vars`.
+
+- `traffic` starts the idle color and checks health. Set `edge` with `url` and optional `host` for a blue-first proxy.
+- `lease` checks `ready`, stops the old owner, then checks `active`. Optional `owners` prints a count every 500 ms.
+- `drain` runs `drain` after observation. A detached job waits for `drainDone` to succeed before removing the old
+  slot. At `waits.drainHours` (default 8) it removes that exact slot anyway (its clients reconnect to the new one). Both colors running refuses another switch (exit 4, nothing touched).
+- `restart` uses one slot. Omit `{color}`. Failed checks restore the previous link or image and restart it.
+
+Dry runs print the steps without changing anything. A summary records both artifacts, outcome, peak owners
+and timings. Exit 0 means live or unchanged, 5 restored, 4 refused (no idle slot), 1 failed, 2 bad arguments or config, 3
+missing tool.

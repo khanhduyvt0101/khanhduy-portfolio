@@ -3,10 +3,12 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveEnvironment } from "../../config/src/environment.ts";
 import { hostCaps } from "../../gates/src/host.ts";
+import { kitPath } from "../../gates/src/pin.ts";
 import { advisorOf } from "./advisor.ts";
 import { effectPattern, safePattern } from "./effects.ts";
 import { isLane } from "./fleet/lanes.ts";
 import { hostSetting } from "./keywords.ts";
+import { DEFAULT_REVIEW } from "./review-paths.ts";
 import {
   type AutopilotConfig,
   type EffectSpec,
@@ -146,7 +148,8 @@ export const SIGNAL_PRECHECKS: Partial<Record<JobKind, string>> = {
 function signalGate(job: Job, raw: JobConfig | JobKind, repoDir: string): Job {
   const own = typeof raw === "object" && "precheck" in raw;
   const file = SIGNAL_PRECHECKS[job.kind];
-  if (own || job.precheck !== null || !file || !existsSync(join(repoDir, file))) return job;
+  // pinned run: the file is looked up in the pinned revision (the pipeline maps the command there too)
+  if (own || job.precheck !== null || !file || !existsSync(resolve(repoDir, kitPath(file)))) return job;
   return { ...job, precheck: `bun ${file}` };
 }
 
@@ -318,8 +321,11 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
       !d.deploy.run.trim())
   )
     throw new Error(`autopilot job ${j.id}: merge: controller requires deploy.run`);
-  if (d.merge === "controller" && d.gate === "none")
-    throw new Error(`autopilot job ${j.id}: merge: controller requires a gate`);
+  // Every merge needs kit/gate-full on the exact head (forge.md rule 3): a job that merges cannot skip the gate.
+  if ((d.merge === "controller" || d.merge === "auto") && d.gate === "none")
+    throw new Error(
+      `autopilot job ${j.id}: merge: ${d.merge} requires a gate (gate: "none" is for jobs that never merge)`,
+    );
   if (d.lane !== undefined && !isLane(String(d.lane)))
     throw new Error(
       `autopilot job ${j.id}: lane ${d.lane} is not one of care, release, growth, custom, digest, platform`,
@@ -452,7 +458,13 @@ export function resolveSettings(
     environment: resolveEnvironment(a.environment ?? env.KIT_AUTOPILOT_ENV),
     pr: { open: a.pr?.open ?? prDef.open, merge: a.pr?.merge ?? prDef.merge },
     stateDir,
-    dailyBudgetUsd: a.dailyBudgetUsd ?? null,
+    // engineering.md 6: 5 USD per product per rolling day unless set; `null` is an explicit "no cap"
+    dailyBudgetUsd: a.dailyBudgetUsd === undefined ? 5 : a.dailyBudgetUsd,
+    review: {
+      paths: a.review?.paths ?? DEFAULT_REVIEW.paths,
+      pricing: a.review?.pricing ?? DEFAULT_REVIEW.pricing,
+      required: a.review?.required ?? ["1", "true"].includes(hostSetting("KIT_REVIEW_REQUIRED", env) ?? ""),
+    },
     quotaPauseMin: a.quotaPauseMin ?? 60,
     ...agentRuns(a.maxAgentRuns, env),
     hostCaps: caps.filter(Boolean),

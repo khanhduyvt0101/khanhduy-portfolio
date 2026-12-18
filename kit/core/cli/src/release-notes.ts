@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import legacySchema from "../schemas/changes.schema.json" with { type: "json" };
 import noteSchema from "../schemas/release-note.schema.json" with { type: "json" };
-import { readJson, walk } from "./fsx.ts";
+import { readJson, subdirs, walk } from "./fsx.ts";
 import { KitError } from "./result.ts";
 import { type Schema, validate } from "./validate.ts";
 
@@ -44,7 +44,26 @@ function readValidated<T>(root: string, path: string, schema: Schema): T {
   return value as T;
 }
 
-/** Read legacy and per-change layouts, in stable ID order. Never silently pick one side of a duplicate. */
+/** Flat notes directory of a kit checkout (lanes layout): `notes/<version>-<slug>.json`, the version in the id. */
+export const NOTES_DIR = "notes";
+
+/** The version a note id starts with (`0.2.0-foo` -> `0.2.0`), or null. */
+export const noteVersion = (id: string): string | null => /^(\d+\.\d+\.\d+)-/.exec(id)?.[1] ?? null;
+
+/** Versions that have notes: from the ids in flat `notes/` and the legacy `releases/<version>/` directories. */
+export function noteVersions(root: string): string[] {
+  const versions = new Set(subdirs(join(root, "releases")));
+  for (const name of walk(join(root, NOTES_DIR), false)) {
+    const version = name.endsWith(".json") ? noteVersion(name) : null;
+    if (version) versions.add(version);
+  }
+  return [...versions];
+}
+
+/**
+ * The notes of `version`: flat `notes/<version>-*.json` and the legacy layouts (`releases/<version>/changes.json`,
+ * `releases/<version>/{notes,changes}/`), in stable ID order. Never silently pick one side of a duplicate.
+ */
 export function readReleaseNotes(root: string, version: string): Change[] {
   const release = `releases/${version}`;
   const notes = new Map<string, Change>();
@@ -61,9 +80,9 @@ export function readReleaseNotes(root: string, version: string): Change[] {
     if (data.version !== version) throw new KitError(`${legacy}: version must match its directory (${version})`);
     for (const note of data.changes) add(note, legacy);
   }
-  for (const dir of [`${release}/notes`, `${release}/changes`]) {
+  for (const dir of [`${release}/notes`, `${release}/changes`, NOTES_DIR]) {
     for (const name of walk(join(root, dir), false)) {
-      if (!name.endsWith(".json")) continue;
+      if (!name.endsWith(".json") || (dir === NOTES_DIR && !name.startsWith(`${version}-`))) continue;
       const path = `${dir}/${name}`;
       const note = readValidated<Change>(root, path, noteSchema as Schema);
       if (name !== `${note.id}.json`) throw new KitError(`${path}: filename must be ${note.id}.json`);

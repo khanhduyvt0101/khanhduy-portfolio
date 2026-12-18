@@ -13,7 +13,7 @@ Applies to every machine that runs dev work, gates, builds, tests or autopilot. 
    Why: light steps finish in seconds locally but wait in the queue of a scarce Mac or build machine.
    Check: those steps have no `host` field: `rg -n '"host"' .kit/packs kit.config.ts`.
 
-3. A step that needs a capability (`xcode`, `simulator`, `signing`, `android-emulator`, `windows`, `docker`: the names are the kit's, see
+3. A step that needs a capability (`xcode`, `simulator`, `signing`, `android-emulator`, `windows`, `linux`, `docker`, `wine`, `flatpak`: the names are the kit's, see
    `gates.md` rule 7)
    MUST declare it in `host`. A machine MAY state what it has in `KIT_HOST_CAPS` (comma separated, taken as
    written). Unset, the gate detects the operating system and what its steps ask for (`gates.md` rule 7 and

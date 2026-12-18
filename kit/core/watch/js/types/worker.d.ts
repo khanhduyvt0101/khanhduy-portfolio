@@ -47,8 +47,9 @@ export declare class RequestWatch {
     setTag(k: string, v: unknown): void;
     setContext(k: string, v: Dict | null): void;
     setUser(u: User | null): void;
-    /** capture(event, props?, distinctId?) */
-    capture(event: string, props?: Dict, distinctId?: string, groups?: Record<string, string>): string;
+    /** capture(event, props?, distinctId?, groups?, uuid?): `uuid` only for a fact with a stable id (a payment), so a
+     *  retried delivery is stored once */
+    capture(event: string, props?: Dict, distinctId?: string, groups?: Record<string, string>, uuid?: string): string;
     /** `$feedback` event (docs/FEEDBACK.md); undefined when kind is invalid */
     feedback(f: Feedback, distinctId?: string): string | undefined;
     /** remember the user for this invocation and update person properties ($set) */

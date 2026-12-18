@@ -14,7 +14,7 @@ none of them does not belong in the kit.
    - Tests go where bugs cost: essential flows, money or data-loss code, bugs that came back (`standards/testing.md`).
 3. **Easy to maintain.** Every rule has one home (a standard); skills and prompts link to it. Everything that
    runs, on a server too, is source in git. Every product has the same layout and the same four gate names.
-4. **Easy to update.** A release is a git tag plus `releases/<version>/notes/` with the intent of each
+4. **Easy to update.** A release is a git tag plus `notes/` with the intent of each
    change. Untouched core files are replaced by script; edited ones get `ours`/`base`/`theirs`. Deviations are
    written in `.kit/customizations.md`, so a change note for a swapped layer is skipped or adapted.
 5. **Easy to scale.** One repo per product, one platform repo with `fleet.json`, `kit fleet` for the same action
@@ -41,7 +41,7 @@ or nothing.
 | Weakness | What the kit does | Status |
 |---|---|---|
 | Copy-pasted SDKs: the same SDK in many repos in several versions; its init wrapper in many variants | `core/watch`, `core/cashbook`: one copy per product, hash-tracked, one entry point per runtime, replaced by script on update | fixed in kit |
-| Several autopilot runner shapes, no two run scripts identical | One runner module in `core/autopilot` for jobs, prompts, the steps around the agent and the records; scheduling and sessions belong to one agent host | fixed in kit |
+| Several autopilot runner shapes, no two run scripts identical | One runner module in `host/autopilot` for jobs, prompts, the steps around the agent and the records; scheduling and sessions belong to one agent host | fixed in kit |
 | No single catalogue of apps; one service spelled several ways across systems | `fleet.json` is the only catalogue; `kit doctor --fleet` reports unknown ids | partly: services do not reject unknown ids yet |
 | Runs written twice, rows stuck `running`, inflated run counts | Runner ledger: one row per `run_id`, upserts only; a dead run is closed as abandoned | partly: no scripted reconciliation between the owners |
 | Many playbooks and release scripts write issue state | Rule: agents write only a `Fixes:` trailer, the runner moves the issue | partly: existing prompts must be cleaned by hand |
@@ -54,7 +54,7 @@ or nothing.
 | Account-limit stops park agents for hours | Left to the agent host (skill `kit-agent-host`) | not addressed in the kit core |
 | High coverage thresholds; agents write more test code than the risk needs | No coverage runs or thresholds in any template or gate; three reasons to write a test | fixed in kit |
 | Release matrices of many device and OS configurations cost hours of build time a week | Pack gates: one smoke per platform; the matrix is an `extended` step | fixed in kit |
-| Reports: too many, too long, no project name | The runner composes the report from run data: product name first, at most 6 lines, silent on routine success, one daily digest (`core/autopilot/README.md`) | fixed in kit |
+| Reports: too many, too long, no project name | The runner composes the report from run data: product name first, at most 6 lines, silent on routine success, one daily digest (`host/autopilot/README.md`) | fixed in kit |
 | The same quantity (spend, users per day) differs between systems | `standards/hub.md`: every number shown once, from one owner; one definition of a day | not addressed: a rule, the kit ships no hub code; cashbook owns revenue: the entry call and the kit's server (`services/cashbook`) store it, nothing reads it into a hub and there is no collector |
 | Drifted configs: every repo carries its own version of the same tool config | `core/config` presets are extended, not copied; pack config is generated once and gets change notes | partly: generated config can drift again |
 | Stale checkouts and leftover worktrees; server scripts versioned by `.bak` copies | Rules in `standards/repo-layout.md`; the platform template has `infra/` | not addressed: rules only |

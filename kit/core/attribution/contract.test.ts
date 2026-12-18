@@ -1,8 +1,8 @@
 // Contract of the attribution module (tracking.md rule 11): every product imports this one copy, so these names,
 // cookie format and metadata keys are what the Hub, the sales ledger and the apps read.
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { RETURN_REFERRER_HOSTS } from "../autopilot/src/growth.ts";
 import {
   attributionResponse,
   clearTouchCookies,
@@ -88,7 +88,7 @@ test("a touch: UTM, ref, click id or outside referrer becomes short codes that s
 
 // Revenue attribution: a buyer coming back from a hosted checkout or a sign-in page was counted as a new channel
 // and replaced the real last touch (and became the first touch of a direct visitor).
-test("coming back from checkout, billing or sign-in is never a touch; own hosts are no referral", () => {
+test("coming back from checkout, billing or sign-in is never a touch; own hosts are no referral", async () => {
   const returns = [
     "https://checkout.stripe.com/c/pay/cs_test_a1",
     "https://billing.stripe.com/p/session/x",
@@ -124,7 +124,12 @@ test("coming back from checkout, billing or sign-in is never a touch; own hosts 
     channel: "paddle.com",
   });
   // the growth funnel's copy of the list stays the same list
-  expect([...RETURN_REFERRER_HOSTS]).toEqual([...RETURN_HOSTS]);
+  // the runner's copy of the list (thin vendoring has no runner in the product: checked in the Kit only)
+  const growth = new URL("../autopilot/src/growth.ts", import.meta.url).pathname;
+  if (existsSync(growth)) {
+    const { RETURN_REFERRER_HOSTS } = (await import(growth)) as { RETURN_REFERRER_HOSTS: readonly string[] };
+    expect([...RETURN_REFERRER_HOSTS]).toEqual([...RETURN_HOSTS]);
+  }
 });
 
 test("server: a checkout return sets no cookie, so the stored first and last touch stay", async () => {

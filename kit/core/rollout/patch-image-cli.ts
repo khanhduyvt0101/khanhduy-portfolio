@@ -8,8 +8,11 @@
  * Exit codes: 0 built, 1 usage or tool failure, 3 a package did not change (no fix in the distro mirror yet).
  */
 import { spawnSync } from "node:child_process";
+import { assertPin } from "../gates/src/pin.ts";
 import { patchImage } from "./src/patch-image.ts";
 
+// a pinned dispatch (KIT_PIN) runs only as that Kit revision (exit 78 otherwise)
+assertPin(import.meta.dir);
 const argv = process.argv.slice(2);
 const values = (name: string) =>
   argv.flatMap((a, i) => (a === `--${name}` && argv[i + 1] ? [argv[i + 1] as string] : []));

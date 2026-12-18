@@ -240,6 +240,8 @@ describe("forgejo driver (mocked fetch)", () => {
       await err(new ForgejoDriver(FJ, "t", conflict.fn).prMerge("3", { style: "squash", deleteBranch: false })),
     ).toBe("not-mergeable");
     expect(await err(new ForgejoDriver(FJ, null, conflict.fn).prView("3"))).toBe("no-token");
+    const empty = mockFetch({ "GET /repos/acme/app/pulls/3": () => [200, null] });
+    expect(await err(new ForgejoDriver(FJ, "t", empty.fn).prView("3"))).toBe("forge-error");
     const denied = mockFetch({ "GET /user": () => [401, { message: "token is required" }] });
     const e = (await new ForgejoDriver(FJ, "s3cret", denied.fn).auth().catch((x) => x)) as ForgeError;
     expect(e.code).toBe("auth-failed");
@@ -446,17 +448,26 @@ describe("kit forge CLI", () => {
     const log = join(tmp, "gh.log");
     writeFileSync(
       join(bin, "gh"),
-      `#!/bin/sh\necho "$@" >> ${log}\ncase "$1 $2" in\n"pr create") echo https://github.com/acme/app/pull/5;;\n"pr merge") case "$*" in *--rebase*) echo "Rebase merges are not allowed on this repository" >&2; exit 1;; esac;;\nesac\n`,
+      `#!/bin/sh\necho "$@" >> ${log}\ncase "$1 $2" in\n"pr create") echo https://github.com/acme/app/pull/5;;\n"pr view") echo '{"number":5,"url":"https://github.com/acme/app/pull/5","state":"OPEN","title":"t","headRefName":"b","headRefOid":"${"c".repeat(40)}","baseRefName":"main"}';;\n"api repos/acme/app/commits/${"c".repeat(40)}/status") echo '{"sha":"${"c".repeat(40)}","state":"success","statuses":[{"context":"kit/gate-full","state":"success"}]}';;\n"pr merge") case "$*" in *--rebase*) echo "Rebase merges are not allowed on this repository" >&2; exit 1;; esac;;\nesac\n`,
     );
     chmodSync(join(bin, "gh"), 0o755);
     const dir = repo("gh-repo", "git@github.com:acme/app.git");
     const env = { PATH: `${bin}:${process.env.PATH}` };
     const made = cli(dir, env, "pr", "create", "--base", "main", "--head", "b", "--title", "t", "--body", "x");
     expect(made).toMatchObject({ code: 0, out: "https://github.com/acme/app/pull/5" });
-    const rebase = cli(dir, env, "pr", "merge", "https://github.com/acme/app/pull/5", "--rebase", "--delete-branch");
+    const rebase = cli(
+      dir,
+      env,
+      "pr",
+      "merge",
+      "https://github.com/acme/app/pull/5",
+      "--rebase",
+      "--delete-branch",
+      "--no-gate",
+    );
     expect(rebase.code).toBe(1);
     expect(rebase.err).toMatch(/^merge-style-not-allowed: Rebase merges are not allowed/);
-    expect(cli(dir, env, "pr", "merge", "https://github.com/acme/app/pull/5", "--squash").code).toBe(0);
+    expect(cli(dir, env, "pr", "merge", "https://github.com/acme/app/pull/5", "--squash", "--no-gate").code).toBe(0);
     expect(cli(dir, env, "bogus").code).toBe(1);
   });
 
@@ -502,6 +513,62 @@ describe("kit forge CLI", () => {
       expect(none.code).toBe(2);
       expect(JSON.parse(none.out).data.error).toBe("no-token");
       expect((await cliAsync(dir, { KIT_FORGE_TOKEN: "tk" }, "repo", "info")).err).toMatch(/^not-found: /);
+    } finally {
+      server.stop(true);
+    }
+  });
+  test("--dry-run: every writing action makes 0 writing calls on the forge and answers its plan", async () => {
+    const seen: string[] = [];
+    const sha = "a".repeat(40);
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        const p = url.pathname.replace("/api/v1/repos/acme/app", "");
+        seen.push(`${req.method} ${p}`);
+        if (p === "/pulls/7" && req.method === "GET")
+          return Response.json({
+            number: 7,
+            html_url: `${url.origin}/acme/app/pulls/7`,
+            state: "open",
+            merged: false,
+            title: "t",
+            head: { ref: "b", sha },
+            base: { ref: "main" },
+            merge_commit_sha: null,
+          });
+        if (p === `/commits/${sha}/status`) return Response.json({ sha, state: "", statuses: [] });
+        return Response.json({ message: "not found" }, { status: 404 });
+      },
+    });
+    try {
+      const dir = repo("fj-dry", `http://127.0.0.1:${server.port}/acme/app.git`);
+      const env = { KIT_FORGE_TOKEN: "tk" };
+      const runs = [
+        ["pr", "merge", "7", "--squash", "--delete-branch"],
+        ["pr", "create", "--base", "main", "--head", "b", "--title", "t"],
+        ["pr", "close", "7"],
+        ["status", "set", sha, "--state", "success", "--context", "kit/gate-full"],
+        ["release", "create", "v1", "--target", sha],
+      ];
+      for (const r of runs) {
+        const out = await cliAsync(dir, env, ...r, "--dry-run", "--json");
+        expect(out.code).toBe(0);
+        const doc = JSON.parse(out.out);
+        expect(doc.data.dryRun).toBe(true);
+        expect(doc.data.plan[0].action).toBe(`${r[0]}-${r[1]}`);
+      }
+      const merge = JSON.parse((await cliAsync(dir, env, ...(runs[0] as string[]), "--dry-run", "--json")).out);
+      expect(merge.data).toMatchObject({ head: sha, gate: "none" });
+      // an unreadable PR still answers the plan (reads are best effort)
+      const lost = JSON.parse((await cliAsync(dir, env, "pr", "merge", "8", "--dry-run", "--json")).out);
+      expect(lost.data).toMatchObject({
+        dryRun: true,
+        head: "unknown",
+        gate: "unknown",
+        plan: [{ action: "pr-merge" }],
+      });
+      expect(seen.filter((l) => !l.startsWith("GET "))).toEqual([]);
     } finally {
       server.stop(true);
     }

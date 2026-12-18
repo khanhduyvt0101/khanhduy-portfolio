@@ -1,0 +1,21 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Self-hosted dependency bot preset (docs/standards/app-security.md rows 33 and 37): 3-day minimum age, grouped, never automerged; container base images pinned by digest and moved weekly.",
+  "extends": ["config:recommended"],
+  "minimumReleaseAge": "3 days",
+  "automerge": false,
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin"],
+      "groupName": "dependencies (non-major)"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest", "pinDigest", "patch"],
+      "groupName": "container base images",
+      "schedule": ["* 0-6 * * 1"],
+      "minimumReleaseAge": "1 day"
+    }
+  ],
+  "pinDigests": true
+}

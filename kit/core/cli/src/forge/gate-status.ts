@@ -229,9 +229,11 @@ export async function publishRecordedForHead(root: string, driver: Driver, headS
 }
 
 /**
- * Before a merge, after `publishRecordedForHead`: the PR head still has no green `kit/gate-full` and the base branch
- * requires it (or its protection is unreadable, as for a bot token on Forgejo): run `kit gate full` here (cached; it
- * posts the status) when this checkout is cleanly at the head, then publish its record. A failed gate stops the merge
+ * Before a merge, after `publishRecordedForHead`: the PR head still has no green `kit/gate-full` (every merge needs it,
+ * whatever the branch protection says): run `kit gate full` here (cached; it posts the status) when this checkout is
+ * cleanly at the head, then publish its record. With the PR's base branch it gates the steps the PR touches
+ * (`--affected --base origin/<base>`, like the autopilot's merge gate), so a server-only PR never waits for native
+ * lanes it cannot affect; no readable base = every step. A failed gate stops the merge
  * with `status-checks-missing`; a checkout elsewhere only gets a note (the merge then reports the refusal itself).
  */
 export async function ensureGateStatus(
@@ -239,20 +241,16 @@ export async function ensureGateStatus(
   driver: Driver,
   head: string,
   base: string | undefined,
-  runGate: (dir: string) => Promise<number> = runFullGate,
+  runGate: (dir: string, base?: string) => Promise<number> = runFullGate,
 ): Promise<string> {
   if (process.env.KIT_GATE_STATUS === "0" || !head) return "";
   const context = gateContext("full");
   const state = async () =>
     (await driver.statusGet(head).catch(() => null))?.statuses.find((s) => s.context === context)?.state ?? "none";
   if ((await state()) === "success") return "";
-  if (base) {
-    const required = await driver.branchProtection(base).catch(() => null);
-    if (required && !required.requiredContexts.includes(context)) return "";
-  }
   if (cleanHead(root) !== head)
     return `no ${context} success on ${head.slice(0, 12)} and this checkout is not cleanly at it: run \`kit gate full\` on that head, then merge`;
-  const code = await runGate(root);
+  const code = await runGate(root, base);
   if (code !== 0)
     throw new ForgeError(
       "status-checks-missing",
@@ -262,10 +260,15 @@ export async function ensureGateStatus(
   return `ran kit gate full on ${head.slice(0, 12)}: ${context} ${await state()}`;
 }
 
+/** The `kit gate full` arguments of a merge gate: affected-only against the PR's base when it is known. */
+export function fullGateArgs(dir: string, base?: string): string[] {
+  return ["gate", "full", "--dir", dir, ...(base ? ["--affected", "--base", `origin/${base}`] : [])];
+}
+
 /** `kit gate full` of this same CLI in `dir`; its output goes to stderr (stdout stays the merge's result). */
-async function runFullGate(dir: string): Promise<number> {
+async function runFullGate(dir: string, base?: string): Promise<number> {
   const main = join(import.meta.dir, "..", "main.ts");
-  const p = Bun.spawn([process.execPath, main, "gate", "full", "--dir", dir], {
+  const p = Bun.spawn([process.execPath, main, ...fullGateArgs(dir, base)], {
     cwd: dir,
     stdout: "pipe",
     stderr: "inherit",

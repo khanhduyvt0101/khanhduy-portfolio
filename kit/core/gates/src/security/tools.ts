@@ -5,6 +5,7 @@
  *
  *   bun kit/core/gates/src/security/tools.ts install [--dir <dir>]   # default: the first writable dir below
  *   bun kit/core/gates/src/security/tools.ts check                    # exit 1 when one is missing
+ *   bun kit/core/gates/src/security/tools.ts pin <name> <version>     # rewrite version + sums (pin.ts)
  *
  * A tool is the file `<dir>/<name>-<version>`, so raising a pin never runs an old binary. Dirs, first hit wins:
  * `$KIT_SECURITY_BIN` (alone when set), `/usr/local/lib/kit-security/bin` (the host-security module installs there as root), then
@@ -183,8 +184,12 @@ if (import.meta.main) {
     const missing = TOOLS.filter((t) => !findTool(t));
     for (const t of TOOLS) console.log(`${t} ${PINS[t].version}: ${findTool(t) ?? "missing"}`);
     process.exit(missing.length ? 1 : 0);
+  } else if (verb === "pin" && rest[0] && rest[1]) {
+    const { pinTool } = await import("./pin.ts");
+    await pinTool(rest[0], rest[1]);
+    console.log(`${rest[0]} ${rest[1]}: version and sums rewritten in tools.json`);
   } else {
-    console.error("usage: tools.ts install [--dir <dir>] | check");
+    console.error("usage: tools.ts install [--dir <dir>] | check | pin <name> <version>");
     process.exit(2);
   }
 }

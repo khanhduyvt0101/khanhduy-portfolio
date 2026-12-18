@@ -1,3 +1,4 @@
+import { kitCommandPath } from "../../gates/src/pin.ts";
 import { briefingText, trustedRun } from "./trust/briefing.ts";
 import { briefingIssueIds } from "./trust/issue-scope.ts";
 import type { Exec, Settings } from "./types.ts";
@@ -49,7 +50,12 @@ export async function kit(
   timeoutS = KIT_COMMAND_TIMEOUT_S,
   env?: Record<string, string>,
 ): Promise<KitResult> {
-  const r = await exec(shell(`${s.kitCommand} ${args} --json`), { cwd, timeoutS, ...(env ? { env } : {}) });
+  // a pinned run calls the CLI of its pinned revision (`KIT_HOME`), not the checkout's vendored copy
+  const r = await exec(shell(`${kitCommandPath(s.kitCommand)} ${args} --json`), {
+    cwd,
+    timeoutS,
+    ...(env ? { env } : {}),
+  });
   const raw = r.stdout.trim();
   const j = lastJson(raw);
   if (j)
@@ -200,7 +206,7 @@ export const GATE_STATUS_CONTEXT = "kit/gate-full";
 
 /**
  * State of `kit/gate-full` on a commit at the git host (`success`, `failure`, `pending`, `none`), or null when it
- * cannot be read (no forge, no login, an older kit without `kit forge`): then nothing is required of the merge here.
+ * cannot be read (no forge, no login, an older kit without `kit forge`): never a merge proof (the merge is held).
  */
 export async function gateStatus(s: Settings, exec: Exec, cwd: string, sha: string): Promise<string | null> {
   const r = await kit(s, exec, cwd, `forge status get ${sha} --context ${GATE_STATUS_CONTEXT}`, 120);

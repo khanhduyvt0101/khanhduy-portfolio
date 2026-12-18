@@ -1,7 +1,8 @@
 {
-  "_why": "Tool versions are pinned by version AND sha256 of the release file (a scanner's release was once replaced with a credential stealer). Raise a version only to a release at least 14 days old, with the new sums from the project's own checksum file; never a moving tag.",
+  "_why": "Tool versions are pinned by version AND sha256 of the release file (a scanner's release was once replaced with a credential stealer). Raise a version only to a release at least 14 days old, with the new sums from the project's own checksum file; never a moving tag. Host binaries (entries with `files`) are pins only: the host installer places them; `tools.ts pin <name> <version>` rewrites version + sums together and records `sumsFor`.",
   "gitleaks": {
     "version": "8.30.1",
+    "sumsFor": "8.30.1",
     "url": "https://github.com/gitleaks/gitleaks/releases/download/v{version}/gitleaks_{version}_{os}_{arch}.tar.gz",
     "archive": "tar.gz",
     "arch": {
@@ -17,6 +18,7 @@
   },
   "osv-scanner": {
     "version": "2.7.1",
+    "sumsFor": "2.7.1",
     "url": "https://github.com/google/osv-scanner/releases/download/v{version}/osv-scanner_{os}_{arch}",
     "archive": "binary",
     "arch": {
@@ -33,6 +35,7 @@
   "age": {
     "_why": "age >= 1.3 writes hybrid post-quantum (mlkem768x25519) recipients; distro packages are older (Ubuntu 24.04: 1.1.1). Release files also carry a Sigsum proof signed by the age author's key (verified for this pin).",
     "version": "1.4.0",
+    "sumsFor": "1.4.0",
     "url": "https://github.com/FiloSottile/age/releases/download/v{version}/age-v{version}-{os}-{arch}.tar.gz",
     "archive": "tar.gz",
     "bins": {
@@ -53,6 +56,7 @@
   "grype": {
     "_why": "Host-only (the host-security vuln scan, never `tools.ts install` on dev machines). The release checksums file is signed (sigstore bundle); verified for this pin with cosign 3.1.4: identity https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/main, issuer https://token.actions.githubusercontent.com.",
     "version": "0.122.1",
+    "sumsFor": "0.122.1",
     "url": "https://github.com/anchore/grype/releases/download/v{version}/grype_{version}_{os}_{arch}.tar.gz",
     "archive": "tar.gz",
     "arch": {
@@ -69,6 +73,7 @@
   "syft": {
     "_why": "Host-only (the host-security vuln scan, never `tools.ts install` on dev machines). The release checksums file is signed (sigstore bundle); verified for this pin with cosign 3.1.4: identity https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main, issuer https://token.actions.githubusercontent.com.",
     "version": "1.57.2",
+    "sumsFor": "1.57.2",
     "url": "https://github.com/anchore/syft/releases/download/v{version}/syft_{version}_{os}_{arch}.tar.gz",
     "archive": "tar.gz",
     "arch": {
@@ -80,6 +85,156 @@
       "linux_arm64": "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6",
       "darwin_x64": "73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908",
       "darwin_arm64": "38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224"
+    }
+  },
+  "bun": {
+    "_why": "Host runtime of every Kit tool and product (packageManager pins the same version).",
+    "version": "1.4.4",
+    "sumsFor": "1.4.4",
+    "base": "https://github.com/oven-sh/bun/releases/download/bun-v{version}/",
+    "files": {
+      "linux_x64": "bun-linux-x64.zip",
+      "linux_arm64": "bun-linux-aarch64.zip",
+      "darwin_x64": "bun-darwin-x64.zip",
+      "darwin_arm64": "bun-darwin-aarch64.zip"
+    },
+    "sums": "SHASUMS256.txt",
+    "sha256": {
+      "linux_x64": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
+      "linux_arm64": "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
+      "darwin_x64": "50a3491f73abc2fe81673171a85762d3bc2cc1680ccecadd983de99adf77977e",
+      "darwin_arm64": "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
+    }
+  },
+  "node": {
+    "_why": "Only where a platform tool demands Node (Bun runs everything else). One version per host.",
+    "version": "22.23.4",
+    "sumsFor": "22.23.4",
+    "base": "https://nodejs.org/dist/v{version}/",
+    "files": {
+      "linux_x64": "node-v{version}-linux-x64.tar.gz",
+      "linux_arm64": "node-v{version}-linux-arm64.tar.gz",
+      "darwin_x64": "node-v{version}-darwin-x64.tar.gz",
+      "darwin_arm64": "node-v{version}-darwin-arm64.tar.gz"
+    },
+    "sums": "SHASUMS256.txt",
+    "sha256": {
+      "linux_x64": "b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406",
+      "linux_arm64": "f7a1e486dbc8b286847815b477d4fb5e9fb963ed4489c3e1588853d685f589f9",
+      "darwin_x64": "efcc2b0db6f94bf53eddb038fe2b370277a042bd29e4f19b8f8e23598795b819",
+      "darwin_arm64": "c9e1dbc748b33ed2d14f42445191ecaf14c56259c7a9a26d0042c49ec2b66428"
+    }
+  },
+  "gh": {
+    "version": "2.103.3",
+    "sumsFor": "2.103.3",
+    "base": "https://github.com/cli/cli/releases/download/v{version}/",
+    "files": {
+      "linux_x64": "gh_{version}_linux_amd64.tar.gz",
+      "linux_arm64": "gh_{version}_linux_arm64.tar.gz",
+      "darwin_x64": "gh_{version}_macOS_amd64.zip",
+      "darwin_arm64": "gh_{version}_macOS_arm64.zip"
+    },
+    "sums": "gh_{version}_checksums.txt",
+    "sha256": {
+      "linux_x64": "4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d",
+      "linux_arm64": "ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63",
+      "darwin_x64": "a2f86418f4350ae6e9ec60d5000bdf7665728436946a97fc27fe50e6ae752682",
+      "darwin_arm64": "d700207eae9ae98fe2b89535c2c087c07823d4628c56364695a5a07ef311c062"
+    }
+  },
+  "stripe": {
+    "version": "1.55.8",
+    "sumsFor": "1.55.8",
+    "base": "https://github.com/stripe/stripe-cli/releases/download/v{version}/",
+    "files": {
+      "linux_x64": "stripe_{version}_linux_x86_64.tar.gz",
+      "linux_arm64": "stripe_{version}_linux_arm64.tar.gz",
+      "darwin_x64": "stripe_{version}_mac-os_x86_64.tar.gz",
+      "darwin_arm64": "stripe_{version}_mac-os_arm64.tar.gz"
+    },
+    "sums": {
+      "linux": "stripe-linux-checksums.txt",
+      "darwin": "stripe-mac-checksums.txt"
+    },
+    "sha256": {
+      "linux_x64": "a5ee5994bc87f1e9a5557dfb25f6f34d52fc7081756efa4da2d695581c671aec",
+      "linux_arm64": "55bf211b2fcd5f58d751f238b518a8f661b4be612d68595d30db420dad961fe7",
+      "darwin_x64": "08f930e8d2a6ce0373608897cce06e099791956fc067b66c26bbe7f709a86491",
+      "darwin_arm64": "7e38bc433b869dd93e7dc6fc342623f2283d76eb196f0b2586b858a462ff298a"
+    }
+  },
+  "flyctl": {
+    "version": "0.5.27",
+    "sumsFor": "0.5.27",
+    "base": "https://github.com/superfly/flyctl/releases/download/v{version}/",
+    "files": {
+      "linux_x64": "flyctl_{version}_Linux_x86_64.tar.gz",
+      "linux_arm64": "flyctl_{version}_Linux_arm64.tar.gz",
+      "darwin_x64": "flyctl_{version}_macOS_x86_64.tar.gz",
+      "darwin_arm64": "flyctl_{version}_macOS_arm64.tar.gz"
+    },
+    "sums": "flyctl_{version}_checksums.txt",
+    "sha256": {
+      "linux_x64": "62dd00a7672342d264cf60cedd6fd1082497cf9ba4164d01964308121674e1d5",
+      "linux_arm64": "ede85c31fbc139eebec3a004270a622a793779eae3da98d3f389408d06de1e03",
+      "darwin_x64": "ec2edb3965225840f7fcbc3d01a31b91eeea34bbdb9420ee5ced9e026c935f0f",
+      "darwin_arm64": "34d03077463566c45994d4e14cb5435086e4ba922744a891573c5a42134a2dcd"
+    }
+  },
+  "gcloud": {
+    "_why": "The release has no checksum file: `tools.ts pin` downloads each file over https and records its sha256. One install per host.",
+    "version": "594.0.1",
+    "sumsFor": "594.0.1",
+    "base": "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/",
+    "files": {
+      "linux_x64": "google-cloud-cli-{version}-linux-x86_64.tar.gz",
+      "linux_arm64": "google-cloud-cli-{version}-linux-arm.tar.gz",
+      "darwin_x64": "google-cloud-cli-{version}-darwin-x86_64.tar.gz",
+      "darwin_arm64": "google-cloud-cli-{version}-darwin-arm.tar.gz"
+    },
+    "sha256": {
+      "linux_x64": "8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d",
+      "linux_arm64": "ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6",
+      "darwin_x64": "2ff5c9cf457c0a7ec9edc830cf56a31c99dac8cda7ecaf77e9562fbb53f8ec22",
+      "darwin_arm64": "2e51f02d41d0d5f405e64f4db55f75dbc71de0c92ee4172c67a3d418427775a1"
+    }
+  },
+  "restic": {
+    "_why": "Backups to the append-only vault. SHA256SUMS is signed (SHA256SUMS.asc).",
+    "version": "0.20.0",
+    "sumsFor": "0.20.0",
+    "base": "https://github.com/restic/restic/releases/download/v{version}/",
+    "files": {
+      "linux_x64": "restic_{version}_linux_amd64.bz2",
+      "linux_arm64": "restic_{version}_linux_arm64.bz2",
+      "darwin_x64": "restic_{version}_darwin_amd64.bz2",
+      "darwin_arm64": "restic_{version}_darwin_arm64.bz2"
+    },
+    "sums": "SHA256SUMS",
+    "sha256": {
+      "linux_x64": "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7",
+      "linux_arm64": "1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef",
+      "darwin_x64": "21f0070ef2bc6f3da2e33c070628e3e026e5237ba5fcddb1f9e0e8cabdd809d5",
+      "darwin_arm64": "0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7"
+    }
+  },
+  "cloudflared": {
+    "_why": "The release has no checksum file: `tools.ts pin` downloads each file over https and records its sha256 (equal to the release's asset digest).",
+    "version": "2026.10.7",
+    "sumsFor": "2026.10.7",
+    "base": "https://github.com/cloudflare/cloudflared/releases/download/{version}/",
+    "files": {
+      "linux_x64": "cloudflared-linux-amd64",
+      "linux_arm64": "cloudflared-linux-arm64",
+      "darwin_x64": "cloudflared-darwin-amd64.tgz",
+      "darwin_arm64": "cloudflared-darwin-arm64.tgz"
+    },
+    "sha256": {
+      "linux_x64": "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872",
+      "linux_arm64": "3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775",
+      "darwin_x64": "02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848",
+      "darwin_arm64": "3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd"
     }
   }
 }

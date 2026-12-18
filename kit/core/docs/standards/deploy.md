@@ -130,4 +130,7 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
 19. A release never breaks clients already in users' hands (installed apps, extensions, bots, open web pages):
     API and data changes are additive, and an old path is removed only once no supported client calls it.
     Why: owner rule; store and desktop clients update late and cannot be rolled back.
-    Check: the upgrade-over-production proof in skill `kit-release` ("Client apps") passes; review of removed paths.
+    Check: the upgrade-over-production proof in skill `kit-release` ("Client apps") passes; review of removed paths;
+    with recorded client requests in `compat/` (`compat/compat.json` + `compat/clients/<client>@<version>/*.json`,
+    `kit/core/rollout/src/compat.ts`), `gate full` step `kit:compat-replay` replays every shipped client version
+    against the candidate server and, as a second target, the previous one.

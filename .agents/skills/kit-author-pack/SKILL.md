@@ -10,7 +10,7 @@ Write a new platform pack in the upstream kit repo: a new platform (example: `wi
 ## Rules
 
 - Work in the upstream kit repo on a branch. Paths here have no `kit/` prefix; the CLI is
-  `bun core/cli/src/main.ts`. Pass `--json`, follow `next`.
+  `bun host/cli/src/main.ts`. Pass `--json`, follow `next`.
 - The contract is `docs/ARCHITECTURE.md` section 10 and `schemas/pack.schema.json` (fields, step shape, host
   capabilities, template tokens). If the pack needs a field that is not there, change the contract and schema
   in the same change.
@@ -25,7 +25,7 @@ Write a new platform pack in the upstream kit repo: a new platform (example: `wi
 ## Layout
 
 ```
-platforms/<id>/
+packs/<id>/
   pack.json            the contract
   template/<key>/      one directory per package key, installed to packages.<key>.default
   AGENTS.md            short agent notes, copied into the installed package
@@ -34,8 +34,8 @@ platforms/<id>/
 
 ## Steps
 
-1. Read one existing pack end to end as the reference: `platforms/web/pack.json` and its `template/`.
-2. Create `platforms/<id>/pack.json`:
+1. Read one existing pack end to end as the reference: `packs/web/pack.json` and its `template/`.
+2. Create `packs/<id>/pack.json`:
    - `id`, `version` (kit version from `kit.json`), `title`.
    - `packages`: `{ "<key>": { "default": "packages/<name>", "role": "<one line: what it owns>" } }`.
    - `requires.modules`: core modules the template imports (for example `watch/<runtime>`, `cashbook`,
@@ -48,6 +48,13 @@ platforms/<id>/
      works. `run` goes through `sh` on POSIX and `cmd` on Windows: plain commands, no shell-specific syntax.
    - `wire.env`: `{ name, kind: "secret"|"var", required, package }` for every env name the template reads.
      `wire.checks`: contract tests that prove wiring.
+   - `extends`: a layer `packs/layers/<layer>` when the template would copy its files (`bun-service`: Bun
+     process; `swift-app`: Apple app). Keep only the pack's own files in `template/`; a file the pack also has wins.
+     A file a second pack needs moves into a layer (the test allows no byte-identical file twice under `packs/`).
+   - `requires.packs`: `<pack>:<key>` the pack builds on (a thin client on `web:server`).
+   - `channels`: one per store or host, `{ id, adapter, artifact, money, credentials[{ env, kind, expiresDays }] }`;
+     `adapter` is a dir under `packs/channels/` whose `adapter.json` declares the rollback class. A store with a
+     UI-only publish uses `manual` with `checklist` and `human` ids. Build a new adapter only for a real pilot app.
    - `human`: `{ id, title, url?, verify? }` for each thing only a person can do (accounts, signing
      certificates, store registration). Give a `verify` command that exits 0 when done wherever one exists.
    - `autopilot.jobs`: job kinds that make sense for the platform (for example `bugfix`, `release`).
@@ -58,22 +65,24 @@ platforms/<id>/
    - `full` holds exactly one smoke test (app launches, main screen or health). `deploy` holds no tests.
    - Build once: one step produces the artifact; test steps never rebuild.
    - No retries inside steps to hide flaky tests. One line of output on success.
-5. Write `platforms/<id>/AGENTS.md`: scripts (build, test, run), where things live, the 3 to 6 hard rules
+5. Write `packs/<id>/AGENTS.md`: scripts (build, test, run), where things live, the 3 to 6 hard rules
    of the platform. No rules that already live in the managed block.
-6. Write `platforms/<id>/README.md`: what the pack gives, the stack it is verified on, machine needs, human
+6. Write `packs/<id>/README.md`: what the pack gives, the stack it is verified on, machine needs, human
    items, release and update.
-7. Register the pack: add `<id>` to `packs` in `kit.json`.
-8. Add a JSON file in `releases/<next-version>/notes/` (see `kit-contribute`):
+7. Nothing to register: the kit finds every `packs/<id>/pack.json` on disk; `kit.json` `packs` only ranks the
+   first packs (the rest sort by id). Do not append to it, and add doc table rows in id order, not at the end:
+   pack PRs that all edit the same line conflict with each other in the merge train.
+8. Add `notes/<version>-<slug>.json` (see `kit-contribute`):
    `"class": "platform"`, `"platforms": ["<id>"]`, `"optIn": true`, plus `id`, `title`, `modules`,
    `intent`, `why`, `verify`, `risk`, `touches`. Existing products must not receive the pack unasked.
 9. Validate in a new empty scratch directory (never inside a real product):
-   - `bun <kit-repo>/core/cli/src/main.ts init product --id pack-check --dir <scratch>/pack-check --platforms none --json`
+   - `bun <kit-repo>/host/cli/src/main.ts init product --id pack-check --dir <scratch>/pack-check --platforms none --json`
    - in it: `bun run kit add platform <id> --dry-run --json`, review paths, then without `--dry-run`
    - `rg -n '__[A-Z_]+__' packages` prints nothing (all tokens replaced)
    - `bun run kit gate fast --json` and `bun run kit gate full --json` exit 0 on a machine with the needed
      capability; elsewhere (`KIT_HOST_CAPS` without it) the steps are skipped, not failed
    - `bun run kit doctor --json` has no error finding; a second `gate full` reports every step as `hit`
-   (`platforms/web/verify.ts` is an example of this check as a script.)
+   (`packs/web/verify.ts` is an example of this check as a script.)
 10. `bun test test/` passes (it validates `pack.json` too). Open the change request with the validation output.
 
 ## Stop and ask
@@ -87,5 +96,5 @@ platforms/<id>/
 ## Done when
 
 - Steps 9 and 10 pass on a capable machine.
-- `kit.json` lists the pack and the release note has `class: platform`, `optIn: true`.
+- `loadKit` lists the pack (found on disk) and the release note has `class: platform`, `optIn: true`.
 - `AGENTS.md` < 2 kB, `README.md` names the verified stack, every cacheable gate step has `inputs`.

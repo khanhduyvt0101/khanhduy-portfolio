@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { settleTelemetry } from "../../cli/src/telemetry.ts";
 import { dropGitHookEnv } from "../../gates/src/git-env.ts";
+import { assertPin } from "../../gates/src/pin.ts";
 import { retryMinute } from "./busy-retry.ts";
 import { findJob, loadSettings, resolveJob, toCron } from "./config.ts";
 import { agedOpen, fileBreach } from "./issue-age.ts";
@@ -31,6 +32,8 @@ import { realExec } from "./util.ts";
 
 // A run started from a git hook must not carry the hook's repository into its worktrees.
 dropGitHookEnv();
+// A pinned dispatch (KIT_PIN) runs only as that Kit revision: anything else exits 78 before doing anything.
+assertPin(import.meta.dir);
 
 /** Same output contract as the kit CLI: one JSON object with --json, one line for people otherwise. */
 interface Out {

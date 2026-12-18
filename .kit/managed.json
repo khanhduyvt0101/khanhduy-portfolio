@@ -11,5 +11,9 @@
       "scripts.gate:extended"
     ],
     ".claude/settings.json": ["hooks"]
+  },
+  "seed": ["bunfig.toml", "renovate.json"],
+  "jsonDefaults": {
+    "package.json": ["trustedDependencies"]
   }
 }

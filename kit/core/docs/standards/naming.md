@@ -1,5 +1,8 @@
 # Standard: naming
 
+Part of `engineering.md` (section 1); rule numbers here stay for links, and `engineering.md` wins where
+the two differ.
+
 Applies to ids, scopes, bundle ids, env vars, branches, units, commits and change ids.
 
 1. The product id MUST equal the fleet id in `fleet.json`: lowercase `[a-z0-9-]+`. It MUST be the only
@@ -42,7 +45,7 @@ Applies to ids, scopes, bundle ids, env vars, branches, units, commits and chang
    Check: `git log --format=%B -1 | rg '^Fixes: '` on bugfix job commits.
 
 9. New change ids MUST be `<version>-<topic-slug>` (for example `0.2.0-flush-check-ins`), unique and
-   identical to the filename stem under `releases/<version>/notes/`. Keep existing numeric ids unchanged.
+   identical to the filename stem under `notes/`. Keep existing numeric ids unchanged.
    Why: branches add separate files; product manifests track `applied` and `skipped` by the stable id.
    Check: `bun run kit update --plan --json` lists changes by id; `bun test ./test` validates shipped notes.
 
@@ -53,10 +56,10 @@ Applies to ids, scopes, bundle ids, env vars, branches, units, commits and chang
 
 11. Every merge to the kit's `main` MUST get the next version tag `<kit.json name>@x.y.z`, cut right after the
     merge by `bun run tag -- --sha <merge commit> --push` (the merge tool runs it): `x.y` is `kit.json` `version`'s
-    line, `z` one past the line's newest tag (`kit.json` holds `x.y.0`); the annotated tag's message is that tag's
-    changelog (notes and commits since the previous tag). Never a tag off `main`, never a moved tag, never a tag
-    behind the newest one. A new minor (a breaking change while 0.x) is one change that sets `kit.json` to
-    `x.(y+1).0`; its notes go to `releases/x.(y+1).0/notes/`, patch tags keep adding to `releases/x.y.0/notes/`.
+    line, `z` one past the line's newest tag (`kit.json` holds `x.y.0`); the forge creates the tag with a release
+    page holding its changelog (notes and commits since the previous tag). Never a tag off `main`, never a moved
+    tag, never a tag behind the newest one. A new minor (a breaking change while 0.x) is one change that sets `kit.json` to
+    `x.(y+1).0`; its notes are `notes/x.(y+1).0-<slug>.json`; patch tags keep adding `notes/x.y.0-<slug>.json`.
     Why: every main commit passed the full gate (merges require it), so a tag per merge gives editions and outside
     users a semver version and a changelog for each change without waiting for a release train.
     Check: `git tag -l '<name>@*' --contains <merge>`; `kit update` installs a patch tag of the line (it reads the

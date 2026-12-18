@@ -1,38 +1,35 @@
-# Windows desktop: code signing, installer, update feed
+# Windows desktop: Store package, installer, update feed, signing
 
-The kit has no Windows pack yet. This is guidance from one Electron product that ships macOS and Windows builds
-from one release job. Check the current docs of the signing service, the installer builder and the updater.
+The kit's pack `windows` (skill `kit-desktop`) builds an MSIX for the Microsoft Store and a per-user NSIS installer
+with `latest.yml` for direct download. Check the current docs of the Store, the installer builder and the updater.
 
-## Code signing
+## Microsoft Store (no certificate needed)
 
-- Kinds: a cloud signing service (the key stays in the provider's hardware; signing calls an API with a service
-  identity) or a certificate on a hardware token. The cloud kind can sign from a non-Windows build host with a
-  cross-platform signing tool, which let one Mac job build and sign every platform.
-- Sign every executable and library the user gets (installer, app, native modules), not only the installer.
-- Always add an RFC 3161 timestamp from the signing service's time server, so signatures outlive the certificate.
-- The publisher name the updater checks (seen 2026-11) must equal the certificate subject exactly; a mismatch
-  makes updates refuse to install on every client.
-- The owner sets up the signing account, finishes the publisher identity validation and owns the service
-  identity's secret (record its expiry in the inventory). Secrets reach the job as secret files only.
-- SmartScreen reputation for new publishers was not measured in our products: test a fresh download on a clean
-  machine before announcing, and check the provider's current guidance.
-- Test builds may stay unsigned; production builds are signed only in the release job, and a release check
-  verifies the signature and timestamp of every signed file.
+- Upload the MSIX unsigned: the Store signs it after certification. Its Identity Name and Publisher must equal the
+  values Partner Center assigned to the reserved name, and the version must be above the published one (A.B.C.0).
+- The submission API updates an app that already has a published submission: the first one is made by hand.
+- One submission at a time: a pending draft made by hand blocks the API; finish or delete it first.
+- Certification takes hours to days: the release never waits on it (adapter exit 4, check `status` later).
+- API access: an Entra application with the Manager role; its client secret expires (record the date).
 
-## Installer and tests
+## Direct installer and update feed
 
-- Build the installer, then install it on a real Windows host into a scratch directory, run the installed app
-  (update check against the real feed, sign-in, smoke), uninstall silently. A release needs that pass.
-- Silent uninstall needs the installer's own flags, or it re-launches from a temp copy and the caller returns early.
-- Native symbol upload for Windows binaries without debug files failed a release (2026-11): upload what exists and do
-  not let a missing optional symbol file stop the publish.
+- Per-user NSIS install: no admin prompt; updates install while the app runs (Nucleus updater, SHA-512 checked).
+- Upload order: versioned installers first, then `latest.yml` (the pointer); keep the previous feed for rollback.
+  Never republish a version with different bytes. Old feed URLs keep serving forever.
+- Rolling the feed back stops new installs/updates of a bad version; clients that already updated stay on it: ship
+  the fix as a higher version.
 
-## Update feed
+## Code signing (direct installer only, optional)
 
-- The updater reads a small manifest per platform (version, files, checksums) from a URL baked into the build.
-  Changing that URL affects only new builds: keep old URLs serving forever.
-- Upload order: versioned files, then the stable download names, then the manifests, then prune old files only
-  after the new manifests are live. Pruned delta files mean full downloads; that is acceptable.
-- Versions strictly above the live one; never republish a version with different bytes.
-- Publish downloads through your own API or bucket on a hostname you keep; verify each manifest and download
-  redirect after publishing, then fetch the released installer and run the installed-app test on it.
+- Until a signing identity exists the installer is unsigned: SmartScreen shows "Windows protected your PC" (More
+  info, Run anyway) and Smart App Control blocks it. Say so on the download page and link the Store build.
+- When signing is added: a cloud signing service (the key stays in the provider's hardware) signs the installer, the
+  app and its native libraries with an RFC 3161 timestamp; the publisher name the updater checks must equal the
+  certificate subject exactly. Secrets reach the release job as secret files only; test builds stay unsigned.
+
+## Installer test
+
+- The full gate cross-builds on Linux and runs the packaged app (`--smoke`) and the installer (silent install, run,
+  uninstall) under Wine; the MSIX is read back with Microsoft's `makemsix` and its manifest checked. Before announcing
+  a new channel, install the release on a clean Windows machine once: first run, update check, uninstall.

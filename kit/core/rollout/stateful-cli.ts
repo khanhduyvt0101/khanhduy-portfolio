@@ -11,8 +11,11 @@
  * before), 5 an apply was not healthy in time (rolled back or still down).
  */
 import { spawnSync } from "node:child_process";
+import { assertPin } from "../gates/src/pin.ts";
 import { applyStateful, checkStateful, describeDrift } from "./src/stateful.ts";
 
+// a pinned dispatch (KIT_PIN) runs only as that Kit revision (exit 78 otherwise)
+assertPin(import.meta.dir);
 const argv = process.argv.slice(2);
 const dash = argv.indexOf("--");
 const own = dash >= 0 ? argv.slice(0, dash) : argv;

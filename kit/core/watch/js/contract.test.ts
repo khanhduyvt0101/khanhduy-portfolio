@@ -25,6 +25,9 @@ import {
   kitCron,
   track as kitTrack,
   kitWatch,
+  WATCH_ID_HEADER,
+  WATCH_SESSION_HEADER,
+  watchIdsFrom,
   withCapture,
   withKitWatch,
 } from "./kit/worker.ts";
@@ -248,6 +251,9 @@ test("worker: without a key nothing is sent and the handler still runs", async (
 test("node: initKit, feedback and a monitored job", async () => {
   expect(node.initKit({ ...config({ WATCH_KEY: KEY }), service: "bot", sdk: { captureUnhandled: false } })).toBe(true);
   node.capture("user-2", "job_started", { queue: "mail" });
+  // a money fact keeps its provider-derived uuid (a redelivered payment is stored once)
+  const money = await node.moneyUuid("kitdemo", "stripe", "purchase_completed", "in_123");
+  node.track("purchase_completed", { plan: "pro", amount_cents: 900, currency: "usd" }, "user-2", money);
   node.feedback({ kind: "thumbs", rating: 1, surface: "reply" }, "user-2");
   node.identify("user-2", { plan: "pro", email: "ada@example.com" }, { name: "Ada Lovelace" });
   node.identify({ distinctId: "user-3", anonDistinctId: "anon-3", properties: { plan: "team", first_name: "Ada" } });
@@ -261,6 +267,8 @@ test("node: initKit, feedback and a monitored job", async () => {
     props: { product: "kitdemo" },
   });
   expect(items("event", "$feedback")[0]?.props).toMatchObject({ kind: "thumbs", rating: 1, surface: "reply" });
+  expect(items("event", "purchase_completed")[0]?.uuid).toBe(money);
+  expect(money).toBe(await node.moneyUuid("kitdemo", "stripe", "purchase_completed", "in_123"));
   expect(items("check_in").map((c) => c.status)).toEqual(["in_progress", "ok"]);
   // rule 5: the raw identify re-export scrubs person properties too
   expect(items("identify").find((it) => it.distinct_id === "user-3")?.$set).toEqual({ plan: "team" });
@@ -294,6 +302,15 @@ test("production only: every other environment, a missing one and a non-producti
   expect(resolveKitWatch(prod, "web", { ...site, origin: "https://kitdemo.example" }).enabled).toBe(true);
   for (const origin of ["http://localhost:5173", "https://pr-12.kitdemo.example", "https://staging.kitdemo.example"])
     expect(resolveKitWatch(prod, "web", { ...site, origin }).reason).toBe("page origin is not production");
+  // Browser extension: its own pages (popup, options, side panel) run on the extension origin and record; a content
+  // script runs on the visited site's origin, so the same config is off there (tracking.md rule 17).
+  const ext = { productionOrigins: ["chrome-extension://abcdefghijklmnopabcdefghijklmnop"], testRunner: false };
+  expect(
+    resolveKitWatch(prod, "web", { ...ext, origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" }).enabled,
+  ).toBe(true);
+  expect(resolveKitWatch(prod, "web", { ...ext, origin: "https://news.example.com" }).reason).toBe(
+    "page origin is not production",
+  );
   // A test runner never reaches a real ingest, whatever the config says.
   expect(resolveKitWatch(prod, "worker").reason).toBe("test runner");
   expect(resolveKitWatch({ ...prod, environment: "development" }, "web", site).devLog).toBe(true);
@@ -468,4 +485,83 @@ test("browser: initKit starts on a window without DOM events (product test stubs
     delete g.window;
   }
   expect(calls.map((c) => c[0])).toEqual(["init", "register", "setTag"]);
+});
+
+test("worker: a request's x-watch-id labels its events and errors until a user is identified", async () => {
+  const worker = withKitWatch(config, {
+    fetch(request: Request, _env: Env, _ctx: KitContext) {
+      capture("note_created", {});
+      captureException(new Error("anon boom"));
+      if (new URL(request.url).pathname === "/signed-in") {
+        identifyUser("user-9");
+        capture("note_shared", {});
+      }
+      return new Response("ok");
+    },
+  });
+  const headers = { [WATCH_ID_HEADER]: "anon-0193abcd", [WATCH_SESSION_HEADER]: "0193-session" };
+  for (const path of ["/anon", "/signed-in"]) {
+    const { ctx, settled } = context();
+    await worker.fetch?.(new Request(`https://api.kitdemo.test${path}`, { headers }), { WATCH_KEY: KEY }, ctx);
+    await settled();
+  }
+  expect(items("event", "note_created").map((it) => it.distinct_id)).toEqual(["anon-0193abcd", "anon-0193abcd"]);
+  expect(items("event", "note_shared").map((it) => it.distinct_id)).toEqual(["user-9"]);
+  const errors = items("error");
+  expect(errors.map((it) => it.distinct_id)).toEqual(["anon-0193abcd", "anon-0193abcd"]);
+  expect(errors.map((it) => (it.tags as Record<string, unknown>)?.session_id)).toEqual([
+    "0193-session",
+    "0193-session",
+  ]);
+});
+
+test("worker: malformed or missing watch headers are ignored", () => {
+  const read = (h: Record<string, string>) => watchIdsFrom(new Headers(h));
+  expect(read({})).toEqual({});
+  expect(read({ [WATCH_ID_HEADER]: "a b<script>", [WATCH_SESSION_HEADER]: "x".repeat(200) })).toEqual({});
+  expect(read({ [WATCH_ID_HEADER]: " 0193-ab_c.d:e ", [WATCH_SESSION_HEADER]: "s1" })).toEqual({
+    distinctId: "0193-ab_c.d:e",
+    sessionId: "s1",
+  });
+});
+
+test("browser: watchHeaders carries the anonymous id and session, nothing when off or opted out", () => {
+  const w = browserWatch as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const saved = {
+    init: w.init,
+    register: w.register,
+    setTag: w.setTag,
+    get_distinct_id: w.get_distinct_id,
+    getSessionId: w.getSessionId,
+    hasOptedOut: w.hasOptedOut,
+  };
+  let optedOut = false;
+  Object.assign(w, {
+    init: () => {},
+    register: () => {},
+    setTag: () => {},
+    get_distinct_id: () => "anon-1",
+    getSessionId: () => "sess-1",
+    hasOptedOut: () => optedOut,
+  });
+  const g = globalThis as { window?: unknown };
+  g.window = { location: { origin: "https://kitdemo.test" } };
+  try {
+    browser.resetKitForTests();
+    expect(browser.watchHeaders()).toEqual({});
+    browser.initKit({
+      productId: "kitdemo",
+      key: KEY,
+      host,
+      environment: "production",
+      productionOrigins: ["https://kitdemo.test"],
+    });
+    expect(browser.watchHeaders()).toEqual({ "x-watch-id": "anon-1", "x-watch-session": "sess-1" });
+    optedOut = true;
+    expect(browser.watchHeaders()).toEqual({});
+  } finally {
+    browser.resetKitForTests();
+    Object.assign(w, saved);
+    delete g.window;
+  }
 });

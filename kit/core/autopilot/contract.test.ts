@@ -3259,6 +3259,18 @@ describe("release contract (docs/standards/release-contract.md)", () => {
     );
     expect(readFileSync(join(fakeDir, "gate-status"), "utf8").trim()).toBe("success");
 
+    // an unreadable status (forge down, no login) is no proof: no merge, the PR stays open
+    for (const mk of [operator, () => setup()]) {
+      const blind = mk();
+      writeFileSync(join(fakeDir, "gate-status"), "unreadable\n");
+      script("fix");
+      const was = originMain(blind);
+      const held = await run(blind, "bugfix");
+      expect([held.status, held.outcome]).toEqual(["failed", "merge_failed"]);
+      expect(held.detail).toContain("no merge proof: kit/gate-full is unreadable");
+      expect(originMain(blind)).toEqual(was);
+    }
+
     // a red pre-merge gate stops before the merge
     const red = operator();
     writeFileSync(join(fakeDir, "gate-status"), "failure\n");
@@ -3318,6 +3330,164 @@ describe("release contract (docs/standards/release-contract.md)", () => {
     const r = await run(s, "ship");
     expect(r.outcome).toBe("deploy_failed");
     expect(r.detail).toBe("exit 127 exit 127 (env: a command was not found on PATH)");
+  });
+
+  test("tier A in runner releases: checks first, ready before the drop, incident hold, one change at a time", async () => {
+    let down = "";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(null, { status: down && existsSync(down) ? 503 : 200 }),
+    });
+    const ok = `printf '{"state":"live","targets":[{"id":"api","previous":"v1","current":"v2"}]}' > "$KIT_RESULT"`;
+    const tierA = (play: string, extra = "") => {
+      const s = setup({
+        jobs: [
+          {
+            id: "ship",
+            kind: "bugfix",
+            source: "none",
+            deploy: { run: `sh -c '${play.replace(/'/g, "'\\''")}'`, reason: "own release" },
+            verify: { url: `http://127.0.0.1:${server.port}/`, timeoutS: 5 },
+          },
+        ],
+      });
+      down = join(s.repoDir, "down");
+      const steps = join(s.repoDir, "steps");
+      writeFileSync(
+        join(s.repoDir, "kit.config.ts"),
+        `export default { release: { tier: "A", backup: "echo backup >> ${steps}${extra}", rollback: "echo rollback >> ${steps}", rollbackCheck: "echo check >> ${steps}" } };\n`,
+      );
+      return { s, steps };
+    };
+    const rows = (s: Settings) => {
+      const l = Ledger.open(s.stateDir);
+      try {
+        return l.unsettledReleases(s.product).map((r) => r.state);
+      } finally {
+        l.close();
+      }
+    };
+    try {
+      // built and ready, then one short drop for the switch: released; rollback check + backup ran first
+      const good = tierA(
+        `sleep 1.5; touch "$KIT_READY"; touch ${"$KIT_REPO_DIR"}/down; sleep 2; rm -f ${"$KIT_REPO_DIR"}/down; sleep 1.5; ${ok}`,
+      );
+      script("fix");
+      const r1 = await run(good.s, "ship");
+      expect([r1.outcome, readFileSync(good.steps, "utf8")]).toEqual(["released", "check\nbackup\n"]);
+      // down while still building: an incident whatever the command says; the product is held
+      const early = tierA(
+        `touch ${"$KIT_REPO_DIR"}/down; sleep 2; rm -f ${"$KIT_REPO_DIR"}/down; sleep 1.5; touch "$KIT_READY"; ${ok}`,
+      );
+      script("fix");
+      const r2 = await run(early.s, "ship");
+      expect([
+        r2.outcome,
+        r2.detail.includes("tier A incident: down before the new version was ready"),
+        rows(early.s),
+      ]).toEqual(["deploy_failed", true, ["hold"]]);
+      // a failed backup releases nothing: no journal row, the command never ran
+      const nob = tierA(ok, "; exit 1");
+      script("fix");
+      const r3 = await run(nob.s, "ship");
+      expect([r3.outcome, r3.detail.includes("tier A backup failed"), rows(nob.s)]).toEqual([
+        "deploy_failed",
+        true,
+        [],
+      ]);
+      // another tier A change holds the fleet lock: nothing runs
+      const busy = tierA(ok);
+      mkdirSync(join(busy.s.stateDir, "locks"), { recursive: true });
+      writeFileSync(join(busy.s.stateDir, "locks", "_tier-a.pid"), `${process.pid} other 1\n`);
+      script("fix");
+      const r4 = await run(busy.s, "ship");
+      expect([r4.outcome, r4.detail.includes("another tier A change is going")]).toEqual(["deploy_failed", true]);
+      expect(existsSync(busy.steps)).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+
+  test("a T2 command with a reason releases under the result contract: journal, evidence, hold", async () => {
+    // the command writes $KIT_RESULT from a file the test fills per case (any language may write the JSON)
+    const answer = join(root, `result-answer-${Date.now()}`);
+    const cmd = (code: number) => ({
+      run: `sh -c 'cp ${answer} "$KIT_RESULT" 2>/dev/null; exit ${code}'`,
+      reason: "own multi-target release",
+    });
+    const rows = (s: Settings) => {
+      const l = Ledger.open(s.stateDir);
+      try {
+        return l.unsettledReleases(s.product).map((r) => r.state);
+      } finally {
+        l.close();
+      }
+    };
+    const job = (code: number) => [{ id: "ship", kind: "bugfix" as const, source: "none" as const, deploy: cmd(code) }];
+    // counted 0: live ids for every target -> released, journal row closed as released (what is live next time)
+    writeFileSync(answer, JSON.stringify({ state: "live", targets: [{ id: "api", previous: "v1", current: "v2" }] }));
+    const ok = setup({ jobs: job(0) });
+    script("fix");
+    expect((await run(ok, "ship")).outcome).toBe("released");
+    const l = Ledger.open(ok.stateDir);
+    expect([rows(ok), l.lastDeployed(ok.product)?.length]).toEqual([[], 40]);
+    l.close();
+    // exit 5 with restore evidence: rolled back, no hold
+    writeFileSync(
+      answer,
+      JSON.stringify({ state: "restored", targets: [{ id: "api", previous: "v1", restored: "v1" }] }),
+    );
+    const back = setup({ jobs: job(5) });
+    script("fix");
+    const rb = await run(back, "ship");
+    expect([rb.outcome, rb.detail.endsWith("(rolled back)"), rows(back)]).toEqual(["deploy_failed", true, []]);
+    // exit 4 with an unchanged baseline: refused, nothing changed, no hold
+    writeFileSync(
+      answer,
+      JSON.stringify({ state: "unchanged", targets: [{ id: "api", previous: "v1", current: "v1" }] }),
+    );
+    const no = setup({ jobs: job(4) });
+    script("fix");
+    const rf = await run(no, "ship");
+    expect([rf.outcome, rf.detail.includes("refused, nothing changed"), rows(no)]).toEqual(["deploy_failed", true, []]);
+    // exit 0 with no evidence: unknown -> hold; the next release of the product refuses until reconcile
+    rmSync(answer, { force: true });
+    const held = setup({ jobs: job(0) });
+    script("fix");
+    const h = await run(held, "ship");
+    expect([h.outcome, h.detail.startsWith("hold: exit 0 without $KIT_RESULT evidence"), rows(held)]).toEqual([
+      "deploy_failed",
+      true,
+      ["hold"],
+    ]);
+    writeFileSync(answer, JSON.stringify({ state: "live", targets: [{ id: "api", previous: "v1", current: "v2" }] }));
+    script("fix");
+    const after = await run(held, "ship");
+    expect([after.outcome, after.detail.includes("kit release reconcile")]).toEqual(["human_needed", true]);
+    // the hold blocks a release path without the contract too (a deploy gate, an older own command)
+    script("fix");
+    const legacy = await run({ ...held, jobs: [{ ...held.jobs[0], deploy: { run: "exit 0" } }] } as Settings, "ship");
+    expect([legacy.outcome, legacy.detail.includes("kit release reconcile")]).toEqual(["human_needed", true]);
+    // exit 5 that does not show every target back on its previous id is a partial: hold
+    writeFileSync(
+      answer,
+      JSON.stringify({
+        state: "restored",
+        targets: [
+          { id: "api", previous: "v1", restored: "v1" },
+          { id: "web", previous: "w1", current: "w2" },
+        ],
+      }),
+    );
+    const part = setup({ jobs: job(5) });
+    script("fix");
+    const pr = await run(part, "ship");
+    expect([pr.outcome, pr.detail.includes("no restore evidence"), rows(part)]).toEqual([
+      "deploy_failed",
+      true,
+      ["hold"],
+    ]);
   });
 });
 

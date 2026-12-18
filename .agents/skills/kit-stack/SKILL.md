@@ -61,6 +61,11 @@ Paths are the pack defaults under `packages/`; the real ones are in `.kit/manife
 Always, whatever the layer: the four gate names (`gate:fast`, `gate:full`, `gate:deploy`, `gate:extended`), the
 product id as the only identifier, and the contract test of every core module you did not remove.
 
+## Alternatives and their triggers (app core)
+
+An alternative is right only when its trigger holds (`kit/core/docs/standards/appcore.md`); otherwise keep the
+default. Layer by layer (database, API, auth, payments, jobs, AI, ...): `references/alternatives.md`.
+
 ## Record the swap
 
 Add one line per swapped layer to `.kit/customizations.md`, in this shape, so the agent doing the next

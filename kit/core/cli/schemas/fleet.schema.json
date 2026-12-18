@@ -29,6 +29,10 @@
             "type": "string",
             "minLength": 1
           },
+          "kind": {
+            "description": "What the repo is; rules apply by kind (engineering standard 1.2). Absent = product.",
+            "enum": ["product", "actor", "tool", "marketing", "platform", "kit", "edition"]
+          },
           "repo": {
             "type": "string"
           },

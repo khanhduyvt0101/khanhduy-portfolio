@@ -145,16 +145,35 @@ function guardExit(): void {
 }
 
 /**
- * Dependencies an affected step needs that have nothing to do by their inputs but whose declared `outputs` are not in
- * this tree (generated, ignored files of a fresh checkout or a sandbox copy): they run, because the dependent reads
- * what they write. Transitive through such dependencies only. Empty when every step is affected anyway.
+ * Steps an affected-only run must run although their own inputs are untouched:
+ * - dependents of a step the change touches by its declared inputs (transitive): a step reads what the steps in its
+ *   `after` produce, so a changed generator re-checks its consumers;
+ * - dependencies an affected step needs that have nothing to do by their inputs but whose declared `outputs` are not
+ *   in this tree (generated, ignored files of a fresh checkout or a sandbox copy): they run, because the dependent
+ *   reads what they write. Transitive through such dependencies only.
+ * Empty when every step is affected anyway.
  */
 export function missingOutputDeps(steps: ResolvedStep[], changed: string[] | null, root: string): Set<string> {
   const forced = new Set<string>();
   if (!changed) return forced;
   const byId = new Map(steps.map((step) => [step.id, step]));
+  const touched = (step: ResolvedStep) =>
+    Boolean(step.inputs?.length) &&
+    changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
+  const downstream = new Set(steps.filter(touched).map((step) => step.id));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const step of steps)
+      if (!downstream.has(step.id) && (step.after ?? []).some((id) => downstream.has(id))) {
+        downstream.add(step.id);
+        forced.add(step.id);
+        grew = true;
+      }
+  }
   const affected = (step: ResolvedStep) =>
-    !step.inputs?.length || changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
+    forced.has(step.id) ||
+    !step.inputs?.length ||
+    changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
   const visit = (id: string) => {
     const dep = byId.get(id);
     if (!dep || forced.has(id) || !dep.outputs?.length) return;
@@ -303,7 +322,8 @@ async function runStep(
   // its job) running, and the client kept the output pipe open, so the gate hung until the remote job ended.
   const child = spawnShell(`${command} 2>&1`, {
     cwd: join(root, step.cwd),
-    env: gitEnv({ KIT_GATE: gate, NO_COLOR: "1", FORCE_COLOR: "0" }),
+    // steps check the tree (its vendored Kit included), never under the dispatcher's pin of the runner's own code
+    env: gitEnv({ KIT_GATE: gate, NO_COLOR: "1", FORCE_COLOR: "0", KIT_PIN: "", KIT_HOME: "" }),
     detached: process.platform !== "win32",
   });
   live.add(child.pid);

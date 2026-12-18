@@ -3,8 +3,8 @@
  * Stand-in for the kit CLI in tests: answers by the contract {status, reason, data, next}. Every call is logged to
  * `$FAKE_DIR/kit-calls`; `$FAKE_DIR/gate-fails` holds how many more times `gate full` should fail; `gate-dirties` how
  * many more gate runs rewrite README.md; `preflight-fails` makes `doctor release` report an env finding;
- * `gate-status` holds the forge's `kit/gate-full` state of any commit (absent = no forge: `forge` fails), and a gate
- * run asked to post its status writes `success` there.
+ * `gate-status` holds the forge's `kit/gate-full` state of any commit (absent = success; `unreadable` = the read
+ * fails, e.g. forge down), and a gate run asked to post its status writes `success` there.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -65,10 +65,15 @@ if (args[0] === "forge" && args[1] === "pr" && args[2] === "close") {
 }
 if (args[0] === "forge" && args[1] === "status" && args[2] === "get") {
   const file = join(dir, "gate-status");
-  if (!existsSync(file)) answer(1, "error", "no-remote: no forge", { error: "no-remote" });
-  answer(0, "ok", "", { context: "kit/gate-full", state: readFileSync(file, "utf8").trim() });
+  // absent: the forge shows the head proven (most tests are not about the proof)
+  const state = existsSync(file) ? readFileSync(file, "utf8").trim() : "success";
+  if (state === "unreadable") answer(1, "error", "forge-error: HTTP 502", { error: "forge-error" });
+  answer(0, "ok", "", { context: "kit/gate-full", state });
 }
 if (args[0] === "forge" && args[1] === "status" && args[2] === "set") {
+  const file = join(dir, "gate-status");
+  if (existsSync(file) && readFileSync(file, "utf8").trim() === "unreadable")
+    answer(1, "error", "forge-error: HTTP 502", { error: "forge-error" });
   writeFileSync(join(dir, "gate-status"), `${args[args.indexOf("--state") + 1]}\n`);
   answer(0, "ok", "", {});
 }
@@ -77,6 +82,7 @@ if (
   args[0] === "gate" &&
   process.env.KIT_GATE_STATUS === "1" &&
   existsSync(join(dir, "gate-status")) &&
+  readFileSync(join(dir, "gate-status"), "utf8").trim() !== "unreadable" &&
   !existsSync(join(dir, "gate-status-old-kit"))
 ) {
   // `gate-fails-on-status`: the pre-merge gate fails (and posts failure).

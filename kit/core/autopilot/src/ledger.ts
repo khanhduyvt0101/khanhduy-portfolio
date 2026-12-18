@@ -29,7 +29,15 @@ create table if not exists outbox (
 create table if not exists reports (
   id text primary key, product text not null, job text not null, key text not null, severity text not null,
   text text not null, created_at integer not null, sent_at integer, repeats integer not null default 0
-);`;
+);
+create table if not exists releases (
+  run_id text primary key, product text not null, job text not null, commit_sha text not null, level text not null,
+  command text not null, host text not null, pid integer not null, cmd_pid integer, state text not null,
+  opened_at integer not null,
+  closed_at integer, exit_code integer, outcome text not null default '', detail text not null default '',
+  result text not null default ''
+);
+create index if not exists releases_open on releases (product, state);`;
 
 const COLS = [
   "run_id",
@@ -73,6 +81,34 @@ export interface OutboxRow {
   /** Place in line: the insertion order (rowid), never the wall clock (a VM clock step reordered an issue's rows). */
   seq: number;
 }
+/**
+ * Intent journal of `kit release` (standard `release-contract.md` rule 7): one row written BEFORE the release command
+ * mutates anything. `open` while it runs; `closed` with a counted result; `hold` when the outcome is unknown (no
+ * evidence, exit 1, timeout, verify failed after a switch); `reconciled` once a person matched the live state. An
+ * `open` row whose writer is gone is a hold too: it never expires by time.
+ */
+export interface ReleaseRow {
+  run_id: string;
+  product: string;
+  job: string;
+  commit_sha: string;
+  level: string;
+  command: string;
+  host: string;
+  /** The `kit release` process. */
+  pid: number;
+  /** The release command's process group (its leader's pid), set right after it started. */
+  cmd_pid: number | null;
+  state: "open" | "closed" | "hold" | "reconciled";
+  opened_at: number;
+  closed_at: number | null;
+  exit_code: number | null;
+  outcome: string;
+  detail: string;
+  /** The command's `$KIT_RESULT` JSON as written (or ""). */
+  result: string;
+}
+
 export interface ReportRow {
   id: string;
   product: string;
@@ -108,6 +144,18 @@ export class Ledger {
     // `handoff` came later (self-handling): add it to a ledger made by an older runner. Older runners on the same
     // machine name their columns, so the extra column with a default does not bother them.
     // `trust` came with the decision layer (standard `security.md`) the same way.
+    // `releases.cmd_pid` came after the table's first test builds: add it where missing.
+    if (
+      !this.db
+        .query<{ name: string }, []>("pragma table_info(releases)")
+        .all()
+        .some((c) => c.name === "cmd_pid")
+    )
+      try {
+        this.db.exec("alter table releases add column cmd_pid integer");
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e))) throw e;
+      }
     const cols = this.db.query<{ name: string }, []>("pragma table_info(runs)").all();
     for (const col of ["handoff", "trust"])
       if (!cols.some((c) => c.name === col)) {
@@ -336,6 +384,84 @@ export class Ledger {
     const runs = this.listRuns(sinceMs, 5000);
     writeAtomic(path, JSON.stringify({ schema: 1, generated_at: new Date().toISOString(), runs }));
     return runs.length;
+  }
+
+  /** Journal intent before the release mutates anything. False when the id exists: never reuse a journal row. */
+  openRelease(
+    r: Omit<ReleaseRow, "state" | "closed_at" | "exit_code" | "outcome" | "detail" | "result" | "cmd_pid">,
+  ): boolean {
+    const done = this.db
+      .query(
+        `insert into releases (run_id, product, job, commit_sha, level, command, host, pid, state, opened_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?) on conflict (run_id) do nothing`,
+      )
+      .run(r.run_id, r.product, r.job, r.commit_sha, r.level, r.command.slice(0, 2000), r.host, r.pid, r.opened_at);
+    return done.changes === 1;
+  }
+
+  /** The commit a journal row released, once known (a controller hand-off learns the merged commit afterwards). */
+  releaseCommit(runId: string, sha: string): void {
+    this.db.query("update releases set commit_sha = ? where run_id = ?").run(sha, runId);
+  }
+
+  /** The release command's process group, recorded as soon as it started (reconcile waits for it to end). */
+  releaseCommandStarted(runId: string, pid: number): void {
+    this.db.query("update releases set cmd_pid = ? where run_id = ?").run(pid, runId);
+  }
+
+  /** Close a journal row: `closed` (counted result), `hold` (unknown outcome) or `reconciled` (matched by a person). */
+  closeRelease(
+    runId: string,
+    state: "closed" | "hold" | "reconciled",
+    f: { exit_code: number | null; outcome: string; detail: string; result?: string },
+    now = Date.now(),
+  ): void {
+    this.db
+      .query(
+        `update releases set state = ?, closed_at = ?, exit_code = coalesce(?, exit_code), outcome = ?, detail = ?,
+         result = case when ? = '' then result else ? end where run_id = ?`,
+      )
+      .run(state, now, f.exit_code, f.outcome, f.detail.slice(0, 2000), f.result ?? "", f.result ?? "", runId);
+  }
+
+  /** Journal rows of the product that are not closed: open (running or orphaned) and holds. */
+  unsettledReleases(product: string): ReleaseRow[] {
+    return this.db
+      .query("select * from releases where product = ? and state in ('open', 'hold') order by opened_at")
+      .all(product) as ReleaseRow[];
+  }
+
+  /**
+   * The newest commit this machine RELEASED for the product (a journal row closed as released, by `kit release` or a
+   * runner run). What to deploy is the difference from this, never from the release checkout's previous HEAD (an
+   * earlier run may have fast-forwarded the checkout and shipped nothing).
+   */
+  lastDeployed(product: string): string | null {
+    const row = this.db
+      .query(
+        `select commit_sha c from releases where product = ? and state = 'closed' and outcome = 'released'
+         order by coalesce(closed_at, opened_at) desc limit 1`,
+      )
+      .get(product) as { c: string } | null;
+    return row && /^[0-9a-f]{7,40}$/.test(row.c) ? row.c : null;
+  }
+
+  /** A runner run's verified release, as a closed journal row (so the next release knows what is live). */
+  recordReleased(
+    r: { run_id: string; product: string; job: string; commit_sha: string; host: string },
+    now = Date.now(),
+  ): void {
+    this.db
+      .query(
+        `insert into releases (run_id, product, job, commit_sha, level, command, host, pid, state, opened_at, closed_at,
+         outcome, detail) values (?, ?, ?, ?, 'runner', '', ?, ?, 'closed', ?, ?, 'released', 'runner release')
+         on conflict (run_id) do nothing`,
+      )
+      .run(r.run_id, r.product, r.job, r.commit_sha, r.host, process.pid, now, now);
+  }
+
+  getRelease(runId: string): ReleaseRow | null {
+    return (this.db.query("select * from releases where run_id = ?").get(runId) as ReleaseRow | null) ?? null;
   }
 
   close(): void {

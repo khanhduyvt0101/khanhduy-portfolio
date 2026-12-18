@@ -63,7 +63,11 @@ if (import.meta.main) {
   const profile = runProfileOrExit();
   orExit(() => usageOf({}, a.cost));
   const bin = process.env.KIT_CLAUDE_BIN || "claude";
+  // the agent works on the product tree, never under a Kit pin (a thin product's stub started this driver through
+  // kit-release; the product's vendored rollout refuses a pin that is not its own)
+  const { KIT_PIN: _pin, ...env } = process.env;
   const p = Bun.spawn([bin, ...orExit(() => claudeArgs(a, profile))], {
+    env,
     stdin: new Blob([readFileSync(a.promptFile)]),
     stdout: "pipe",
     stderr: "inherit",

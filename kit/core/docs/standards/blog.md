@@ -88,4 +88,4 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
    not made is left out (the gate's fix round drops its reference; a later run asks again).
    Why: the blog jobs ran unboxed only because the session drove the generator; the brief is session text, so only
    deterministic code reads it, and the generator sees nothing but a fixed template around plain words.
-   Check: `core/autopilot/blog-images.test.ts`, `core/autopilot/blog.test.ts`.
+   Check: `host/autopilot/blog-images.test.ts`, `host/autopilot/blog.test.ts`.

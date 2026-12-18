@@ -59,7 +59,7 @@ export function askOf(r: Pick<RunRecord, "outcome" | "action">): "owner" | "oper
 
 /**
  * The one "needs you" rule (runner result, hub event, chat report, digest): a run waits for the owner only when its
- * ask is owner-tagged (money, identity, legal, destructive, device). Any other ask (a proposal for another job, an operator
+ * ask is tagged with a category in `WAITS_FOR_OWNER` (only money). Any other ask (a proposal for another job, an operator
  * step) is handed off: to the follow-up job with self-handling on, else to the job's own next run (`next_run`).
  */
 export function waitsForOwner(r: Pick<RunRecord, "status" | "outcome" | "action">): boolean {

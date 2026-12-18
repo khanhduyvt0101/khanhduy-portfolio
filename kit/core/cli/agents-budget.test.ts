@@ -12,7 +12,7 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 const COMPANY_ROOM = 320;
 
 test("the kit rules block leaves every product its prose budget (a kit change cannot push products over 4096 B)", () => {
-  for (const template of ["templates/product/AGENTS.md", "templates/platform/AGENTS.md"]) {
+  for (const template of ["host/templates/product/AGENTS.md", "host/templates/platform/AGENTS.md"]) {
     const text = readFileSync(join(kitRoot, template), "utf8");
     const rules = /^[^\n]*kit:begin rules[\s\S]*?kit:end rules[^\n]*\n?/m.exec(text)?.[0] ?? "";
     expect(rules.length).toBeGreaterThan(0);
@@ -61,7 +61,7 @@ test("kit gate refuses an AGENTS.md over the cap before running any step", () =>
     }),
   );
   writeFileSync(join(dir, "AGENTS.md"), `# Acme\n${"x".repeat(AGENTS_MAX_BYTES)}\n`);
-  const run = Bun.spawnSync(["bun", join(kitRoot, "core/cli/src/main.ts"), "gate", "fast", "--dir", dir, "--json"], {
+  const run = Bun.spawnSync(["bun", join(kitRoot, "host/cli/src/main.ts"), "gate", "fast", "--dir", dir, "--json"], {
     env: { ...process.env, KIT_GATE_OFFLOAD: "", KIT_GATE_OFFLOAD_CHECK: "" },
   });
   const out = run.stdout.toString() + run.stderr.toString();

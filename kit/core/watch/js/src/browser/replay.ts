@@ -1,10 +1,26 @@
-// Session replay, loaded lazily by the browser SDK (`replay: true`). Records with @rrweb/record (MIT) using
-// internal-replay privacy defaults (only sensitive inputs masked: passwords, one-time codes, card fields and anything
-// inside [data-watch-mask]; page text, images and ordinary inputs stay visible), cuts chunks every 5 s or 512 KB (immediately after a full snapshot)
+// Session replay, loaded lazily by the browser SDK (`replay: true`). Records with @rrweb/record (MIT) under a named
+// privacy profile: "open" (default: only passwords, one-time codes, card fields and anything inside
+// [data-watch-mask] masked) or "mask-all" (every text, input value and image/media element masked); [data-watch-mask] and
+// [data-watch-block] markers hold in both. Cuts chunks every 5 s or 512 KB (immediately after a full snapshot)
 // and sends each chunk as its own batch: {type:"replay", session_id, window_id, replay:{seq, events}}. A chunk holding a
 // full snapshot is sent right away (urgent) so it leaves while the page is alive: a quick bounce whose pagehide comes
 // before the first timer flush would otherwise have to push a >64 KB snapshot through the unload path.
 import type { BrowserWatch, ReplayOptions } from "./index.js"
+
+const MASK_MARKERS = "[data-watch-mask], [data-watch-mask] *, .ph-mask"
+const BLOCK_MARKERS = "[data-watch-block], .ph-no-capture"
+const MEDIA = "img, picture, video, audio, canvas, svg image"
+const join = (...parts: (string | undefined)[]) => parts.filter((p) => !!p && p.trim()).join(", ")
+
+/** rrweb mask/block options of a profile; the product's own selectors are added, never replace the markers */
+export function replayPrivacy(o: ReplayOptions = {}): { maskTextSelector: string; blockSelector: string; maskAllInputs: boolean } {
+  const all = o.profile === "mask-all"
+  return {
+    maskTextSelector: all ? "*" : join(MASK_MARKERS, o.maskTextSelector),
+    blockSelector: join(BLOCK_MARKERS, all ? MEDIA : undefined, o.blockSelector),
+    maskAllInputs: all || o.maskAllInputs === true,
+  }
+}
 
 // rrweb asks maskInputFn only for the types listed in maskInputOptions, so every type is listed and the function decides.
 const INPUT_TYPES = ["color", "date", "datetime-local", "email", "month", "number", "range", "search", "tel", "text", "time", "url", "week", "textarea", "select", "password"]
@@ -20,7 +36,12 @@ export function isSensitiveInput(el: unknown, extraSelector?: string): boolean {
     if (type === "password" || e.hasAttribute("data-rr-is-password")) return true
     if (SENSITIVE_AUTOCOMPLETE.test(e.getAttribute("autocomplete") || "")) return true
     if (SENSITIVE_NAME.test(`${e.getAttribute("name") || ""} ${e.getAttribute("id") || ""}`)) return true
-    if (typeof e.closest === "function" && e.closest(`[data-watch-mask], .ph-mask${extraSelector ? `, ${extraSelector}` : ""}`)) return true
+    if (typeof e.closest === "function" && e.closest("[data-watch-mask], .ph-mask")) return true
+  } catch { /* */ }
+  // the product's extra selector on its own: an invalid one never disables the built-in markers above
+  try {
+    const e = el as HTMLInputElement | null
+    if (extraSelector && e && typeof e.closest === "function" && e.closest(extraSelector)) return true
   } catch { /* */ }
   return false
 }
@@ -63,15 +84,16 @@ export function startReplay(w: BrowserWatch, o: ReplayOptions = {}, load: () => 
     sid = s; wid = wi; seq = 0
     try { rec?.takeFullSnapshot?.(true) } catch { /* */ }
   })
-  const { sampleRate: _s, maskTextSelector, blockSelector, customEvents, maskAllInputs, maskInputSelector, ...rest } = o
+  const { sampleRate: _s, profile: _p, maskTextSelector: _m, blockSelector: _b, customEvents, maskAllInputs: _a, maskInputSelector, ...rest } = o
+  const privacy = replayPrivacy(o)
   const custom = () => { try { return (typeof customEvents === "function" ? customEvents() : customEvents) ?? [] } catch { return [] } }
   load().then(({ record }) => {
     if (stopped) return
     rec = record
     stopRec = record({
       emit,
-      maskTextSelector: maskTextSelector ?? "[data-watch-mask], [data-watch-mask] *, .ph-mask",
-      blockClass: "watch-block", blockSelector: blockSelector ?? "[data-watch-block], .ph-no-capture",
+      maskTextSelector: privacy.maskTextSelector,
+      blockClass: "watch-block", blockSelector: privacy.blockSelector,
       ignoreClass: "watch-ignore", inlineStylesheet: true, collectFonts: false, recordCanvas: false,
       recordCrossOriginIframes: false, inlineImages: false, slimDOMOptions: "all",
       sampling: { mousemove: 50, scroll: 150, media: 800, input: "last" }, checkoutEveryNms: 10 * 60_000,
@@ -79,7 +101,7 @@ export function startReplay(w: BrowserWatch, o: ReplayOptions = {}, load: () => 
       // sensitive inputs are always masked; `maskAllInputs: true` masks every input value
       maskAllInputs: false,
       maskInputOptions: Object.fromEntries(INPUT_TYPES.map((t) => [t, true])),
-      maskInputFn: (text: string, el: unknown) => maskAllInputs === true || isSensitiveInput(el, maskInputSelector) ? "*".repeat(text.length) : text,
+      maskInputFn: (text: string, el: unknown) => privacy.maskAllInputs || isSensitiveInput(el, maskInputSelector) ? "*".repeat(text.length) : text,
     }) ?? undefined
   }).catch(() => { clearInterval(timer) })
 

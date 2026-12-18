@@ -43,6 +43,11 @@ export interface Manifest {
     latestReleaseUrl?: string;
     /** `false`: the owner turned the update check off (`kit update --update-check off`); kept across updates. */
     updateCheck?: false;
+    /**
+     * `"sdk"`: thin vendoring. SDK modules, gates and rollout are copied; runner, CLI, Kit docs and Kit skills
+     * (lanes.ts LINKED_MODULES) come from the host's install of `commit`. Absent: everything vendored.
+     */
+    vendor?: "sdk";
   };
   product: ProductInfo;
   /** Per module: the kit version it came from and the hash of each file as shipped by that version. */

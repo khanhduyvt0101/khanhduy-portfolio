@@ -25,114 +25,17 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
 - Config holds env names and file paths only. No token, key or secret value in `kit.config.ts`.
 - Times in `schedule` are UTC. Commands of the agent host: read their current docs first. The git host is reached
   only through `kit forge` (GitHub or Forgejo, picked from the repo's origin).
-- Decision layer (`security.md`): the runner decides each run's trust from what it reads and picks its profile; a
-  run fed by outsiders' text merges only clean and its asks never get the operator session. Never widen a job's
-  `inputs` or `protectedPaths: []` to get a merge through; a held PR (`held: decision deny`) is fixed on its PR.
-  Such a run's gate sees allow-listed variables only: a gate step that needs another (never a token) is named in
-  `autopilot.security.treeEnv`; a custom `pr.open`/`pr.merge` names `{branch}`/`{url}` (it runs outside the worktree)
-  and a custom `pr.merge` passes `{head}` (the decided sha) to the forge.
-  Reader sessions (support research) run only in the OS sandbox: on the host set `KIT_SANDBOX_RELAY` (the model
-  credential file; write it with `autopilot sandbox relay init --provider claude-plan|anthropic|openai`, which reads
-  the login from the provider's env var or stdin and never prints it) and `KIT_AGENT_CONTAINED` (a Claude Code or Codex driver), run the runner as root, and check with
-  `autopilot sandbox check`; `sandbox_unavailable` / `no_contained_host` runs mean one of those is missing.
-  Every contained run (bugfix, feature, support, growth, ...) runs in the same sandbox, gate and fix rounds included
-  (security.md rule 13; no enforcing host = skipped). A kind this host or product cannot box yet (a credentialed
-  API, a gate that needs host tools) goes in `KIT_CONTAINED_UNBOXED=<kinds>` (host.env or the product's
-  autopilot.env; `*` = all; `job:<id>` = one job, with its reason in a comment): those runs keep the old path and
-  each is a digest line. In the box there is no network
-  but the model relay and the job's `sandbox.hosts`: device lanes, dependency changes and `merge: controller` jobs
-  end held on their PR.
-  A job that must act outside (send a mail, update a store listing) declares typed effects (`effects` in the job,
-  security.md rule 21): the session writes `.autopilot/effects.json`, the runner checks it and runs the declared
-  command with the credentials after the run. Do not write a wrapper: `kit/core/autopilot/scripts/effect.ts` (run it
-  as `bun "$KIT_REPO_DIR/kit/core/autopilot/scripts/effect.ts" ...`, the main checkout) has `mail --policy <file>` (a
-  mail only to the operator's allow list, or a reply to the sender of an inbox message the operator's lookup vouches
-  for; opt-outs, caps, log), `ledger append|read|guard` (records such as an outreach list: immutable fields, state
-  moves, address on the page's domain; `read` for the prefetch with constrained fields only; `guard` sends only to
-  the address a queued record holds) and `argv -- <tool> <verb> {field:type}` (an existing CLI, no shell). Repeatable
-  ops (a pause, a status change) take `key: [..., "$day"]`. A reply job (answer inbox mail) sets the policy's
-  `replyLookup` to `effect.ts mailbox lookup --account <a>` and reads the inbox through the prefetch
-  `effect.ts mailbox list --account <a> --domains ... --handled <ledger> --key messageId` (the session replies with
-  `in_reply_to` (the effect field; `inReplyTo` in the tool) = a listed `messageId` whose `replyable` is true; it never reads the mailbox itself).
-  A job whose session needs a credentialed API mid-run (paid keyword data) lists it in `sandbox.services` (url, auth
-  env names, allowed endpoints, caps; security.md rule 22); the session calls `$KIT_SERVICE_<ID>_URL<path>`.
-  A gate step that works only outside the box (a host file, a host user, FUSE) goes in
-  `autopilot.security.hostSteps`: a boxed change touching its inputs is held, never run outside.
-  A boxed job reaches only what its `sandbox` lists: `hosts` (public web, kinds growth/blog default `*`) and
-  `prefetch` (a command the runner runs before the session with its own credentials; its output reaches the prompt as
-  data). Put credentialed reads (Watch queries, Search Console exports, host state) in `prefetch`, never a token in
-  the box; a job with hosts gets aggregates and ids there, not private user text (`security.md` rules 15, 20).
-  An untrusted change merges only after a second check: `autopilot.security.secondCheck` (a command) or, unset, a
-  reader review in that sandbox (needs `KIT_AGENT_CONTAINED` + relay); with neither, every such PR is held. Without the
-  sandbox, a tool-less model call works as the command: `bun kit/core/autopilot/scripts/second-check.ts --diff
-  {diff_file} --model <id> --key-env <NAME>` (the key only in the runner's environment). Its
-  secret scan needs the pinned gitleaks on the host (`bun kit/core/gates/src/security/tools.ts install`).
+Decision layer: `references/decision-layer.md`
 
 ## Steps
 
 1. Preconditions: the product id is in the platform `fleet.json`; services are wired (`kit-wire-services`); the agent
    host is set up and `autopilot.agent.command` works (`kit-agent-host`); you know which machine runs the jobs
    and what it can do (else load `kit-hosts`).
-2. Declare the top-level block in `kit.config.ts` (placeholders, adjust values):
-   ```ts
-   autopilot: {
-     agent: { command: "<from kit-agent-host>", profile: "<lean host profile>", toolsets: ["terminal", "file"] },
-     report: { /* kit-reporting */ },
-     jobs: [ /* step 3 */ ],
-   }
-   ```
-   Service URLs have one home, the top-level `services` key (`kit-wire-services`): the run briefing and the
-   runner both read `services.watch` / `services.cashbook` (tokens: env `WATCH_WRITE_TOKEN`, `CASHBOOK_SECRET`).
-   Lean profile (`autopilot.md` rule 11): create one host profile for unattended jobs with only the shell and file
-   tools (read, write, patch, search), memory off, no skill index, no browser, web, plugins or connectors, and a
-   system prompt that is just what the runner sends (job prompt + briefing) plus the repo `AGENTS.md`. How to make
-   a profile and pick tool groups: the host's current docs. The agent command must pass `{profile}` and/or
-   `{toolsets}` (comma-joined; also env `KIT_AGENT_PROFILE`, `KIT_AGENT_TOOLSETS`); map the names to the host's
-   own. A job that truly needs more (a browser for `blog`) sets its own `toolsets`.
-   Git host: the default PR commands are `kit forge pr create` / `kit forge pr merge`; the driver comes from the
-   origin URL (`github.com` = GitHub CLI, any other host = Forgejo/Gitea API). Set `forge: { kind, url }` in
-   `kit.config.ts` when the origin does not show the forge's web address (ssh on another port, a sub-path). Verify:
-   `bun run kit forge auth --json` exits 0 as the runner user (Forgejo token: `KIT_FORGE_TOKEN`, or the git
-   credential stored for the forge URL). Set `autopilot.pr.open` (must print the PR URL) and `autopilot.pr.merge`
-   only for a host without a driver or a product's own merge wait.
-3. Declare each job under `autopilot.jobs`. Start from the jobs the installed packs suggest:
-   ```ts
-   { id: "bugfix", kind: "bugfix", schedule: "13 */6 * * *", maxTurns: 100, timeoutMin: 60 }
-   ```
-   - `kind`: `bugfix`, `feature`, `release`, `blog`, `insights`, `growth`, `keywords`, `security`, `support`, `kit-update`, `extended` or `custom`.
-     `support`: daily user-report intake behind its own precheck (skill `kit-support`).
-   - `schedule`: `daily HH:MM`, `weekly <day> HH:MM`, `hourly :MM`, `every <n>m` or a cron expression.
-     Off-round minutes; spread jobs so that fewer overlap than the host's parallel-job limit and
-     the host's `KIT_MAX_AGENT_RUNS`. A start with no free lease is retried every 30 min (entry `<product>-retry`,
-     install it with the others). Each start sends watch a check-in, so a job the scheduler stops firing alerts once.
-   - `precheck`: optional command that costs no tokens. Exit 1 means nothing to do: the run ends silently before
-     any agent session (an empty queue, a kill switch). Any other failure is reported as a failed run, so a broken
-     check is seen. Use it on frequent schedules.
-   - `needs`: capabilities (`xcode`, `simulator`, `signing`, `android-emulator`, `windows`, `docker`). The
-     runner uses `KIT_HOST_CAPS` (or `autopilot.hostCaps`) when set, else the same detection as `kit gate`; a
-     machine without one skips the job.
-   - `merge`: `pr`, `auto` or `none`. Unset = the kind's default (`auto` + deploy for `bugfix`, `feature`,
-     `release`, `blog`, `support`, `security`, `keywords`, `growth` (no deploy); `none` for `insights`, `extended`; `pr` for `kit-update`, `custom`). Keep the
-     default; set `pr` only where the owner wants to review (money, pricing) (`autopilot.md` rule 12). Outage path: see
-     "Urgent issues: fix at once" below (rule 14; it replaces any separate urgent-issue dispatcher, which must be
-     turned off for the product). `deploy: true` only with
-     `verify: { url: "<health-url>", timeoutS: 300 }` and/or `verify: { run: "<a pack's blocking poll script>" }`.
-     Set the owner-approved `dailyBudgetUsd`. For web/API/bot/service jobs set `deploy: { run: "<release command>" }`
-     to release the merged SHA. For store and direct-download macOS jobs set `deploy: false` on routine fixes;
-     only the scheduled `release` job publishes a batch. Preserve individual bugfix commits when merging.
-     Do not configure bulk-email jobs; see `kit-support` for transactional mail. Social posting or community
-     replies only when the owner asks for them in writing: a `custom` job with `merge: "pr"` that calls the posting
-     tool the owner chose (`growth.md` rules 6-8, skill `kit-growth`).
-     `deploy.run` and `verify.run` find `KIT_PR_URL`, `KIT_COMMIT` and `KIT_JOB` in their environment; set
-     the total post-release check budget to at most 300 seconds, including canary time (`kit-deploy`). Keep
-     external store processing separate from that budget (`kit-release`). `deploy: true` runs
-     `kit gate deploy --strict` (`deploy: { platforms }` adds `--platform`).
-   - `maxTurns`, `maxBudgetUsd`, `timeoutMin`, `model`, `effort`: the kind's defaults apply; set them only to
-     tighten or widen. They reach the host through the placeholders of the agent command.
-   - Nightly extended gate, when `bun run kit gate extended --plan --json` lists steps:
-     `{ id: "extended", kind: "extended", schedule: "daily 19:00" }` (an off-peak hour on an idle machine; add
-     `needs` for its steps). It changes no code and files failures as watch issues; the scheduler's environment
-     needs `WATCH_KEY` and `WATCH_HOST` (checklist item). Policy: `kit-testing`.
+2. Declare the top-level block in `kit.config.ts`: `references/runner-config.md`
+
+3. Declare each job under `autopilot.jobs`: `references/job-config.md`
+
 4. Prompts: the default is `kit/core/autopilot/prompts/<kind>.md`. Override only when needed, at
    `autopilot/prompts/<job-id>.md` or `autopilot/prompts/<kind>.md` (or the job's `prompt` path). An override
    replaces the kit prompt of that job, it is not added to it: keep the kit steps that still apply. A `custom`
@@ -186,15 +89,7 @@ and Windows (on Windows 11 only `schedule` and a `run --dry-run` ran). Rules: `k
 11. Commit the config and prompt overrides, `bun run kit gate fast --json`, open a PR. In the platform repo, add the job
     kinds to the product's `autopilot` array in `fleet.json` (branch + PR).
 
-## Platform: service-care
-
-In the platform repo that hosts the kit services (`infra/`), enable the daily job that fixes them. Uncomment the
-`service-care` entry in the platform `kit.config.ts` (kind `custom`, `merge: "auto"`, a `deploy.run` that deploys
-the changed services), keep `autopilot/prompts/service-care.md`, then steps 5-10 above. Its scheduler
-environment needs a watch read token for the service projects and, when buildq is hosted, `buildqctl` with
-operator access (checklist items, names only). The platform repo is not a fleet product: book its run cost to
-the shared cashbook project with `autopilot.cashbook.project` (e.g. `"ops"`). Dry run: `autopilot run service-care --dry-run --json`;
-`data.prompt` must show the buildq inbox, watch issues and error-log steps. Rule: `autopilot.md` rule 16.
+Platform service-care: `references/service-care.md`
 
 ## A change stuck on its PR
 
@@ -204,16 +99,7 @@ run closes itself when it ends ok). The follow-up job does this on its own; neve
 `nothing_to_do` as proof. A controller job whose release check differs from `kit gate full` names it in
 `deploy.baseCheck`. Rules: `autopilot.md` rules 15 + self-handling, `release-contract.md` rule 1.
 
-## Many products on one host: fleet lanes
-
-More than a few products on one agent host: schedule them by fleet lanes (`autopilot.md` rule 19) instead of one
-scheduler job per product job. Build the manifest (`autopilot fleet manifest --write`), run the lanes `--shadow` for at
-least two ticks of each lane, read `autopilot fleet diff`, then cut each product's lanes over one by one: pause its own
-jobs of that lane first, then set the lane to `fleet` in `<state>/fleet/owners.json`. Rollback = lane back to `legacy`
-and resume its jobs (queued items are dropped at claim). Keep the paused jobs a week before deleting them.
-A lane is ready when the diff shows two clean ticks of it, no missed/extra slot and every step's next slot equal to the
-scheduler's (weekly/monthly steps need no fire in shadow); a product whose kit.config changed since its manifest is
-refused until its manifest is rebuilt. A job moved into `care` by `lane:` keeps the care rank of its kind.
+Many products on one host: `references/fleet-lanes.md`
 
 ## Stop when
 

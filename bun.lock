@@ -36,6 +36,10 @@
         "kit-rollout": "./cli.ts",
       },
     },
+    "kit/core/security": {
+      "name": "@kit/security",
+      "version": "0.1.0",
+    },
     "kit/core/support-chat": {
       "name": "@kit/support-chat",
       "version": "0.1.0",
@@ -55,6 +59,9 @@
       "version": "0.2.0",
       "dependencies": {
         "web-vitals": "6.2.3",
+      },
+      "devDependencies": {
+        "@types/react": "^19.2.18",
       },
       "optionalDependencies": {
         "@rrweb/record": "2.2.2",
@@ -382,6 +389,8 @@
     "@kit/feedback": ["@kit/feedback@workspace:kit/core/feedback"],
 
     "@kit/rollout": ["@kit/rollout@workspace:kit/core/rollout"],
+
+    "@kit/security": ["@kit/security@workspace:kit/core/security"],
 
     "@kit/support-chat": ["@kit/support-chat@workspace:kit/core/support-chat"],
 

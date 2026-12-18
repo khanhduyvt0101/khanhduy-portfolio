@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Args, str } from "./args.ts";
 import { readJson, readText, subdirs, tryReadJson, walk } from "./fsx.ts";
 import { expandHome, git, headCommit, isLocalUpstream } from "./git.ts";
+import { isShim, MODULE_LANES, moduleSource, packsDir } from "./lanes.ts";
 import type { Manifest } from "./manifest.ts";
 import { RELEASE_EXIT, releaseKeyDeps, verifyTree } from "./release-sign.ts";
 import { KitError } from "./result.ts";
@@ -23,15 +24,32 @@ export interface PackStep {
 
 export interface Pack {
   id: string;
-  version: string;
+  /** Dropped: a pack is versioned by the kit it ships in. Older packs still carry it. */
+  version?: string;
   title: string;
   packages: Record<string, { default: string; role?: string }>;
-  requires?: { modules?: string[] };
+  /** Shared layer under `packs/layers/<id>/template/`: one id for a one-package pack, else per package key. */
+  extends?: string | Record<string, string>;
+  /** `modules`: core modules the template imports; `packs`: `<pack>` or `<pack>:<key>` installed first. */
+  requires?: { modules?: string[]; packs?: string[] };
   detect?: { files?: string[]; contains?: string };
   gates: { fast?: PackStep[]; full?: PackStep[]; deploy?: PackStep[]; extended?: PackStep[] };
   wire?: { env?: { name: string; kind: string; required?: boolean; package?: string }[]; checks?: string[] };
   human?: { id: string; title: string; url?: string; verify?: string }[];
+  channels?: PackChannel[];
   autopilot?: { jobs?: string[] };
+}
+
+/** A store, marketplace or host a release goes to; `adapter` names `packs/channels/<adapter>/`. */
+export interface PackChannel {
+  id: string;
+  adapter: string;
+  artifact?: string;
+  money?: string;
+  requires?: string[];
+  credentials?: { env: string; kind: "secret" | "var"; expiresDays?: number; description?: string }[];
+  human?: string[];
+  checklist?: string[];
 }
 
 interface KitJson {
@@ -41,7 +59,7 @@ interface KitJson {
   /** Installed into every product / platform repo. Modules missing on disk are skipped. */
   baseModules?: string[];
   platformModules?: string[];
-  /** Ordering only; modules and packs are discovered from disk. */
+  /** Ordering; `core/` modules and packs are discovered from disk, `host/` modules only when listed here. */
   modules?: string[];
   packs?: string[];
   /** Packs `kit init product` installs when `--platforms` is not given: the full product skeleton. */
@@ -146,19 +164,25 @@ function ordered(found: string[], order: string[]): string[] {
 }
 
 /**
- * Core modules found on disk. `core/<dir>` is one module, unless kit.json lists `<dir>/<sub>` ids: then every
- * subdirectory is a module and files directly in `core/<dir>` form the module `<dir>`.
+ * Modules found on disk, in the lanes `core/` and `host/` (lanes.ts; shims skipped; in `host/` only the ids kit.json
+ * `modules` lists). `<lane>/<dir>` is one module,
+ * unless kit.json lists `<dir>/<sub>` ids: then every subdirectory is a module and files directly in `<lane>/<dir>`
+ * form the module `<dir>`.
  */
 function discoverModules(root: string, listed: string[], installable: Installables): string[] {
   const found: string[] = [];
-  for (const dir of subdirs(join(root, "core"))) {
-    if (!listed.some((id) => id.startsWith(`${dir}/`))) {
-      found.push(dir);
-      continue;
+  for (const lane of MODULE_LANES)
+    for (const dir of subdirs(join(root, lane))) {
+      const abs = join(root, lane, dir);
+      // host/ also holds host tools and repo templates: a module there only when kit.json `modules` names it
+      if (isShim(abs) || (lane === "host" && !listed.some((id) => id === dir || id.startsWith(`${dir}/`)))) continue;
+      if (!listed.some((id) => id.startsWith(`${dir}/`))) {
+        found.push(dir);
+        continue;
+      }
+      for (const sub of subdirs(abs)) found.push(`${dir}/${sub}`);
+      if (walk(abs, false).length) found.push(dir);
     }
-    for (const sub of subdirs(join(root, "core", dir))) found.push(`${dir}/${sub}`);
-    if (walk(join(root, "core", dir), false).length) found.push(dir);
-  }
   for (const [id, pseudo] of Object.entries({ ...PSEUDO_MODULES, ...installable }))
     if (walk(join(root, pseudo.from)).length) found.push(id);
   return ordered(found, listed);
@@ -171,7 +195,7 @@ export function loadKit(root: string): Kit {
   if (!json.name) throw new KitError(`${file} has no "name"; release tags are <name>@<version>`);
   const installable = readInstallables(root);
   const modules = discoverModules(root, json.modules ?? [], installable);
-  const packs = subdirs(join(root, "platforms")).filter((id) => existsSync(join(root, "platforms", id, "pack.json")));
+  const packs = subdirs(packsDir(root)).filter((id) => existsSync(join(packsDir(root), id, "pack.json")));
   return {
     root,
     tagPrefix: `${json.name}@`,
@@ -187,7 +211,7 @@ export function loadKit(root: string): Kit {
   };
 }
 
-/** Files of a module as `{ rel: path in the product, abs: path in the kit }`. */
+/** Files of a module as `{ rel: path in the product, abs: path in the kit }`: every lane lands flat in `kit/core/`. */
 export function moduleFiles(kit: Kit, id: string): { rel: string; abs: string }[] {
   const pseudo = PSEUDO_MODULES[id] ?? kit.installable[id];
   if (pseudo)
@@ -195,18 +219,31 @@ export function moduleFiles(kit: Kit, id: string): { rel: string; abs: string }[
       rel: `${pseudo.to}/${f}`,
       abs: join(kit.root, pseudo.from, f),
     }));
-  const dir = join(kit.root, "core", id);
+  const dir = join(kit.root, moduleSource(kit.root, id));
   const nestedParent = kit.modules.some((other) => other.startsWith(`${id}/`));
   return walk(dir, !nestedParent).map((f) => ({ rel: `kit/core/${id}/${f}`, abs: join(dir, f) }));
 }
 
+/** Layers sit beside the packs (`packs/layers/<id>/`, no pack.json), like channel adapters (`packs/channels/<id>/`). */
+export const layerTemplate = (kit: Kit, layer: string) => join(packsDir(kit.root), "layers", layer, "template");
+
+/** The layer of each package key: `extends` as a string applies to the only package of the pack. */
+export function packLayers(pack: Pack): Record<string, string> {
+  if (!pack.extends) return {};
+  if (typeof pack.extends !== "string") return pack.extends;
+  const keys = Object.keys(pack.packages);
+  if (keys.length !== 1)
+    throw new KitError(`pack "${pack.id}": extends as a string needs exactly one package; map keys to layers`, 1);
+  return { [keys[0] as string]: pack.extends };
+}
+
 export function loadPack(kit: Kit, id: string): Pack {
-  const pack = tryReadJson<Pack>(join(kit.root, "platforms", id, "pack.json"));
+  const pack = tryReadJson<Pack>(join(packsDir(kit.root), id, "pack.json"));
   if (!pack) throw new KitError(`unknown platform pack "${id}"`, 1, { available: kit.packs });
   return pack;
 }
 
-/** The kit this CLI file belongs to, or null when it runs from inside a product (`kit/core/cli`). */
+/** The kit this CLI file belongs to (`host/cli`, older kits `core/cli`), or null inside a product (`kit/core/cli`). */
 export function selfKitRoot(): string | null {
   const root = resolve(import.meta.dir, "..", "..", "..");
   return existsSync(join(root, "kit.json")) ? root : null;

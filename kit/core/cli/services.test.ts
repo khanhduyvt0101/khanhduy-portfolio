@@ -107,9 +107,9 @@ test("list: every declared service with what it does, what it needs, installed a
 
 test("install, check and uninstall run that one service's installer and nothing else", async () => {
   const install = await kitServices(["install", "notes"]);
-  expect([install.status, install.calls]).toEqual(["ok", ["services/notes/deploy/install.sh"]]);
+  expect([install.status, install.calls]).toEqual(["ok", ["services/notes/deploy/install.sh install"]]);
   const extra = await kitServices(["install", "tiers", "--", "--config", "host.json"]);
-  expect(extra.calls).toEqual(["services/mail/install.sh --config host.json"]);
+  expect(extra.calls).toEqual(["services/mail/install.sh install --config host.json"]);
   const absent = await kitServices(["check", "notes"], { "services/notes/deploy/install.sh --check": 3 });
   expect([absent.status, absent.code, absent.data.installed, absent.next]).toEqual([
     "action_required",

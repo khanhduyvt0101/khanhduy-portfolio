@@ -1,17 +1,20 @@
 # Shared git hooks, the tool-neutral enforcement path (any agent, any editor). pre-commit: Biome formats the staged
 # files and applies safe fixes of a few bug-catching rules, only in a repo with a biome.json(c) (hook-format.ts); it is
-# not a gate. pre-push runs the cached fast gate; merge and release still require the full gate, and refuses a push to
+# not a gate; gitleaks scans the staged changes for secrets (security/precommit.ts). pre-push runs the cached fast gate; merge and release still require the full gate, and refuses a push to
 # the base branch while a release of the product runs (merge freeze, hook-release-freeze.ts).
 pre-commit:
   commands:
     biome:
       glob: "*.{js,ts,tsx,json,jsonc,css}"
-      run: bun kit/core/cli/scripts/hook-format.ts {staged_files}
+      run: bun kit/core/config/bin/kit.ts kit/core/cli/scripts/hook-format.ts {staged_files}
       stage_fixed: true
+    gitleaks:
+      # the pinned gitleaks over the staged changes (no scanner here = a warning; the gate scans the commits again)
+      run: bun kit/core/config/bin/kit.ts kit/core/gates/src/security/precommit.ts
 pre-push:
   commands:
     release-freeze:
-      run: bun kit/core/cli/scripts/hook-release-freeze.ts
+      run: bun kit/core/config/bin/kit.ts kit/core/cli/scripts/hook-release-freeze.ts
       use_stdin: true
     gate:
       run: bun run gate:fast

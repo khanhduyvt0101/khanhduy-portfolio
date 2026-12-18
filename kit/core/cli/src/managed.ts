@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readText, tryReadJson, writeJson, writeText } from "./fsx.ts";
 import type { Kit } from "./kitsource.ts";
+import { templatesDir } from "./lanes.ts";
 import { kitLicense, licenseRuleLines } from "./license.ts";
 import type { Manifest } from "./manifest.ts";
 import { applyTokens, tokensFor } from "./tokens.ts";
@@ -13,13 +14,19 @@ import { applyTokens, tokensFor } from "./tokens.ts";
  *   e.g. `<!-- kit:begin rules -->`). Everything outside the markers belongs to the product.
  * - JSON: dotted key paths listed per file in `.kit/managed.json` (e.g. `scripts.gate:fast`). Other keys belong to
  *   the product.
+ * - Seeds: files copied from the template only when the repo has none (e.g. `bunfig.toml`, `renovate.json`); the repo
+ *   owns them afterwards.
+ * - JSON defaults: dotted key paths set only when the repo's file lacks them (e.g. `trustedDependencies`: an empty
+ *   list is written once, the product's own list is never replaced).
  *
- * The list of managed files lives in `templates/<kind>/.kit/managed.json`; the content comes from the template file
+ * The list of managed files lives in `host/templates/<kind>/.kit/managed.json`; the content comes from the template file
  * at the same path.
  */
 export interface ManagedList {
   blocks: string[];
   json: Record<string, string[]>;
+  seed?: string[];
+  jsonDefaults?: Record<string, string[]>;
   /** Product-only: `<file>:<block id or key>` entries the kit must leave alone (e.g. `package.json:packageManager`). */
   skip?: string[];
 }
@@ -81,14 +88,14 @@ function setPath(value: Json, path: string[], next: unknown): void {
 }
 
 export function templateDir(kit: Kit, manifest: Manifest): string {
-  return join(kit.root, "templates", manifest.kind === "platform" ? "platform" : "product");
+  return join(templatesDir(kit.root), manifest.kind === "platform" ? "platform" : "product");
 }
 
 /** Compares (and with `write`, rewrites) every managed block and key against the kit's templates. */
 export function syncManaged(kit: Kit, root: string, manifest: Manifest, write: boolean): ManagedItem[] {
   const dir = templateDir(kit, manifest);
   const list = tryReadJson<ManagedList>(join(dir, ".kit", "managed.json")) ?? { blocks: [], json: {} };
-  const tokens = tokensFor(manifest.product);
+  const tokens = tokensFor(manifest.product, manifest.kit.vendor);
   const skip = new Set(tryReadJson<ManagedList>(join(root, ".kit", "managed.json"))?.skip ?? []);
   const items: ManagedItem[] = [];
   // Empty unless the kit configures a licence and the repo holds a licence file.
@@ -138,6 +145,33 @@ export function syncManaged(kit: Kit, root: string, manifest: Manifest, write: b
       dirty = true;
     }
     if (write && dirty && target) writeJson(join(root, file), target);
+  }
+
+  for (const file of list.seed ?? []) {
+    const source = readText(join(dir, file));
+    if (source === null || skip.has(`${file}:seed`)) continue;
+    const present = existsSync(join(root, file));
+    items.push({ file, kind: "block", id: "seed", state: present ? "unchanged" : "updated" });
+    if (write && !present) writeText(join(root, file), applyTokens(source, tokens));
+  }
+
+  for (const [file, keys] of Object.entries(list.jsonDefaults ?? {})) {
+    const sourceText = readText(join(dir, file));
+    const target = existsSync(join(root, file)) ? tryReadJson<Json>(join(root, file)) : null;
+    if (sourceText === null || !target) continue;
+    const source = JSON.parse(applyTokens(sourceText, tokens)) as Json;
+    let dirty = false;
+    for (const key of keys) {
+      const path = key.split(".");
+      const wanted = getPath(source, path);
+      if (wanted === undefined || skip.has(`${file}:${key}`)) continue;
+      const present = getPath(target, path) !== undefined;
+      items.push({ file, kind: "key", id: key, state: present ? "unchanged" : "updated" });
+      if (present) continue;
+      setPath(target, path, wanted);
+      dirty = true;
+    }
+    if (write && dirty) writeJson(join(root, file), target);
   }
   return items;
 }

@@ -30,6 +30,20 @@ Store and desktop apps (signing, notarization, testers, review, phased rollout, 
 - When a store release is live, update the product website and listing metadata that point to it. The kit
   schedules no bulk email; posts only through an owner-enabled growth extension point (`growth.md` rule 6).
 
+## One entry: `kit release`
+
+Every release of a product goes through `bun run kit release run` (rules: `release-contract.md` rule 7): the
+runner's release lock, the proof check, a journal row before anything changes, then the job's release command.
+1. `bun run kit release plan` shows the level (T0 pack default, T1 `release.with` options, T2 own `deploy.run` with
+   `reason`), the command and the proof source; `--check` must exit 0.
+2. `bun run kit release run --dry-run` before the first real run. Verify: `data.proof.state` is `reused`, or the
+   listed `differs` explains why the gate runs again.
+3. An own command writes its outcome to `$KIT_RESULT` (`writeResult` in `kit/core/rollout/src/release-result.ts`):
+   live/previous ids per target. Without that evidence the exit does not count and the product is held.
+4. A hold (exit 1): look up what is live per target (`kit release reconcile` prints where), then
+   `bun run kit release reconcile --clear <run> --live "<target>=<id>"`. Never clear a hold without that lookup and
+   never roll back on top of the command's own restore.
+
 ## Steps
 
 1. Confirm the gate: `bun run kit gate deploy --strict --platform <pack> --json` on the commit to release, alone
@@ -52,35 +66,7 @@ before merging by hand. Source lives on the company forge (Forgejo by default); 
 (registry provenance through GitHub Actions, a package tap) works on the read-only GitHub push mirror: push the tag
 to the forge, wait until the mirror has it, never push to the mirror directly (skill `kit-forge`, "Mirrors").
 
-## Web (pack `web`; default hosting: Cloudflare Workers)
-
-In the server package: `bun run deploy:production`, preview with `bun run deploy:production --dry-run`
-(`scripts/deploy.ts`). It does, in order:
-
-1. Plans: deploys only the Workers whose inputs changed since the release their `/healthz` reports (`--all`: every
-   one; pending migrations deploy the API). A Worker it keeps goes on reporting its own older release.
-2. Builds the deployed Workers at the same time; their source maps (only theirs) upload in the background in one
-   request for the release (the shared uploader, `@kit/watch/bundle`), retried and verified, while the versions
-   upload. The first traffic move waits for them (at most 60 s). Maps that still fail are a warning (output,
-   `sourceMaps` in the deploy log, a watch warning of the release), wait in the pending queue (`watch sourcemaps
-   pending --flush`) and reach the owner through the host's hooks; never a failed release. Any other release
-   script uploads maps only with `watch sourcemaps upload <dir> --release R` (exit 0 with a warning on failure).
-3. With the API in the release: records a database restore point in `.kit/deploys/`, then applies pending migrations.
-4. All deployed Workers at once: uploads a version without traffic, then gives it a small share (10%).
-5. Polls health pinned to the new version, then observes (120 s with the API in the release, 45 s without):
-   health plus the watch error count of the release. It needs `WATCH_URL` and `WATCH_READ_TOKEN` on the deploying
-   machine; without them it decides on health alone and says so.
-6. Promotes to 100% (website and app after the API), or sends every Worker of the release back to its previous
-   version and exits `5`.
-7. Runs `scripts/smoke.ts`, then tags the commit `deploy-<stamp>`. The last line and the deploy log's `timings`
-   give the seconds of each phase (preparation, builds, source maps, rollout).
-
-Flags: `--all`, `--observe <s>`, `--max-errors <n>`, `--canary <pct>`, `--allow-dirty`.
-
-A product without such a script needs the same capabilities from its hosting provider, in the same order:
-a restore point before the migration; an uploaded version that gets no traffic; a small traffic share; one
-wait on health and error rate; promote or return to the previous version. Verify each from the provider's
-output. Undoing a migration loses data written since the restore point: stop and ask.
+Web release: `references/web-release.md`
 
 ## Service and Discord bot (packs `service`, `discord`; default: blue/green slots on the owner's server)
 
@@ -108,16 +94,8 @@ handoff. The release does not repeat device tests.
 
 ## Waiting (no session open)
 
-Native release scripts have a submit half that returns at once (`release.sh start`, `upload.ts --yes`) and a
-poll half that blocks with a deadline (`release.sh finish`, `play-status.ts`). Rule: `deploy.md` rule 3.
-
-1. Run the submit half and end your turn. External processing is not post-release monitoring. Never run the poll half inside an agent session, never write a poll
-   loop, never use a fixed sleep.
-2. In an autopilot run the poll half is the job's `verify.run` in `kit.config.ts`
-   (`verify: { run: "<the poll script>", timeoutS: <deadline> }`, `kit/core/autopilot/README.md`): the runner
-   executes it after the deploy gate, with no session open, and reports a failure as `verify_failed`.
-3. Outside an autopilot run a person starts the poll half and reads its exit code: `0` done, `5` failed or
-   timed out (the next session gets the output and fixes or reports it), `3` credentials.
+Native submit halves return at once; never poll inside a session (`deploy.md` rule 3). Steps and exit codes:
+`references/native-waiting.md`.
 
 ## On rollback
 

@@ -1,5 +1,8 @@
 # Standard: testing
 
+Part of `engineering.md` (section 3); rule numbers here stay for links, and `engineering.md` wins where
+the two differ.
+
 Owner rule. Applies to every product repo and to agents writing or changing tests. Plain `bun test` (or the
 package's own test command) is always valid; the gate only caches and orders the same commands. Why:
 `docs/GOALS.md` in the kit. The full procedure is the skill `kit-testing` (`.agents/skills/kit-testing/SKILL.md`).
@@ -50,8 +53,12 @@ package's own test command) is always valid; the gate only caches and orders the
    Why: a shared database forces serial tests and makes the suite several times slower.
    Check: `rg -n 'fileParallelism: *false'` returns nothing.
 
-9. Tests MUST NOT use fixed sleeps. They wait on a condition with a timeout.
-   Why: a fixed sleep is too long when things are fast and too short when they are slow.
+9. Tests MUST NOT use fixed sleeps. They wait on a condition with a timeout. Time a test reasons about (stall limits,
+   backoff, deadlines) comes from a fake clock, not from how fast the host runs. A per-test timeout guards against a
+   hang, not slowness: the kit's own suites run `bun test --timeout 60000`; speed is the gate's time budget, which does
+   not count measured host stall.
+   Why: a fixed sleep is too long when things are fast and too short when they are slow. 2026-12-17: 181 failures of
+   147 tests (median 36 ms) hit the 5 s default on a loaded build host and passed unchanged later.
    Check: `rg -n 'sleep\(' -g '*test*' -g '*spec*'` returns nothing.
 
 10. Before saying done or merging, the agent MUST run the changed user flow for real, end to end: the local
@@ -74,4 +81,5 @@ package's own test command) is always valid; the gate only caches and orders the
     record the candidate revision, device/configuration and successful gate or run receipt; report gaps.
 
 Not built yet in the kit core: an automatic retry and a tracked flaky list. The ios and android packs retry
-their smoke once and record a pass on retry in `flaky-tests.txt`.
+their unit suite and smoke at most once, in place, and record a pass on retry in `flaky-tests.txt`; a product
+wrapper never retries more than once.

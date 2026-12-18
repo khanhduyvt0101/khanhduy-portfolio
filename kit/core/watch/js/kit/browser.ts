@@ -2,7 +2,14 @@
  * Browser entry of the kit: `initKit` starts watch (page views, autocapture, errors, web vitals, replay when
  * enabled) from one typed config. Call it once from the client entry; it does nothing during SSR.
  */
-import { type BrowserOptions, type BrowserWatch, type Feedback, watch } from "@kit/watch/browser";
+import {
+  type BrowserOptions,
+  type BrowserWatch,
+  type Feedback,
+  type ReplayOptions,
+  type ReplayProfile,
+  watch,
+} from "@kit/watch/browser";
 import { type KitWatchConfig, resolveKitWatch } from "./config.ts";
 import {
   type ErrorContext,
@@ -13,31 +20,51 @@ import {
   scrubProps,
   trackWith,
 } from "./events.ts";
+import { WATCH_ID_HEADER, WATCH_SESSION_HEADER } from "./headers.ts";
 
-export type { BrowserOptions, BrowserWatch, Feedback, FeedbackKind } from "@kit/watch/browser";
+export type {
+  BrowserOptions,
+  BrowserWatch,
+  Feedback,
+  FeedbackKind,
+  ReplayOptions,
+  ReplayProfile,
+} from "@kit/watch/browser";
 export { captureException, reset } from "@kit/watch/browser";
 export type { KitWatchConfig } from "./config.ts";
 export type { CoreEvents, ErrorContext, Track } from "./events.ts";
+export { WATCH_ID_HEADER, WATCH_SESSION_HEADER } from "./headers.ts";
 
 export interface KitBrowserConfig extends KitWatchConfig {
   /**
-   * Origins of the production site (`https://example.com`). Nothing is sent from any other page origin (localhost,
+   * Origins of the production site (`https://example.com`; a browser extension lists its own
+   * `chrome-extension://<id>` / `moz-extension://<id>` origin, so its pages record and its content scripts, which run on
+   * the visited site's origin, never do). Nothing is sent from any other page origin (localhost,
    * previews), even with a production key and `environment: "production"`.
    */
   productionOrigins: readonly string[];
-  /** Extra SDK options (`replay`, `autocapture`, `beforeCapture`, `persistence`, ...). Kit fields win. */
+  /**
+   * Session replay (web only). Profile `open` (the fleet rule; also what `true` or a missing profile means: only
+   * passwords, one-time codes, card fields and `[data-watch-mask]` masked) or `{ profile: "mask-all" }` (text, inputs
+   * and images masked). `[data-watch-block]` (other people's content, uploads) is blocked in both.
+   */
+  replay?: boolean | (ReplayOptions & { profile?: ReplayProfile });
+  /** Extra SDK options (`autocapture`, `beforeCapture`, `persistence`, ...). Kit fields win. */
   sdk?: Partial<Omit<BrowserOptions, "key" | "host" | "release" | "environment" | "service" | "enabled">>;
 }
 
 let started: BrowserWatch | null = null;
 let devLog = false;
 
-/** Session replay, when a product turns it on, hides text, input values and images unless it says otherwise. */
-export const REPLAY_PRIVACY = {
-  maskAllInputs: true,
-  maskTextSelector: "*",
-  blockSelector: "img, picture, video, canvas, svg image",
-} as const;
+/**
+ * The replay options the SDK gets: a profile is always named (`open` unless the product names `mask-all`). The
+ * product's own selectors only add to the profile; the SDK keeps the `[data-watch-mask]` / `[data-watch-block]` markers.
+ */
+export function kitReplayOptions(replay: boolean | ReplayOptions | undefined): ReplayOptions | undefined {
+  if (!replay) return undefined;
+  const options = replay === true ? {} : replay;
+  return { ...options, profile: options.profile === "mask-all" ? "mask-all" : "open" };
+}
 
 /** Starts watch in the browser. Returns the client, or null when telemetry is off or there is no `window`. */
 export function initKit(config: KitBrowserConfig): BrowserWatch | null {
@@ -49,11 +76,15 @@ export function initKit(config: KitBrowserConfig): BrowserWatch | null {
   });
   devLog = resolved.devLog;
   if (!resolved.enabled) return null;
-  const replay = config.sdk?.replay;
+  const replay = kitReplayOptions(config.replay ?? config.sdk?.replay);
   watch.init({
-    respectDnt: true,
     ...config.sdk,
-    ...(replay ? { replay: { ...REPLAY_PRIVACY, ...(replay === true ? {} : replay) } } : {}),
+    // Always on, no consent prompt (tracking.md): GPC and Do Not Track are the self-serve opt-out, read before
+    // anything is stored; errors are still reported for an opted-out browser, without a stored id. Not overridable.
+    respectDnt: true,
+    respectGpc: true,
+    errorsIgnoreConsent: true,
+    replay: replay ?? false,
     key: resolved.key,
     host: resolved.host,
     release: resolved.release,
@@ -128,11 +159,29 @@ export const resetUser = (): void => started?.reset();
 export const captureHandled = (error: unknown, context: ErrorContext): void =>
   handledWith(state(), (e, tags) => void started?.captureException(e, { tags }))(error, context);
 
-/** Whether this browser sends analytics: false after the opt-out switch or with Do Not Track (true when off). */
+/** Whether this browser sends analytics: false after the opt-out switch or with GPC / Do Not Track (true when off). */
 export const isTrackingAllowed = (): boolean => !(started?.hasOptedOut() ?? false);
 
-/** The opt-out switch: `false` stops all analytics for this browser and remembers it; `true` resumes. */
+/**
+ * The opt-out switch: `false` stops analytics and replay for this browser, forgets its stored id and remembers the
+ * choice; `true` resumes (not while GPC or Do Not Track is on: the browser signal wins).
+ */
 export const setTrackingAllowed = (allowed: boolean): void => (allowed ? started?.optIn() : started?.optOut());
+
+/**
+ * Headers for every request to the product's own API (`x-watch-id`, `x-watch-session`): the API client spreads them
+ * in (`headers: { ...watchHeaders() }`), so the server labels that request's events and errors with this browser
+ * while nobody is signed in. Empty when telemetry is off or the browser opted out (GPC, Do Not Track, the switch).
+ */
+export function watchHeaders(): Record<string, string> {
+  if (!started || started.hasOptedOut()) return {};
+  const out: Record<string, string> = {};
+  const id = started.get_distinct_id();
+  const session = started.getSessionId();
+  if (id) out[WATCH_ID_HEADER] = id;
+  if (session) out[WATCH_SESSION_HEADER] = session;
+  return out;
+}
 
 /** Tests only: forget the started client. */
 export const resetKitForTests = (): void => {

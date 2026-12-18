@@ -1,3 +1,6 @@
+import type { GrowthEventFilter, GrowthSettings, Stage } from "../../config/src/autopilot.ts";
+
+export type { GrowthEventFilter, GrowthSettings, Stage };
 /**
  * Funnel by first-touch channel for the `growth` job (`kit context --job growth`): paged Watch SQL reads of the
  * window's visit and stage events, then people are grouped by the first channel they carried and counted per step.
@@ -5,30 +8,6 @@
  * product's own QA links (`TEST`), declared bot user agents, and link checkers that open a fresh campaign link in a
  * burst right after it is published (`LINK_CHECK_MS`). Rules: `docs/standards/tracking.md`.
  */
-
-/** Equality filters for one named growth event. All supplied fields must match. */
-interface GrowthEventFilter {
-  service?: string;
-  /** String-valued event properties. A scoped `source` is not used as a marketing channel. */
-  properties?: Record<string, string>;
-  /** String-valued properties of the resolved Watch person. Unknown persons do not match. */
-  personProperties?: Record<string, string>;
-}
-
-/** Steps after the visit, in order: `[label, events]`. A person reaches a step with any of its events. */
-export type Stage = [label: string, events: string[]];
-
-export interface GrowthSettings {
-  /** Production site URL; referrers from its own domain are not a channel. */
-  site?: string;
-  /** Events that count as a visit (default: the page view). */
-  visit?: string[];
-  /** Funnel steps after the visit (default: signed_up, checkout_started, purchase_completed). */
-  stages?: Stage[];
-  eventFilters?: Record<string, GrowthEventFilter>;
-  /** Window in days (default 28). */
-  days?: number;
-}
 
 export const DEFAULT_VISIT = ["$pageview"];
 export const DEFAULT_STAGES: Stage[] = [

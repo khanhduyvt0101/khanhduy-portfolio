@@ -20,17 +20,28 @@ release.
 1. Resource tiers: size `infra/host-resources/systemd/*.slice` with the owner (README there: measure first), one
    `prod-<product id>.slice` per product that runs production here. Branch, merge, `install.sh` on the host,
    `install.sh --check` clean.
-2. Host runner: `infra/host-runner/<host>.json` from the example (one entry per product), `install.sh --config ...`,
+2. Host runner: `infra/host-runner/<host>.json` from the example (one entry per product), `install.sh --config ... install`,
    `kit-fleet plan --all`, show the owner, `kit-fleet install --all`, enable each `kit-listen-<product>` once.
    Fleet lanes (many products on one host): `lanes` in the host config, `kit-fleet lanes install`, then per product
    `kit-fleet migrate <p> --shadow`, and `--cutover` once `autopilot fleet diff` is clean (old jobs paused 7 days,
    then `purge-old` deletes them; `--rollback` before that). Restart the agent host only via `kit-gateway-guard`.
+   Pinned runners (`standards/host-operations.md` rule 9): host tool `kit-release` installs each Kit revision once at
+   `/opt/kit/releases/<sha>`; `runner: "pinned"` on a product makes its jobs start through `kit-release exec --repo`
+   (pin = `kit.commit` of `.kit/manifest.json`, read at each start; exit 78 when missing or not installed), and
+   `lanes.kitSha` pins the fleet ticks. Install the pin before cutting a product over (`kit-release install --repo
+   <checkout>`, `kit-fleet install <p>` does it too); revert = change the pin after its running job drained.
+   Build machines get every installed revision from `kit-release peers` (git bundle, `sync --prune` there; timer
+   `kit-release-upkeep` every 10 min, prune daily with pins from `KIT_RELEASE_PINS` + the newest two); after a new
+   pin run `kit-release peers` at once, else an offloaded gate on a build machine exits 78 until the next tick.
 3. Report router: one host command every product names as its `command` sink (`kit-reporting`). It reads the message
    on stdin and `KIT_REPORT_PRODUCT`, `KIT_REPORT_JOB`, `KIT_REPORT_SEVERITY`; it sends at once only what the owner
    wants at once and queues the rest for the owner's summary. Its source lives in the platform repo `infra/`.
 4. Off-machine backups: one ship command in the platform repo `infra/` (store, verify checksum, prune local); each
    product's backup job ends with it (standard rule 7). The forge's nightly backup (`infra/forgejo`,
    `backup.ship`) uses the same command.
+   Data that must survive the host itself: `host/host-tools/vault-push` (every durable store hourly into an
+   append-only restic vault on another machine; inventory the stores first, `vault-push run --seed` once, then
+   `prove-append-only` and one timed `restore` per drill).
 5. Forge: the company's Forgejo from `infra/forgejo/` (skill `kit-forge`, `standards/forge.md`): `install.sh`,
    `install.sh --check` clean, uptime and backup monitors in watch, a restore drill passed.
 6. Hardening: the kit's `host-security` module (`kit/services/host-security/README.md`): `install --dry-run`, install in
@@ -82,8 +93,29 @@ release.
 Generic host logic (rule 12): build it in the kit (module verb, template, kit command) and install it from a kit
 checkout with the platform's values only; a company-only tool goes in the platform allowlist with its reason.
 
+Production never runs from a checkout or work dir: install code with `host-release install <id> --repo <git>
+--ref <sha>` (`/opt/<id>/releases/<sha>` + `current`), render units/scripts onto it with `host-release render`, PATH
+tools with `host-release link`; restart on the copy, keep the old unit until it restarted clean.
+`host-release paths` (in the host-tools `--check`) must list nothing.
+
 A product repo must not carry its own copy of a file another installer writes (a second source of one installed file
 drifts): delete the copy and point to the owner of the file.
+
+## Stalls (nothing stuck without an owner)
+
+Rules: `docs/standards/stalls.md`. Install the host tool `kit-stuck` (host-tools site config: watched locks with
+budgets, git roots, unit globs, agent host home, site probes such as a merge train's `stuck` verb, watch check-in,
+report-router commands). Add one scheduled lead agent job every 5 min whose pre-run script is `kit-stuck lead-gate`
+(no model turn while nothing is stuck), delivering to the local log; it acts on each item, then `kit-stuck ack`.
+A tool that ends with "a human must fix this" leaves a state file or a failed unit, never only an exit code. Prove
+an install with one injected stall per class you rely on (a quiet build job, an idle lock holder, an idle agent
+tool): each must show in `kit-stuck status` and be handled within its budget + 2 min.
+
+## Incidents and runbooks
+
+Postmortem format and when one is required: `references/postmortem.md`; runbook format (rollback, restore):
+`references/runbook.md`. Host runbooks: unit failing under its hardening `references/runbook-hardening-rollback.md`;
+production host down, serve from the spare machine `references/runbook-emergency-host.md`.
 
 ## Done when
 

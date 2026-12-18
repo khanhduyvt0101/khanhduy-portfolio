@@ -24,13 +24,13 @@ skill that holds the procedure; this page is the order and the map. `KIT` = a ch
    (hostname, how people reach it, where its backups go; skill `kit-forge`) or a GitHub org if the owner keeps GitHub,
    hosting account + deploy token, chat for reports, model account(s), which machines exist (skill `kit-hosts`), the
    default stack or a swap (`STACK.md`). Nothing below that needs a login, money or an account waits on the others.
-1. **Company repo.** `bun $KIT/core/cli/src/main.ts init platform --id <company> --name <Name> --domain <domain>
+1. **Company repo.** `bun $KIT/host/cli/src/main.ts init platform --id <company> --name <Name> --domain <domain>
    --company <company> --dir <dir> --json`, then `bun install`, `bun run kit doctor --json`. `init` leaves the tree
    uncommitted: make the first commit. Then the forge, before any product repo (skill `kit-forge`, "Set up";
    `standards/forge.md`): fill `infra/forgejo/forgejo.json`, install it on the company host, and push the company
    repo to it as its first repo. Keeping GitHub instead is a recorded swap (`STACK.md`, Git host).
 2. **Services.** Ask the owner which services they want; none is required and a product works without any
-   (`bun $KIT/core/cli/src/main.ts services list --json`: what each does, what it needs, is it installed and healthy).
+   (`bun $KIT/host/cli/src/main.ts services list --json`: what each does, what it needs, is it installed and healthy).
    In the company repo add the modules of the chosen ones, e.g. `bun run kit add modules watch-server cashbook-server
    feedback-server hub-server --json`, `bun install`, `bun run gate:full` (needs `python3` on the machine: the cashbook `cost-log`
    client is tested there; without it two cashbook tests fail). Each service's README has "Running locally" and the
