@@ -6,7 +6,7 @@ Why: in 14 days of fleet runs (2026-11-23..12-07) 33 % of failed runs were the m
 PATH, temp dir), 6 % a merge landing in the middle of a release, and release tools exited `1` for all of them, so
 the owner saw "deploy failed" for problems no code change could fix.
 
-1. **Preflight before the merge.** The runner runs `kit doctor release --job <id>` (core/cli
+1. **Preflight before the merge.** The runner runs `kit doctor release --job <id>` (host/cli
    `doctor-release.ts`) after the gate and before it merges a job that deploys. It checks, in seconds and
    without side effects: `HOME` and the temp dir are writable, free disk (`KIT_RELEASE_MIN_FREE_GB`, default 3), git
    accepts the checkout (no dubious ownership), the git identity, the git dir (objects, refs, worktrees) is writable
@@ -71,3 +71,58 @@ the owner saw "deploy failed" for problems no code change could fix.
    release script stay on the host (their output is shipped from there) and wait for headroom before they start;
    everything else offloads to the build queue while the host is busy. Test timeouts are sized for a loaded machine
    (no 5 s defaults on subprocess-heavy suites), never raised to hide a real hang.
+7. **`kit release` is the one release entry.** `bun run kit release run` (host/cli `release/frame.ts`) runs the
+   product's release under the same product release lock as the runner, in this order: plan -> proof -> lock ->
+   journal -> the release command -> verdict -> verify -> close. Levels: **T0** the pack's release (`deploy: true`),
+   **T1** the same with typed options (`release.with` in kit.config.ts, only keys a pack release reads), **T2** the
+   product's own command (`deploy.run` + `timeoutS` + `verify` + `reason`; `proof: "app"` when the command checks its
+   own receipt against the merged tree). A new product on a platform with a pack starts at T0/T1; T2 carries a `reason`.
+   - **Plan:** `kit release plan [--json]` prints level, command, proof source, lock and journal without side effects;
+     `kit release plan --check` (exit 5) runs in `gate fast` and `gate full` as step `kit:release-plan` (keyed by
+     kit.config.ts, the runner and the scripts the release names): a kit or config change that breaks the release
+     fails before the merge. `--strict` also fails on warnings (no `reason`, no `timeoutS`, no verify).
+   - **Proof binding:** a complete full-gate pass stands for the release only when tree, gate config, lockfile,
+     toolchain (`bun <v> <os>-<arch>` + host `KIT_TOOLCHAIN`) and Kit version match (host/cli `proof.ts`); else a
+     complete `kit gate full` runs first (its step cache keeps unchanged steps). A red gate exits 4 before anything
+     mutates; under the lock the frame checks again that HEAD and tree are the proven ones. Only the checkout's HEAD
+     is released. No tests run inside the release.
+   - **Journal before mutation:** one new row per attempt in the runner ledger (`releases`) before the command
+     starts, then the command's process group; it survives the runner's death. The command runs in its own process
+     group: a timeout stops the whole group before the verdict.
+   - **Result contract:** the command writes JSON (at most 64 KB) to `$KIT_RESULT` (`writeResult` in
+     `kit/core/rollout/src/release-result.ts`, self-contained; the CLI re-exports it); only the contract's fields
+     are kept in the journal and events. Exit 0 counts with `targets[].current` (or `receipt`) or `state: "noop"`; 3 with `human[]` and
+     no target moved; 4 with `state: "unchanged"` and every target `previous == current`; 5 with every target back on
+     `previous` (`restored`). Exit 1, any other code, a timeout, a signal, a missing file or evidence that does not
+     match is **unknown**: the product is put on **hold**, nothing is rolled back a second time and `kit release run`
+     exits 1. A verify failure after a counted 0 is a hold too (the command that switched traffic owns its restore).
+   - **Hold:** never expires by time. Every later `kit release run` refuses (exit 3) until `kit release reconcile
+     --clear <run> --live "<target>=<id> ..."` records what is live; clearing refuses while the release process or its
+     command group still runs and takes the release lock first. An open row whose writer is gone is a hold.
+   - **Events:** `release.start` / `release.end` to Watch (level, commit, outcome, targets, seconds per phase; the
+     frame's own seconds as `frame`) from a production runner only, like `autopilot.run`. Frame overhead target: 5 s.
+   - **What to deploy** is the difference from what is LIVE: `KIT_LAST_DEPLOYED` = the newest commit released from
+     this machine (journal rows closed as released, by `kit release` or a runner run), never the release checkout's
+     previous HEAD (an earlier run may have fast-forwarded it and shipped nothing). `from-main-checkout.sh` exports it as
+     `KIT_RELEASE_FROM` when it is on HEAD.
+   - **Autopilot runs** refuse every release of a product with an open hold (`human_needed`), and take the same
+     contract for a T2 command that carries `reason`: journal before the command, `KIT_RESULT`, the exit judged by the
+     table above (unknown or a failed verify = hold). Without `reason` a command keeps the older rule (exit 0 =
+     released): add `reason` and the result JSON together.
+   - Command environment: `KIT_PRODUCT`, `KIT_JOB`, `KIT_RUN_ID`, `KIT_COMMIT`, `KIT_REPO_DIR`, `KIT_RELEASE_HOLDER`,
+     `KIT_PROOF` (proof key, or `app`), `KIT_RESULT`, `KIT_LAST_DEPLOYED`. Stdout stays the command's own; run in the foreground.
+   Check: `bun run kit release plan --check` exits 0; `bun run kit release run --dry-run --json` shows
+   `data.proof.state` `reused` on a proven tree.
+
+8. **Production downtime tiers** (owner 12-18). `release.tier` in kit.config: **B** (default; web or no real users yet):
+   a few minutes down is acceptable, failures still roll back. **A** (products with real users: any product whose Watch
+   shows daily active users): user-visible downtime target 0, hard cap 60 s per change. The drop
+   may happen only right after the update, once the new version is fully built, staged and verified ready (the
+   command touches `$KIT_READY` at that point; never down while building or waiting), one drop per change, no repeated
+   restarts. `kit release run` enforces it: `release.rollbackCheck` (rollback tested) and `release.backup` (fresh
+   backup / PITR point) before anything moves (failure = exit 4, nothing released); one tier A change at a time across
+   the fleet (`<state>/locks/_tier-a.pid`, busy = 75); an outside probe of `verify.url` every second during the
+   command; a probe failing 30 s in a row stops the command and runs `release.rollback` once. Down > 60 s, a drop before
+   ready, a second drop or an automatic rollback is an incident: the product is held (`kit release reconcile`, root
+   fix before its next tier A change) and the report's `downtime` names it. Autopilot runner releases of a tier A
+   product apply the same checks (they need `deploy.reason`; the runner stops the command through `KIT_RELEASE_MARK`).

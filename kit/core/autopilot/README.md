@@ -88,7 +88,8 @@ autopilot: {
   `deploy: { run: "bash kit/core/autopilot/scripts/from-main-checkout.sh <release command>" }` (lock, clean + on main,
   fast-forward, `KIT_COMMIT` on it, install when the lockfile moved, `KIT_RELEASE_FROM` for partial deploys;
   `KIT_MAIN_CHECKOUT` when the main checkout is not the runner checkout).
-- `merge: "controller"` requires a gate and `deploy.run`. Kit opens the PR, then calls the product's controller under
+- `merge: "auto"` and `merge: "controller"` require a gate (no merge without `kit/gate-full` on the exact head, read
+  back from the forge; unreadable = held); `controller` also needs `deploy.run`. Kit opens the PR, then calls the product's controller under
   the release lock, without running `pr.merge`. The controller gets `KIT_PR_URL`, `KIT_PR_HEAD` (the exact gated PR
   head), and an empty `KIT_COMMIT`. It owns qualification, merge and release; on success its last stdout line must
   contain only the full merge SHA. Kit fetches the base, checks that the SHA is on it and matches the gated tree,

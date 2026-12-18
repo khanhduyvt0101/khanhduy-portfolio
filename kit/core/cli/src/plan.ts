@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { hashFile, readJson, subdirs } from "./fsx.ts";
+import { hashFile, readJson } from "./fsx.ts";
 import { git } from "./git.ts";
 import { type Kit, moduleFiles, SKILLS } from "./kitsource.ts";
+import { isLinked, packsDir } from "./lanes.ts";
 import { type ManagedItem, syncManaged } from "./managed.ts";
 import { type FileState, fileState, type Manifest } from "./manifest.ts";
-import { type Change, readReleaseNotes } from "./release-notes.ts";
+import { type Change, NOTES_DIR, noteVersions, readReleaseNotes } from "./release-notes.ts";
 import { KitError } from "./result.ts";
 import { compareVersions, versionsBetween } from "./semver.ts";
+import { linkedFiles } from "./thin.ts";
 
 /**
  * Who handles a change: `script` (done by --apply-pristine), `agent` (re-apply the intent by hand), `human`
@@ -81,8 +83,10 @@ function planFiles(root: string, manifest: Manifest, kit: Kit, modules: string[]
   for (const id of modules) {
     const installed = manifest.modules[id]?.files ?? {};
     const upstream = new Map<string, { hash: string; abs: string }>();
+    // thin vendoring: a linked module ships only stubs at its entry points (pristine copies go, customized ones to the
+    // agent)
     if (kit.modules.includes(id))
-      for (const file of moduleFiles(kit, id))
+      for (const file of isLinked(manifest.kit.vendor, id) ? linkedFiles(kit, id) : moduleFiles(kit, id))
         upstream.set(file.rel, { hash: hashFile(file.abs) ?? "", abs: file.abs });
     for (const path of [...new Set([...Object.keys(installed), ...upstream.keys()])].sort())
       files.push(planFile(root, id, path, installed[path], upstream.get(path)));
@@ -143,9 +147,15 @@ export function notesAt(kitRoot: string, commit: string, version: string): Set<s
   if (!/^[0-9a-f]{7,40}$/.test(commit) || !git(["cat-file", "-e", `${commit}^{commit}`], kitRoot).ok) return null;
   const dir = `releases/${version}`;
   const ids = new Set<string>();
-  const listed = git(["ls-tree", "-r", "--name-only", commit, "--", `${dir}/notes`, `${dir}/changes`], kitRoot);
-  for (const path of listed.out.split("\n"))
-    if (path.endsWith(".json")) ids.add(path.split("/").pop()?.slice(0, -5) ?? "");
+  // either layout at that commit: flat notes/ (lanes) or releases/<version>/
+  const listed = git(
+    ["ls-tree", "-r", "--name-only", commit, "--", `${dir}/notes`, `${dir}/changes`, NOTES_DIR],
+    kitRoot,
+  );
+  for (const path of listed.out.split("\n")) {
+    const id = path.endsWith(".json") ? (path.split("/").pop()?.slice(0, -5) ?? "") : "";
+    if (id && (!path.startsWith(`${NOTES_DIR}/`) || id.startsWith(`${version}-`))) ids.add(id);
+  }
   const legacy = git(["show", `${commit}:${dir}/changes.json`], kitRoot);
   if (legacy.ok) {
     try {
@@ -174,9 +184,9 @@ function patchNotesAt(kit: Kit, installed: Manifest["kit"], baseline: string): S
 /** Everything `kit update` needs to know, computed without writing anything. */
 export function buildPlan(root: string, manifest: Manifest, kit: Kit, replacedPlatforms: string[] = []): Plan {
   const from = manifest.kit.version;
-  const releases = versionsBetween(subdirs(join(kit.root, "releases")), from, kit.version);
+  const releases = versionsBetween(noteVersions(kit.root), from, kit.version);
   const required = Object.keys(manifest.platforms).flatMap((id) => {
-    const pack = join(kit.root, "platforms", id, "pack.json");
+    const pack = join(packsDir(kit.root), id, "pack.json");
     return existsSync(pack) ? (readJson<{ requires?: { modules?: string[] } }>(pack).requires?.modules ?? []) : [];
   });
   const base = manifest.kind === "platform" ? kit.platformModules : kit.baseModules;
@@ -193,7 +203,7 @@ export function buildPlan(root: string, manifest: Manifest, kit: Kit, replacedPl
   const line = `${from.split(".").slice(0, 2).join(".")}.0`;
   // installed from a patch tag of a line (naming.md rule 11): no notes directory of its own; the line's notes by commit
   const crossesLine = kit.version.split(".").slice(0, 2).join(".") !== line.slice(0, -2);
-  const patchTag = (kit.lineTag === true || crossesLine) && !existsSync(join(kit.root, "releases", from));
+  const patchTag = (kit.lineTag === true || crossesLine) && !noteVersions(kit.root).includes(from);
   const baseline = kit.patchNotesByCommit || patchTag ? line : from;
   let baselineNotes: Change[] | undefined;
   let known: Set<string> | null = null;
@@ -240,9 +250,8 @@ export function planData(plan: Plan): Record<string, unknown> {
       optional: byAction("optional"),
       notApplicable: byAction("not-applicable"),
     },
-    changes: plan.changes.map((c) =>
-      c.action === "not-applicable" ? { id: c.id, title: c.title, class: c.class, action: c.action, note: c.note } : c,
-    ),
+    // notes of modules and packs the repo does not have are only counted (summary.notApplicable), never listed
+    changes: plan.changes.filter((c) => c.action !== "not-applicable"),
     files: {
       counts: { pristine: count("pristine"), customized: count("customized"), deleted: count("deleted") },
       replace: paths("replace"),

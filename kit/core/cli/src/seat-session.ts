@@ -105,18 +105,13 @@ export function saveSession(origin: string, session: StoredSession | null, env: 
     return;
   }
   if (where.kind === "keychain") {
-    if (session)
-      seatDeps.run("security", [
-        "add-generic-password",
-        "-U",
-        "-s",
-        SERVICE,
-        "-a",
-        origin,
-        "-w",
-        JSON.stringify(session),
-      ]);
-    else seatDeps.run("security", ["delete-generic-password", "-s", SERVICE, "-a", origin]);
+    if (session) {
+      // The tokens go in on stdin (`security -i`, the value hex-encoded with -X), never on the command line where
+      // any local process could read them. `security -i` reads lines of at most ~4 KB.
+      const line = `add-generic-password -U -s "${SERVICE}" -a "${origin}" -X ${Buffer.from(JSON.stringify(session)).toString("hex")}\n`;
+      if (line.length > 3500) throw new Error("seat session too large for the macOS Keychain line (security -i)");
+      seatDeps.run("security", ["-i"], line);
+    } else seatDeps.run("security", ["delete-generic-password", "-s", SERVICE, "-a", origin]);
     return;
   }
   if (session)

@@ -1,14 +1,10 @@
----
-name: kit-stripe-catalog
-description: Use when a product keeps its Stripe catalog in Terraform. Plan, sandbox, live.
----
 
-# kit-stripe-catalog
+# Stripe catalog in Terraform (part of kit-billing)
 
 Keep a product's Stripe catalog (products, prices, coupons, entitlement features, billing meters, tax rates,
 portal configuration, webhook endpoints) as code with Stripe's official Terraform provider (`stripe/stripe`).
 Agents author the `.tf` files and the plan; they never operate the live account. Example files and the
-provider's verified behaviour: `references/terraform.md`.
+provider's verified behaviour: `terraform.md` (this folder).
 
 ## Pick one source of truth first
 

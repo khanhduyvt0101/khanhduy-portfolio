@@ -6,11 +6,13 @@ The contract every part of the kit is built against. If code and this file disag
 
 One git repository (the *upstream*) with what a company needs to run many products on many platforms with agents:
 
-- **core modules**: source every product carries unchanged by default (watch SDKs, cashbook client, feedback, MCP
-  tools, autopilot runner, gates, config presets, gradual rollout, service sign-in + read clients, the `kit` CLI).
-- **platform packs** (web, mac, ios, android, discord, service, mcp): a template plus its gate steps. `core/mcp` +
+- **modules** (lanes `core/` and `host/`, section 3): source every product carries unchanged by default (watch SDKs,
+  cashbook client, feedback, MCP tools, autopilot runner, gates, config presets, gradual rollout, service sign-in +
+  read clients, the `kit` CLI).
+- **platform packs** (`kit.json` `packs`: web, mac, ios, android, discord, service, mcp, windows, actor, connector,
+  browser-ext): a template plus its gate steps. `core/mcp` +
   pack `mcp`: the tools every product MCP server shares, stdio, one TypeScript codebase for macOS, Windows, Linux.
-- **templates**: product root (+ kit.json `productPlatforms` packs), platform repo; **skills**, **standards**; **releases**.
+- **templates**: product root (+ kit.json `productPlatforms` packs), platform repo; **skills**, **standards**; **notes**.
 - **services/{watch,feedback,cashbook,buildq}**: self-hosted services; optional platform modules `<name>-server`.
 
 Nothing is installed from a package registry: everything is copied into the product repo as source that agents may
@@ -19,10 +21,10 @@ when it is deterministic, repeated often and clearly cheaper than an agent doing
 templates, cached gates); the rest is a short skill or doc. Every command is optional: plain test runner and `git`.
 
 **No hosted CI.** Every check runs from code in the repo on the owner's own machines (section 7).
-**Technology-neutral core.** `core/cli`, `core/gates` and `core/config` depend on no vendor; packs implement the
+**Technology-neutral core.** `host/cli`, `host/gates` and `core/config` depend on no vendor; packs implement the
 stack the kit's authors run and a product may swap any layer. **Cross-OS.** macOS, Linux and Windows (Windows 11 ran
 the CLI, tests, gates and hooks). **Agent host.** Hermes Agent, Claude Code or Codex, for interactive work and the autopilot; the runner calls
-it through one generic command seam with ready drivers (`core/autopilot/README.md`), scheduled by the host or by OS
+it through one generic command seam with ready drivers (`host/autopilot/README.md`), scheduled by the host or by OS
 timers. What was really run and what was not: `STATUS.md`.
 
 ## 2. Repositories at a company
@@ -53,15 +55,43 @@ existing repo is adopted without renaming anything. The root `package.json` uses
 
 ## 3. Kit repository layout
 
-`core/<module>/` is copied to `<product>/kit/core/<module>/`; `skills/` to `.agents/skills/` (pseudo-module `skills`);
-`docs/` to `kit/core/docs/` (pseudo-module `docs`). `platforms/<id>/` holds `pack.json`, `template/<package key>/`,
-`AGENTS.md`, `README.md`. `templates/product|platform/` are the repo skeletons. `core/cli/schemas/` is the source of the JSON
-Schemas (root `schemas/` is a synced copy). `kit.json` holds the name (release tags are `<name>@<version>`), the
-version, `baseModules`, `platformModules` and the order of modules and packs. Modules are discovered from disk: `core/<dir>`
-is one module unless `kit.json` lists `<dir>/<sub>` ids; then each subdirectory is a module and files directly in
-`core/<dir>` form module `<dir>`. SDK code (`core/watch`, `core/cashbook`) is never reformatted; `UPSTREAM.json` records
-its state and `verify:vendored` compares. **Services.** `services/<name>/` is the self-hosted half of `core/<name>`
-(watch, cashbook, feedback): never in products; platform module `<name>-server` (`kit/services/<name>`, `module.json` gates). Optional modules are data: kit.json `installable` maps id -> `{from, to}` (services, platform `host-runner`, `host-resources`, `forgejo`). `extras/<id>/`: optional host tools no kit code, gate or job uses (installable only; a kit copy may ship without them).
+Four lanes plus flat notes:
+
+| Lane | Holds |
+|---|---|
+| `core/<module>/` | the SDKs products import (watch, feedback, feedback-native, cashbook client, attribution, support-chat, config, identity, service-read, mcp) |
+| `host/<module>/` | runner (`host/autopilot`), `kit` CLI (`host/cli`), gate engine (`host/gates`), rollout (`host/rollout`); host tools (`host/host-tools`, `host/hermes-fast-rotation`, `host/forge-ci`) and the repo skeletons (`host/templates/product|platform`) |
+| `services/<name>/` | self-hosted services (watch, hub, cashbook, buildq, feedback, support-chat, support-desk, host-security, webmail) |
+| `packs/<id>/` | platform packs: `pack.json`, `template/<package key>/`, `AGENTS.md`, `README.md` (no version of their own: a pack is the one in its kit version); beside them shared layers `packs/layers/<id>/` and channel adapters `packs/channels/<id>/` (section 10) |
+| `notes/<id>.json` | one note per change; the id starts with the version line (`0.2.0-<slug>`) |
+
+Every module, whatever its lane, is copied FLAT to `<product>/kit/core/<module>/`, so module code
+imports across lanes with flat paths (`../../config/src/index.ts`). Inside the kit those paths resolve through lane
+shims: a directory holding `SHIM.md` (`core/autopilot`, `core/cli`, `core/gates`, `core/rollout`, `host/config`,
+`host/feedback`, `host/cashbook`) carries one-line re-exports and the old entry points (`core/cli/src/main.ts`,
+`core/autopilot/src/main.ts`) that host tools and older kit CLIs call. A shim is never a module and never installed.
+`skills/` goes to `.agents/skills/` (pseudo-module `skills`); `docs/` to `kit/core/docs/` (pseudo-module `docs`).
+`host/cli/schemas/` is the source of the JSON Schemas (root `schemas/` is a synced copy). `kit.json` holds the name
+(release tags are `<name>@<version>`), the version, `baseModules`, `platformModules` and the order of modules and packs.
+Modules are discovered from disk: `core/<dir>` is one module unless `kit.json` lists `<dir>/<sub>` ids (then each
+subdirectory is a module and files directly in `core/<dir>` form module `<dir>`); a `host/<dir>` is a module only when
+`kit.json` `modules` lists it. The CLI reads both this layout and the older one (every module in `core/`, `platforms/`,
+root `templates/`, `releases/<version>/notes/`), so it updates from and to either. SDK code (`core/watch`,
+`core/cashbook`) is never reformatted; `UPSTREAM.json` records its state and `verify:vendored` compares.
+**Services.** `services/<name>/` is the self-hosted half of `core/<name>` (watch, cashbook, feedback): never in
+products; platform module `<name>-server` (`kit/services/<name>`, `module.json` gates); its installer copies modules in
+the flat layout too. Optional modules are data: kit.json `installable` maps id -> `{from, to}` (services, platform
+`host-runner`, `host-resources`, `forgejo`, `host-tools`, `channels` = the store channel adapters as `kit/packs/channels/` for a
+product's release command). Host tools: no kit code, gate or job uses them (installable
+only; a kit copy may ship without them).
+
+Thin vendoring (opt-in: `kit update --vendor sdk --apply-pristine`, `kit.vendor: "sdk"` in `.kit/manifest.json`): the
+modules in `LINKED_MODULES` (`host/cli/src/lanes.ts`: autopilot, cli, docs, skills) are not copied; their
+manifest entries stay with no files. The product's pinned revision on the host (`kit-release install --repo .`,
+`/opt/kit/releases/<sha>`) provides them: Kit files run through `bun kit/core/config/bin/kit.ts kit/core/<module>/<file>`
+(`kit-release exec --kit-path`, exit 78 when the pin is not installed, never another revision), the runner through
+`kit-fleet` (`runner: "pinned"` required), Kit docs and skills are read under `$KIT_HOME` (exported to agent sessions).
+No symlinks. `gates`, `rollout` and every SDK stay vendored.
 
 ## 4. Module classes
 
@@ -95,7 +125,7 @@ customized, missing = deleted. After an update it holds the hashes of the new ve
 customized. `product` may also carry `bundlePrefix` and `company` (needed to re-render tokens).
 `.kit/managed.json`: `{ "blocks": ["AGENTS.md", ".rgignore"], "json": { "package.json": ["scripts.gate:fast"] } }`.
 
-### `releases/<version>/notes/<id>.json`
+### `notes/<id>.json`
 ```json
 {
   "id": "0.2.0-flush-check-ins", "title": "Flush check-ins before the handler returns",
@@ -183,7 +213,7 @@ Hand-written source files stay under 500 lines. Kit scripts are quiet. Knowledge
 
 ## 10. Platform pack contract
 
-`platforms/<id>/pack.json` (schema `pack.schema.json`), shown with made-up values:
+`packs/<id>/pack.json` (schema `pack.schema.json`), shown with made-up values:
 
 ```json
 {
@@ -203,7 +233,7 @@ Hand-written source files stay under 500 lines. Kit scripts are quiet. Knowledge
 }
 ```
 
-- `packages.<key>.default` is where `platforms/<id>/template/<key>/` is installed; every key is installed. `{key}`
+- `packages.<key>.default` is where `packs/<id>/template/<key>/` is installed; every key is installed. `{key}`
   in a step resolves to the manifest path. The pack `AGENTS.md` is copied into a package whose template has none.
 - `detect`: `kit adopt` takes the pack as present when a file matches `files` and, if given, holds `contains`.
 - A step is `{ id, run, cwd?, inputs?, outputs?, host?, timeoutSec?, after?, fallback? }`. Pack step ids get
@@ -211,9 +241,31 @@ Hand-written source files stay under 500 lines. Kit scripts are quiet. Knowledge
   affected-only selection; without them a step always runs, except in `deploy` for steps `full` passed on the same
   tree. `outputs`: paths a build step produces; a hit needs all present. `{changed}`: changed files.
 - `host` is one capability or a list (the machine needs all): `simulator`, `xcode`, `signing`, `android-emulator`,
-  `windows`, `docker`. `gates.deploy` holds build and plan steps only: no tests, no device matrix. No lint steps.
+  `windows`, `linux`, `docker`, `wine` (x86_64 Linux that builds and runs Windows apps without Windows: Xvfb +
+  `makemsix`; the windows pack fetches a pinned Wine), `flatpak` (Linux that builds Flatpaks: flatpak-builder with a
+  working bubblewrap sandbox, or Docker), `chrome` (a full Chrome or Chromium that loads extensions, not the headless
+  shell; `CHROME_PATH`). `gates.deploy` holds build and plan steps only: no tests, no device matrix. No lint steps.
 - `human[]`: what only a person can do, as capability and outcome: no external command, click path or price (the
-  reader checks the tool's current docs). `verify`, when present, is a script shipped in the repo.
+  reader checks the tool's current docs). `verify`, when present, is a script shipped in the repo that exits 0 once
+  the item is done; give one wherever a check exists.
+- `extends` (optional): a shared layer `packs/layers/<layer>/` (`layer.json` + `template/`), laid into the package
+  after the pack's own template, so a file in both is the pack's. A string for a one-package pack, else
+  `{ "<key>": "<layer>" }`. Layers today: `bun-service` (service, discord), `swift-app` (ios, mac), `kotlin-desktop` (windows, linux). A file shared by
+  two packs moves into a layer; no byte-identical file twice under `packs/` (test). New layer only when a second
+  pack needs the same files.
+- `requires.packs` (optional): `<pack>` or `<pack>:<key>` that must be installed first (a thin client on the web
+  pack's server: `web:server`). `kit add platform` refuses without it; doctor reports `pack-requires-missing`.
+- `channels[]` (optional): where a release goes (store, marketplace, host): `{ id, adapter, artifact?, money?,
+  requires?, credentials?, human?, checklist? }`. `adapter` names `packs/channels/<adapter>/adapter.json` `{ id,
+  title, rollback, run }`; `rollback` is the class an agent plans with: `pointer` (move back, minutes), `republish`
+  (old code, higher version), `rereview` (a new store review, days). `run` takes `<publish|status|rollback> --channel
+  <id> --dir <product> [--json]`, prints the CLI output shape and exits 0 done, 3 a human must act, 4 waiting
+  (review), 5 failed. `credentials[]` `{ env, kind, expiresDays? }` are publish keys, kept apart from `wire.env`
+  (they never ship in the artifact); `expiresDays` feeds the credential-expiry warning. `requires`: store
+  conditions such as `public-source`, `gh-provenance`. Adapter `manual` (stores with a UI-only publish): `publish`
+  and `rollback` print `checklist` plus the named `human` items and exit 3; `status` runs those items' `verify`
+  and exits 0 only when every item passes. An adapter is built only for a real pilot app.
+- `kit doctor` validates each pack copy (`.kit/packs/<id>/pack.json`) against the schema (`pack-invalid`).
 - Template tokens, replaced at install in file contents and in file and directory names: `__PRODUCT_ID__` (fleet
   id), `__PRODUCT_NAME__` (display name, may contain spaces), `__PLATFORM_NAME__` (name + ` platform` unless it ends so),
   `__PRODUCT_IDENT__` (id without hyphens), `__PRODUCT_MODULE__` (PascalCase identifier), `__SCOPE__` (workspace

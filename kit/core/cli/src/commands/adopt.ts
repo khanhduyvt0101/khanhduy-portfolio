@@ -6,6 +6,7 @@ import type { Ctx } from "../ctx.ts";
 import { copyFile, hashFile, readText, tryReadJson, walk, writeText } from "../fsx.ts";
 import { packCopyPath } from "../install.ts";
 import { type Kit, loadPack, moduleFiles, type Pack, PSEUDO_MODULES, resolveKit } from "../kitsource.ts";
+import { packsDir } from "../lanes.ts";
 import { findRoot, ID_PATTERN, loadManifest, MANIFEST_PATH, type Manifest, saveManifest } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
 import {
@@ -180,8 +181,8 @@ export async function adopt(ctx: Ctx): Promise<Result> {
       continue;
     }
     detected.push(packId);
-    manifest.platforms[packId] = { version: pack.version, paths };
-    if (!ctx.dryRun) copyFile(join(kit.root, "platforms", packId, "pack.json"), join(root, packCopyPath(packId)));
+    manifest.platforms[packId] = { version: kit.version, paths };
+    if (!ctx.dryRun) copyFile(join(packsDir(kit.root), packId, "pack.json"), join(root, packCopyPath(packId)));
     stepDeviations(root, pack, manifest.platforms[packId]?.paths ?? {}, deviations);
   }
   // Workspace packages no pack covers stay the product's own: their checks go into kit.config.ts gates.

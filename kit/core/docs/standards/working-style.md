@@ -1,5 +1,8 @@
 # Standard: working style
 
+Part of `engineering.md` (section 7 (rules 21-25)); rule numbers here stay for links, and `engineering.md` wins where
+the two differ.
+
 Applies to every agent working in a product or platform repo, interactive or in an autopilot run: when to act and
 when to ask, how to finish, clean up and report, and how to record lessons so the next run is faster. Unattended
 runs add `autopilot.md`; messages from unattended jobs follow `reporting.md`.

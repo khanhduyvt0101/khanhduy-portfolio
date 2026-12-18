@@ -21,9 +21,11 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { KitConfig } from "../../../config/src/index.ts";
+import { productKitCommand, runningPin } from "../../../gates/src/pin.ts";
 import { resolveRepo } from "../forge/index.ts";
 import { CLI_MAIN } from "../forge/open.ts";
 import type { Finding } from "./doctor.ts";
+import { pathFindings } from "./doctor-host.ts";
 
 export interface ReleaseCheckOptions {
   root: string;
@@ -321,7 +323,10 @@ export function releaseChecks(o: ReleaseCheckOptions): Finding[] {
   const jobs = deployJobs(o.config, o.job);
   if (o.job && !jobs.length) warn("release-job", `job ${o.job} does not deploy (no deploy in kit.config.ts)`);
   for (const job of jobs) {
-    const needs = job.run ? commandNeeds(job.run) : { tools: ["bun"], scripts: [] };
+    // the command as the release frame runs it: runner/CLI Kit files mapped into the pin (thin vendoring)
+    const pin = runningPin();
+    const run = job.run && pin ? productKitCommand(job.run, pin, o.root) : job.run;
+    const needs = run ? commandNeeds(run) : { tools: ["bun"], scripts: [] };
     const tools = [...new Set(["git", "bun", ...needs.tools, ...job.requires.tools])];
     const missing = tools.filter(
       (t) => !(t.includes("/") ? existsSync(isAbsolute(t) ? t : resolve(o.root, t)) : onPath(t, env.PATH)),
@@ -359,6 +364,8 @@ export function releaseChecks(o: ReleaseCheckOptions): Finding[] {
       "release-lock",
       `stale release lock ${lock} is not writable by this user (the next release cannot take it over)`,
     );
+  // cli.md 13: PATH commands from git checkouts, backup copies on PATH (warnings).
+  f.push(...pathFindings(env.PATH));
   return f;
 }
 

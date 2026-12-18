@@ -8,8 +8,12 @@ import { isObj, scrubUrl, uuidv7, VERSION, type Dict } from "../core/util.js"
 import { consoleCrumbs, describeEl, domCrumbs, fetchCrumbs, globalHandlers, navigationCrumbs, onNavigate, xhrCrumbs } from "./instrument.js"
 
 export type ReplayOptions = {
+  /** privacy profile. "open" (default): only passwords, one-time codes, card fields and [data-watch-mask] are
+   * masked. "mask-all": every text, input value and image/media element is masked. [data-watch-mask] / [data-watch-block]
+   * markers work in both; `maskTextSelector`, `blockSelector`, `maskInputSelector` only add to the profile (tighten). */
+  profile?: ReplayProfile
   sampleRate?: number; maskTextSelector?: string; blockSelector?: string
-  /** mask every input value (default false: only passwords, one-time codes, card fields and [data-watch-mask] inputs) */
+  /** mask every input value (always true in the "mask-all" profile) */
   maskAllInputs?: boolean
   /** extra CSS selector whose inputs are masked in addition to the sensitive defaults */
   maskInputSelector?: string
@@ -17,6 +21,8 @@ export type ReplayOptions = {
   customEvents?: { tag: string; payload: unknown }[] | (() => { tag: string; payload: unknown }[])
   [k: string]: unknown
 }
+/** session replay privacy profiles (see ReplayOptions.profile) */
+export type ReplayProfile = "mask-all" | "open"
 /** web vitals (docs/HEATMAPS.md, appendix): one `$web_vitals` event per page view, sampled per page view */
 export type WebVitalsOptions = { /** share of page views measured, 0..1 (default 1) */ sampleRate?: number }
 /** heatmaps (docs/HEATMAPS.md): clicks, rage clicks, dead clicks as `$$heatmap` events */
@@ -66,7 +72,11 @@ export type BrowserOptions = CoreOptions & {
   breadcrumbs?: false | { console?: boolean; fetch?: boolean; xhr?: boolean; history?: boolean; dom?: boolean }
   sessionIdleTimeoutSeconds?: number
   optOutByDefault?: boolean
+  /** browser Do Not Track (navigator.doNotTrack = "1") counts as opted out (default false) */
   respectDnt?: boolean
+  /** Global Privacy Control (navigator.globalPrivacyControl = true) counts as opted out (default true). A privacy
+   * signal wins over a stored opt-in and is checked before anything is stored: no id, cookie or replay. */
+  respectGpc?: boolean
   errorsIgnoreConsent?: boolean
   replay?: boolean | ReplayOptions
   /** Core Web Vitals (LCP, INP, CLS, FCP, TTFB with attribution) as one `$web_vitals` event per page view; default on.
@@ -132,16 +142,23 @@ function cookieDomain(): string {
 
 class Store {
   private mem = new Map<string, string>()
-  private domain = ""
-  constructor(private kind: NonNullable<BrowserOptions["persistence"]>, crossSub: boolean) {
-    if (hasDom && kind.includes("cookie") && crossSub) this.domain = tryIt(cookieDomain, "")
+  private domain: string | undefined
+  constructor(readonly kind: NonNullable<BrowserOptions["persistence"]>, private crossSub: boolean) {}
+  /** the cookie domain is probed (a cookie write) only when a cookie is really written, never on reads */
+  private cookieDomain(): string {
+    if (this.domain === undefined) this.domain = hasDom && this.crossSub ? tryIt(cookieDomain, "") : ""
+    return this.domain
   }
-  private ls(): Storage | null {
+  private ls(write = true): Storage | null {
     if (this.kind === "memory" || this.kind === "cookie") return null
-    return tryIt(() => { const s = this.kind === "sessionStorage" ? sessionStorage : localStorage; s.setItem("wt_t", "1"); s.removeItem("wt_t"); return s }, null)
+    return tryIt(() => {
+      const s = this.kind === "sessionStorage" ? sessionStorage : localStorage
+      if (write) { s.setItem("wt_t", "1"); s.removeItem("wt_t") }
+      return s
+    }, null)
   }
   get(k: string): string | null {
-    const s = this.ls()
+    const s = this.ls(false)
     const v = s ? tryIt(() => s.getItem(k), null) : this.mem.get(k) ?? null
     if (v != null || !this.kind.includes("cookie") || !hasDom) return v
     const m = tryIt(() => document.cookie.match(new RegExp(`(?:^|; )${k}=([^;]*)`)), null)
@@ -155,11 +172,13 @@ class Store {
     if (this.kind.includes("cookie") && hasDom) tryIt(() => {
       const c = v == null ? "" : encodeURIComponent(cookieValue ?? v)
       const exp = v == null ? "Thu, 01 Jan 1970 00:00:00 GMT" : new Date(Date.now() + 365 * DAY).toUTCString()
-      document.cookie = `${k}=${c};expires=${exp};path=/;SameSite=Lax${this.domain ? `;domain=.${this.domain}` : ""}${location.protocol === "https:" ? ";Secure" : ""}`
+      const d = this.cookieDomain()
+      document.cookie = `${k}=${c};expires=${exp};path=/;SameSite=Lax${d ? `;domain=.${d}` : ""}${location.protocol === "https:" ? ";Secure" : ""}`
     })
   }
   session(k: string, v?: string): string | null {
-    const s = tryIt(() => sessionStorage, null)
+    // memory mode touches no browser storage at all, session keys included
+    const s = this.kind === "memory" ? null : tryIt(() => sessionStorage, null)
     if (v === undefined) return s ? tryIt(() => s.getItem(k), null) : this.mem.get("s:" + k) ?? null
     if (s) tryIt(() => s.setItem(k, v))
     else this.mem.set("s:" + k, v)
@@ -230,6 +249,10 @@ export class BrowserWatch implements ModuleHost {
   globalScope = new Scope()
   private stack: Scope[] = []
   private store!: Store
+  /** the configured persistence; `store` is a memory store while this browser is opted out */
+  private persist!: Store
+  /** this page's opt-out ("0") / opt-in ("1") call, authoritative for this page even if storing it failed */
+  private choice?: "0" | "1"
   private st!: State
   private ckey = ""
   private sessionProps: Dict = {}
@@ -253,7 +276,9 @@ export class BrowserWatch implements ModuleHost {
     try {
       this.opts = opts
       this.ckey = `wt_${(opts.key || "nokey").replace(/[^\w-]/g, "").slice(0, 32)}`
-      this.store = new Store(opts.persistence ?? "localStorage+cookie", opts.crossSubdomainCookie !== false)
+      this.persist = new Store(opts.persistence ?? "localStorage+cookie", opts.crossSubdomainCookie !== false)
+      // GPC / DNT / a stored opt-out are read before anything is written: an opted-out browser keeps its id in memory
+      this.store = this.hasOptedOut() ? new Store("memory", false) : this.persist
       this.st = this.load()
       this.nativeFetch = hasDom && typeof fetch === "function" ? fetch.bind(g) : undefined
       const base = ingestUrl(opts.host)
@@ -332,6 +357,8 @@ export class BrowserWatch implements ModuleHost {
     return out
   }
   private save() {
+    // another tab may have opted this browser out since this page started: never store the id again
+    if (this.store === this.persist && this.hasOptedOut()) this.store = new Store("memory", false)
     const { d, v, u, s } = this.st
     this.store.set(this.ckey, JSON.stringify(this.st), JSON.stringify({ d, v, u, s }))
   }
@@ -501,24 +528,47 @@ export class BrowserWatch implements ModuleHost {
 
   // ---------------------------------------------------------------- consent
   private consentKey() { return this.ckey + "_consent" }
+  /** a browser privacy signal is on: Global Privacy Control (unless respectGpc is false) or Do Not Track (respectDnt) */
+  privacySignal(): boolean {
+    if (!hasDom) return false
+    const nav = navigator as Navigator & { globalPrivacyControl?: boolean }
+    if (this.opts.respectGpc !== false && nav.globalPrivacyControl === true) return true
+    return !!this.opts.respectDnt && (nav.doNotTrack === "1" || (g as unknown as Dict).doNotTrack === "1")
+  }
   hasOptedOut(): boolean {
-    if (!this.store) return false
-    const c = this.store.get(this.consentKey())
+    if (!this.persist) return false
+    if (this.privacySignal()) return true
+    // this page's own choice wins (a storage write that failed must not undo an opt-out)
+    if (this.choice !== undefined) return this.choice === "0"
+    const c = this.persist.get(this.consentKey())
     if (c === "1") return false
     if (c === "0") return true
-    return !!this.opts.optOutByDefault || (!!this.opts.respectDnt && hasDom && (navigator.doNotTrack === "1" || (g as unknown as Dict).doNotTrack === "1"))
+    return !!this.opts.optOutByDefault
   }
   optOut() {
-    if (!this.store) return
-    this.store.set(this.consentKey(), "0")
+    if (!this.persist) return
+    this.choice = "0"
     this.replay?.stop()
     this.replay = undefined
     for (const m of this.modules) tryIt(() => m.stop())
     this.modules = []
+    // nothing collected before the switch leaves after it (errors excepted)
+    const t = this.client?.transport
+    if (t) { t.q = t.q.filter((e) => e.item.type === "error"); t.replay = [] }
+    // under a browser signal nothing was stored and nothing is written now
+    if (this.store !== this.persist) return
+    this.persist.set(this.consentKey(), "0")
+    // forget the stored id and session: this page continues with a fresh id kept in memory only
+    this.persist.set(this.ckey, null)
+    tryIt(() => sessionStorage.removeItem(this.ckey + "_w"))
+    this.store = new Store("memory", false)
+    this.reset(true)
   }
   optIn() {
-    if (!this.store) return
-    this.store.set(this.consentKey(), "1")
+    if (!this.persist || this.privacySignal()) return
+    this.choice = "1"
+    this.persist.set(this.consentKey(), "1")
+    if (this.store !== this.persist) { this.store = this.persist; this.save() }
     this.capture("$opt_in")
     this.maybeReplay()
     if (hasDom && !this.modules.length) this.lazyModules()

@@ -28,6 +28,8 @@ export interface Finding {
     packages: { name: string; from: string; to: string; type: string; severity: string; id: string }[];
     more: number;
     capped?: boolean;
+    /** no package with a fix: the image is older than the weekly rebuild age (`images.ts`) */
+    rebuild?: true;
   };
   /** Kept out of the digest (another line already says it, e.g. the host part lists every image package). */
   quiet?: boolean;
@@ -90,11 +92,11 @@ export function writeReport(stateDir: string, product: string, r: SecurityReport
   const md = [
     `# Security scan ${new Date(r.at).toISOString()} (${product})`,
     "",
-    "Values are never shown. `patch` and `image fix` lines are the only changes this job applies itself; `fixed` lines were already put back by the host.",
+    "Values are never shown. `patch`, `image fix` and `image rebuild` lines are the only changes this job applies itself; `fixed` lines were already put back by the host.",
     "",
     ...r.findings.flatMap((f) => {
       const fix = f.image && !f.image.capped;
-      const head = `- [${f.kind}${f.patch ? (f.patch.minor ? " patch minor" : " patch") : ""}${fix ? " fix" : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${oneLine(f.text)}`;
+      const head = `- [${f.kind}${f.patch ? (f.patch.minor ? " patch minor" : " patch") : ""}${fix ? (f.image?.rebuild ? " rebuild" : " fix") : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${oneLine(f.text)}`;
       if (!f.image) return [head];
       return [
         head,

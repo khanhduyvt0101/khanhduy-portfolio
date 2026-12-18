@@ -33,9 +33,11 @@ export interface Service extends Declared {
 }
 
 const VERBS = ["install", "check", "uninstall"] as const;
-type Verb = (typeof VERBS)[number];
+/** Installer verbs a service has only when kit.json `verbs` lists them (a service with stores of its own). */
+const ALL_VERBS = [...VERBS, "backup", "restore-drill"] as const;
+type Verb = (typeof ALL_VERBS)[number];
 const USAGE =
-  "usage: kit services list | install <name> | check <name> | uninstall <name> [--purge] [-- <installer args>]";
+  "usage: kit services list | install <name> | check <name> | uninstall <name> [--purge] | backup <name> | restore-drill <name> [-- <installer args>]";
 
 /** `--dir`, else the nearest repo under the kit or kit checkout, else this CLI's own kit. */
 function servicesRoot(args: Args): string {
@@ -118,11 +120,11 @@ export async function services(ctx: Ctx, run: Runner = spawn): Promise<Result> {
     );
     return ok({ services: rows }, human.join("\n"), ["kit services install <name>"]);
   }
-  if (!VERBS.includes(sub as Verb) || !name) throw new KitError(USAGE);
+  if (!(ALL_VERBS as readonly string[]).includes(sub ?? "") || !name) throw new KitError(USAGE);
   const verb = sub as Verb;
   const service = all.find((s) => s.name === name);
   if (!service) throw new KitError(`unknown service "${name}" (known: ${all.map((s) => s.name).join(", ")})`);
-  if (!(service.verbs ?? VERBS).includes(verb))
+  if (!(service.verbs ?? (VERBS as readonly string[])).includes(verb))
     throw new KitError(`${name} has no ${verb} (its installer: ${(service.verbs ?? []).join(", ")})`);
   if (!service.script)
     return actionRequired(`module ${service.module} is not in this repo`, { service: name }, [
@@ -137,7 +139,7 @@ export async function services(ctx: Ctx, run: Runner = spawn): Promise<Result> {
     );
   const argv = [
     service.script,
-    ...(verb === "check" ? ["--check"] : verb === "uninstall" ? ["uninstall"] : []),
+    ...(verb === "check" ? ["--check"] : [verb]),
     ...(verb === "uninstall" && bool(ctx.args, "purge") ? ["--purge"] : []),
     ...ctx.args.rest,
   ];

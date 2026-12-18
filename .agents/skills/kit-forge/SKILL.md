@@ -24,7 +24,7 @@ to processes through the secret store's run command or a git credential, never o
    forge is not production: it runs in `work.slice` with a memory cap.
 3. In the company repo: copy `infra/forgejo/forgejo.example.json` to `forgejo.json` and fill it in (README
    "Files"). Put `python3 -B infra/forgejo/test_forgejo.py` into the company repo's gate. Branch, gate, merge.
-4. On the host from the main checkout: `sudo infra/forgejo/install.sh`, then `infra/forgejo/install.sh --check`
+4. On the host from the main checkout: `sudo infra/forgejo/install.sh install`, then `infra/forgejo/install.sh --check`
    until it prints `forgejo: no drift` (it fails while `backup.ship` or `watch.project` is empty: fix, do not skip).
    Point the tunnel or proxy at `127.0.0.1:<http_port>`; let `/api/healthz` bypass the access layer.
 5. Accounts: create the org (named in `forgejo.json`), its team `automation` with write on all repos (and allowed to
@@ -81,10 +81,10 @@ A release that must appear on GitHub pushes to the forge and waits until the mir
   (`forge-protection`) when it is missing; `bun run kit forge repo protection --json` shows what is required.
 - Merge by hand on a protected repo: `bun run kit gate full` on the pushed head (posts the status), or `kit forge pr
   merge` (publishes the recorded verdict; with none, runs `kit gate full` there when the checkout is cleanly at the
-  head, `--no-gate` to skip); read it with `kit forge status get <sha> --context kit/gate-full`; a tagger or release
+  head; `--no-gate` skips only that run: the merge still needs `kit/gate-full` success on the head); read it with `kit forge status get <sha> --context kit/gate-full`; a tagger or release
   script calls `kit forge status require <sha>` (exit 5 unless `kit/gate-full` is success on that commit). A refusal for a
   missing/red required status is error `status-checks-missing` (exit 5), never a merge-style problem.
-- No forge CI runners (standard rule 6). The optional template is `extras/forge-ci/gate.yml` in the kit repo.
+- No forge CI runners (standard rule 6). The optional template is `host/forge-ci/gate.yml` in the kit repo.
 
 ## Pitfalls
 

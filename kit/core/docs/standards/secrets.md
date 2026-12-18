@@ -62,8 +62,9 @@ apps (inventory, expiry, rotation, how they reach the signing host): skill `kit-
 
 ## Secret scanning
 
-- `kit gate full` scans every commit the change adds with gitleaks and fails on a finding (`gates.md`, Security
-  check); old commits never fail a gate.
+- The pre-commit hook (kit lefthook preset) scans the staged changes with the same pinned gitleaks and stops the commit
+  on a finding (`gates/src/security/precommit.ts`; no scanner on the machine = a warning). `kit gate full` scans every
+  commit the change adds again and fails on a finding (`gates.md`, Security check); old commits never fail a gate.
 - The daily `security` job (kind default: 05:MM UTC, the minute is the product's own so a host's scans never start together) scans new commits and agent session logs (`KIT_SECURITY_LOG_DIRS`): a value in git whose
   sha256 matches a live secret of the host (`KIT_SECURITY_SECRET_HASHES`, written by the host-security module) is a
   live leak. With `KIT_SECURITY_ROTATE` set (the module's `install.sh rotate leaks`), a leaked secret that has a

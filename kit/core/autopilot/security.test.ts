@@ -523,6 +523,49 @@ describe("daily precheck", () => {
     ).toBe(0);
     expect(digestLines(stateDir, "acme", 0).join("")).not.toContain("buildkit");
   });
+
+  test("weekly rebuild: an old image of this product with no fix line opens the agent once per build", async () => {
+    const { s, stateDir } = product();
+    const report = join(scratch(), "vulns.json");
+    const t0 = 1_800_000_000_000;
+    const day = 86400_000;
+    const write = (built: number) =>
+      writeFileSync(
+        report,
+        JSON.stringify({
+          at: t0,
+          hits: [{ where: "acme/web:2", name: "x", version: "1", type: "apk", id: "C", severity: "High", fixed: "2" }],
+          images: [
+            { ref: "acme/api:1", owners: ["acme"], services: ["acme/api"], built: new Date(built).toISOString() },
+            { ref: "acme/web:2", owners: ["acme"], services: ["acme/web"], built: new Date(built).toISOString() },
+            { ref: "acme/db:3", owners: ["acme"], services: ["acme/db"], built: new Date(t0 - day).toISOString() },
+            { ref: "moby/buildkit:1", owners: [], services: ["b"], built: new Date(built).toISOString() },
+          ],
+        }),
+      );
+    const env = {
+      KIT_SECURITY_BIN: binDir(),
+      KIT_HOST_ENV: "/dev/null",
+      KIT_SECURITY_VULNS_REPORT: report,
+      KIT_SECURITY_HOST_OWNER: "acme",
+    };
+    write(t0 - 9 * day);
+    const r = await securityPrecheck(s, env, { run: fakeRun({}), now: t0 });
+    expect(r.code).toBe(0);
+    expect(r.line).toContain("1 image fix(es), 1 image rebuild(s)");
+    const md = readFileSync(join(stateDir, "security", "acme", "report.md"), "utf8");
+    // the old image without a fix: rebuild; the one with a fix: only its fix line; young and unowned images: nothing
+    expect(md).toContain("[image rebuild new] image acme/api:1 (acme/api): built 9 days ago, weekly rebuild due");
+    expect(md).not.toContain("acme/web:2 (acme/web): built");
+    expect(md).not.toContain("acme/db:3");
+    expect(md).not.toContain("buildkit:1 (b): built");
+    // off by host setting
+    const { s: s2 } = product();
+    expect(
+      (await securityPrecheck(s2, { ...env, KIT_SECURITY_IMAGE_MAX_AGE_DAYS: "0" }, { run: fakeRun({}), now: t0 }))
+        .line,
+    ).not.toContain("rebuild");
+  });
 });
 
 test("fixed-time kind defaults start at a minute of the product's own; an own schedule is kept", async () => {

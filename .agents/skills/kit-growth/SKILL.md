@@ -10,7 +10,7 @@ Help people find the product through channels measured to the sale, and stop the
 
 ## Order of turning it on
 
-1. **Measure.** First touch (UTM, referrer) kept to sign-up and purchase (skill `kit-tracking`); search numbers
+1. **Measure.** First touch (UTM, referrer) kept to sign-up and purchase (skill `kit-attribution`); search numbers
    collected into watch by a script (`data-ownership.md`). Without it no channel can be judged.
 2. **Search.** Search console and webmaster tools verified, sitemap submitted, `llms.txt` published; the `blog`
    job on 2-3 runs a week. It picks one task per run: the keyword queue `docs/seo/keywords.json` first (refresh

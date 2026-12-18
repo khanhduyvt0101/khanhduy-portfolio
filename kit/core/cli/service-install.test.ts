@@ -3,6 +3,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -104,7 +105,7 @@ function world(spec: ServiceSpec = SPEC, config: SiteConfig = { bun: "/usr/local
   };
   const root = join(dir, "root");
   const options: Options = { specFile: join(dir, "kit/services/acme/deploy/service.json"), config, root, sys };
-  const go = (verb: "install" | "check" | "uninstall", purge = false) => {
+  const go = (verb: "install" | "check" | "uninstall" | "backup" | "restore-drill", purge = false) => {
     calls.length = 0;
     logs.length = 0;
     return serviceInstaller(verb, options, { purge });
@@ -122,7 +123,9 @@ describe("service installer", () => {
     expect(unit).toContain('Environment="ACME_PORT=3999"\nEnvironment="ACME_DATA=/var/lib/kit-acme"');
     expect(unit).toContain("EnvironmentFile=/etc/kit-acme/env\nExecStart=/usr/local/bin/bun src/main.ts\n");
     expect(unit).toContain("WorkingDirectory=/opt/kit-acme/app/services/acme\n");
-    expect(unit).toContain("ProtectSystem=strict\nProtectHome=yes\nReadWritePaths=/var/lib/kit-acme\n");
+    expect(unit).toContain("ProtectSystem=strict\nProtectHome=yes\n");
+    expect(unit).toContain("CapabilityBoundingSet=\nAmbientCapabilities=\n");
+    expect(unit).toContain("ReadWritePaths=\nReadWritePaths=/var/lib/kit-acme\n");
     expect(w.read("etc/systemd/system/kit-acme.slice")).toContain("[Slice]\nMemoryMax=256M\n");
     // the app is the service plus core in the kit's own layout; local data and env files stay behind
     expect(existsSync(join(w.root, "opt/kit-acme/app/core/lib/x.ts"))).toBe(true);
@@ -244,7 +247,12 @@ describe("service installer", () => {
       render: false,
       config: { port: 4200, host: "10.0.0.5" },
     });
-    expect(() => parseCli(["--spec", spec, "--config", join(w.dir, "none.json")], {})).toThrow(/no site config/);
+    expect(() => parseCli(["--spec", spec, "install", "--config", join(w.dir, "none.json")], {})).toThrow(
+      /no site config/,
+    );
+    // no verb, even with a config: the usage, nothing installed (cli.md 14)
+    expect(() => parseCli(["--spec", spec], {})).toThrow(/usage/);
+    expect(() => parseCli(["--spec", spec, "--config", spec], {})).toThrow(/usage/);
     expect(() => parseCli(["--spec", spec, "--force"], {})).toThrow(/usage/);
   });
 
@@ -412,5 +420,92 @@ describe("service installer", () => {
     expect(await w.go("uninstall", true)).toBe(SERVICE_EXIT.ok);
     expect(existsSync(join(w.root, own.slice(1)))).toBe(false);
     expect(readdirSync(join(w.root, "Users/ana/Library/LaunchAgents"))).toEqual([]);
+  });
+
+  test("backup and restore-drill hand the spec's backup block to vault-push with the service's paths", async () => {
+    const w = world(
+      { ...SPEC, backup: { sqlite: ["{data}/*.db"], files: ["{data}"] } },
+      {
+        bun: "/b/bun",
+        dataDir: "/srv/acme",
+        vars: { region: "eu" },
+      },
+    );
+    w.options.configFile = "/site/acme.site.json";
+    expect(await w.go("backup")).toBe(SERVICE_EXIT.ok);
+    expect(w.calls).toEqual([
+      `vault-push backup acme --spec ${w.options.specFile} --site /site/acme.site.json --set region=eu --set bun=/usr/local/bin/bun --set data=/srv/acme --set etc=/etc/kit-acme --set app=/opt/kit-acme/app --set base=kit-acme`,
+    ]);
+    expect(await w.go("restore-drill")).toBe(SERVICE_EXIT.ok);
+    expect(w.calls).toEqual(["vault-push restore-drill acme"]);
+    expect(await world().go("backup")).toBe(SERVICE_EXIT.usage); // no block, no site vault
+    const site = world(SPEC, { vault: { files: ["/x"] } });
+    expect(await site.go("backup")).toBe(SERVICE_EXIT.ok);
+    const missing = world({ ...SPEC, backup: { files: ["{data}"] } });
+    missing.options.sys = { ...missing.options.sys, run: () => ({ code: 127 }) };
+    expect(await missing.go("backup")).toBe(SERVICE_EXIT.usage);
+    expect(missing.logs.at(-1)).toContain("needs the vault-push host tool");
+    expect(parseCli(["backup", "--spec", w.options.specFile], {}).verb).toBe("backup");
+    expect(parseCli(["restore-drill", "--spec", w.options.specFile], {}).verb).toBe("restore-drill");
+  });
+  test("--check compares against the installed Kit commit, not the checkout: a moved checkout is no drift", async () => {
+    const w = world();
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    let head = A;
+    const kit = join(w.dir, "kit");
+    const base = w.options.sys.run;
+    let archives = 0;
+    w.options.sys = {
+      ...w.options.sys,
+      run(argv, opts) {
+        if (argv[0] === "git" && argv[3] === "rev-parse") return { code: 0, out: `${kit}\n${head}\n` };
+        if (argv[0] === "git" && argv[3] === "archive") {
+          archives++;
+          return { code: 128 }; // the checkout does not have the commit
+        }
+        return base(argv, opts);
+      },
+    };
+    expect(await w.go("install")).toBe(SERVICE_EXIT.ok);
+    expect(JSON.parse(w.read("opt/kit-acme/app/.kit-app.json")).commit).toBe(A);
+    // the installed revision as kit-release keeps it, then the checkout follows main to B with an unrelated change
+    const releases = join(w.dir, "releases");
+    cpSync(kit, join(releases, A), { recursive: true });
+    writeFileSync(join(releases, A, "KIT_RELEASE.json"), JSON.stringify({ sha: A }));
+    writeFileSync(join(kit, "core/lib/x.ts"), "export const x = 2;\n");
+    head = B;
+    const prev = process.env.KIT_RELEASE_ROOT;
+    process.env.KIT_RELEASE_ROOT = releases;
+    try {
+      expect(await w.go("check")).toBe(SERVICE_EXIT.ok);
+      expect(w.logs).toEqual([
+        `acme: installed Kit ${A.slice(0, 12)}, checkout at ${B.slice(0, 12)}: checked against the installed one`,
+        "acme: no drift, healthy (http://127.0.0.1:3999/health)",
+      ]);
+      expect(archives).toBe(0);
+      // an edited installed copy still differs from its own commit's tree
+      writeFileSync(join(w.root, "opt/kit-acme/app/.kit-app.json"), JSON.stringify({ hash: "edited", commit: A }));
+      expect(await w.go("check")).toBe(SERVICE_EXIT.drift);
+      expect(w.logs).toContain("differs: /opt/kit-acme/app (source changed)");
+      // a commit neither kit-release nor the checkout has: drift, said plainly
+      rmSync(join(releases, A), { recursive: true });
+      expect(await w.go("check")).toBe(SERVICE_EXIT.drift);
+      expect(w.logs).toEqual([
+        `differs: /opt/kit-acme/app (installed from Kit ${A.slice(0, 12)}, a commit this checkout lacks)`,
+      ]);
+      expect(archives).toBe(1);
+      // installing B moves the pin; the same code from another commit only rewrites the marker (no restart)
+      expect(await w.go("install")).toBe(SERVICE_EXIT.ok);
+      expect(JSON.parse(w.read("opt/kit-acme/app/.kit-app.json")).commit).toBe(B);
+      head = A;
+      writeFileSync(join(kit, "core/lib/x.ts"), "export const x = 2;\n");
+      expect(await w.go("install")).toBe(SERVICE_EXIT.ok);
+      expect(w.calls.some((c) => /restart|start kit/.test(c))).toBe(false);
+      expect(JSON.parse(w.read("opt/kit-acme/app/.kit-app.json")).commit).toBe(A);
+    } finally {
+      if (prev === undefined) delete process.env.KIT_RELEASE_ROOT;
+      else process.env.KIT_RELEASE_ROOT = prev;
+    }
   });
 });

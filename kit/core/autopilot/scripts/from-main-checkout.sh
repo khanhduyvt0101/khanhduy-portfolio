@@ -13,8 +13,11 @@
 #   4. fetches origin, fast-forwards to origin/<branch>, and refuses (exit 4) when $KIT_COMMIT (the run's merge commit,
 #      set by the runner) is not on it;
 #   5. runs `bun install --frozen-lockfile` when bun.lock or a package.json moved;
-#   6. exports KIT_RELEASE_FROM (the checkout's commit before the fast-forward: diff it to deploy only what changed) and
-#      execs the command there. Its exit code is the result.
+#   6. exports KIT_RELEASE_FROM = what is live: $KIT_LAST_DEPLOYED (the last released commit from the runner ledger /
+#      `kit release` journal) when it is on HEAD, else the checkout's commit before the fast-forward (an earlier run may
+#      have fast-forwarded the checkout and shipped nothing: diffing from there deploys nothing); then execs the
+#      command there. Its exit code is the result.
+# Under `kit release` ($KIT_RESULT set) every refusal above exits 4 with an `unchanged` result (release-contract rule 7).
 # Env: KIT_COMMIT (required), KIT_MAIN_BRANCH (default main), HEAVY (optional command prefix for installs and the command,
 # e.g. `heavy build`).
 set -euo pipefail
@@ -22,6 +25,16 @@ set -euo pipefail
 : "${KIT_COMMIT:?KIT_COMMIT not set (the autopilot runner sets it to the merge commit of the run)}"
 BRANCH="${KIT_MAIN_BRANCH:-main}"
 say() { echo "from-main-checkout: $*" >&2; }
+# refuse <exit> <why>: nothing was released. Under `kit release` ($KIT_RESULT set) that is the contract's exit 4 with
+# the evidence (`unchanged`, no target touched); outside it the old exit code stays.
+refuse() {
+  say "$2"
+  if [ -n "${KIT_RESULT:-}" ]; then
+    printf '{"state":"unchanged","targets":[],"note":"from-main-checkout refused: %s"}\n' "$(printf '%s' "$2" | tr -d '"\\' | cut -c1-200)" >"$KIT_RESULT"
+    exit 4
+  fi
+  exit "$1"
+}
 
 MAIN="${KIT_MAIN_CHECKOUT:-}"
 if [ -z "$MAIN" ]; then
@@ -29,7 +42,7 @@ if [ -z "$MAIN" ]; then
 fi
 [ -n "$MAIN" ] || MAIN="${KIT_REPO_DIR:-}"
 [ -n "$MAIN" ] || MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-git -C "$MAIN" rev-parse --git-dir >/dev/null 2>&1 || { say "$MAIN is not a git checkout"; exit 3; }
+git -C "$MAIN" rev-parse --git-dir >/dev/null 2>&1 || refuse 3 "$MAIN is not a git checkout"
 
 LOCK="${KIT_RELEASE_LOCK:-$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir)/release.lock}"
 exec 9>>"$LOCK"
@@ -37,23 +50,33 @@ WAIT_S="${KIT_RELEASE_LOCK_WAIT_S:-3600}"
 # flock(2) on fd 9: the lock belongs to the open file, so it holds until this script and the command it execs exit.
 # macOS has no flock(1); perl's flock takes the same lock on the inherited fd.
 if command -v flock >/dev/null 2>&1; then
-  flock -w "$WAIT_S" 9 || { say "release lock $LOCK is busy"; exit 3; }
+  flock -w "$WAIT_S" 9 || refuse 3 "release lock $LOCK is busy"
 else
   perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; my $end = time + $ARGV[0];
     until (flock($f, LOCK_EX | LOCK_NB)) { exit 1 if time >= $end; select(undef, undef, undef, 0.2) }' "$WAIT_S" ||
-    { say "release lock $LOCK is busy"; exit 3; }
+    refuse 3 "release lock $LOCK is busy"
 fi
 
 cd "$MAIN"
-[ "$(git symbolic-ref -q --short HEAD || true)" = "$BRANCH" ] || { say "$MAIN is not on $BRANCH"; exit 3; }
-[ -z "$(git status --porcelain --untracked-files=no)" ] || { say "$MAIN has uncommitted changes"; exit 3; }
+[ "$(git symbolic-ref -q --short HEAD || true)" = "$BRANCH" ] || refuse 3 "$MAIN is not on $BRANCH"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || refuse 3 "$MAIN has uncommitted changes"
 git fetch -q origin "$BRANCH"
 OLD="$(git rev-parse HEAD)"
-git merge -q --ff-only "origin/$BRANCH" || { say "$MAIN cannot fast-forward to origin/$BRANCH"; exit 3; }
-git merge-base --is-ancestor "$KIT_COMMIT" HEAD || { say "merge commit $KIT_COMMIT is not on origin/$BRANCH"; exit 4; }
+git merge -q --ff-only "origin/$BRANCH" || refuse 3 "$MAIN cannot fast-forward to origin/$BRANCH"
+git merge-base --is-ancestor "$KIT_COMMIT" HEAD || refuse 4 "merge commit $KIT_COMMIT is not on origin/$BRANCH"
 if ! git diff --quiet "$OLD" HEAD -- bun.lock package.json 'packages/*/package.json' 2>/dev/null; then
   ${HEAVY:-} bun install --frozen-lockfile >/dev/null
 fi
-say "$MAIN at $(git rev-parse --short HEAD) (was $(git rev-parse --short "$OLD"))"
-export KIT_RELEASE_FROM="$OLD"
+FROM="$OLD"
+if [ -n "${KIT_LAST_DEPLOYED:-}" ]; then
+  if git merge-base --is-ancestor "$KIT_LAST_DEPLOYED" HEAD 2>/dev/null; then
+    FROM="$(git rev-parse "$KIT_LAST_DEPLOYED")"
+  else
+    say "last deployed $KIT_LAST_DEPLOYED is not on HEAD: diffing from the checkout's previous HEAD"
+  fi
+fi
+say "$MAIN at $(git rev-parse --short HEAD) (was $(git rev-parse --short "$OLD"), live $(git rev-parse --short "$FROM"))"
+export KIT_RELEASE_FROM="$FROM"
+# the product command never runs under the dispatcher's Kit pin (a vendored rollout CLI would refuse it)
+unset KIT_PIN KIT_HOME
 exec ${HEAVY:-} "$@"

@@ -238,6 +238,10 @@ export async function reportRun(
   return { ...report, lane: ledger.reports(r.product, now, true).some((x) => x.id === r.run_id) ? "held" : "sent" };
 }
 
+function runCost(r: RunRecord): string {
+  return r.cost_known || r.cost_usd ? `$${r.cost_usd.toFixed(2)}` : "$? (cost unknown)";
+}
+
 /** Write the local report and enqueue its notification without waiting for any sink. */
 export function stageRunReport(
   ledger: Ledger,
@@ -252,7 +256,7 @@ export function stageRunReport(
   const localSeverity = waitsForOwner(r) ? "needs you" : r.status === "ok" || r.status === "skipped" ? "ok" : "failed";
   const text = end?.text ?? compose(s, r, severity ?? localSeverity);
   if (r.status !== "skipped") {
-    const facts = `${r.status} / ${r.outcome} · ${r.turns} turns · $${r.cost_usd.toFixed(2)} · ${JSON.stringify(r.phases)}`;
+    const facts = `${r.status} / ${r.outcome} · ${r.turns} turns · ${runCost(r)} · ${JSON.stringify(r.phases)}`;
     // the chat line is shortened; the run file keeps the agent's summary and ask whole
     const whole = [r.summary && `summary: ${r.summary}`, r.action && `action: ${r.action}`].filter(Boolean).join("\n");
     // the one redaction step before anything of the run is stored (standard `security.md` rule 8)
@@ -440,9 +444,13 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
   // markers for another run: none of them is a run of its own (a marker counted every handed-on failure twice)
   const runs = listed.filter((r) => (r.ended_at ?? 0) > since && r.kind !== "decision" && !r.run_id.includes("."));
   // an ad-hoc PR has its owner; a closed run's PR was landed or closed with a reason
-  // a held change waits for nobody: the follow-up closes it (security.md rule 19); it is listed under `held` only
+  // Only owner holds wait for review. The follow-up closes other holds (security.md rule 19).
   const prs = runs.filter(
-    (r) => r.outcome === "pr_open" && r.kind !== "adhoc" && !closed.has(r.run_id) && !/^held\b/.test(r.detail),
+    (r) =>
+      r.outcome === "pr_open" &&
+      r.kind !== "adhoc" &&
+      !closed.has(r.run_id) &&
+      (waitsForOwner(r) || !/^held\b/.test(r.detail)),
   );
   const shipped = runs.filter((r) => ["merged", "released"].includes(r.outcome) && !classify(r));
   const repeats = ledger.reports(p, since - s.report.dedupeWindowH * 3600_000).filter((x) => x.repeats > 0);
@@ -475,7 +483,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     );
   // the decision layer (standard `security.md`): changes from outsiders' input it held on their PR, with the reason
   const held = runs
-    .filter((r) => r.detail.startsWith("held: decision deny"))
+    .filter((r) => !waitsForOwner(r) && r.detail.startsWith("held: decision deny"))
     .map((r) => `${r.job} ${one(r.detail.replace(/^held: decision deny \w+: /, ""), 70)}`);
   // held PRs the follow-up closed since (rule 19): one count, no person was asked
   const heldClosed = listed.filter(
@@ -567,9 +575,7 @@ export async function digest(ledger: Ledger, s: Settings, io: ReportIo = {}): Pr
     ledger.addReport({ ...row, text: "", sent_at: now, repeats: 0 });
     return { sent: false, text: "" };
   }
-  const all = runs.map(
-    (r) => `${r.run_id} ${r.job} ${r.status}/${r.outcome} $${r.cost_usd.toFixed(2)} ${r.pr_url ?? ""}`,
-  );
+  const all = runs.map((r) => `${r.run_id} ${r.job} ${r.status}/${r.outcome} ${runCost(r)} ${r.pr_url ?? ""}`);
   writeAtomic(file, `${text}\n\n${all.join("\n")}\n(total $${cost.toFixed(2)})\n`);
   await post(ledger, s, { ...row, sent_at: null, repeats: 0 }, io);
   return { sent: true, text };

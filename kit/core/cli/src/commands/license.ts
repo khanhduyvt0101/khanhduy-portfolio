@@ -4,6 +4,7 @@ import { type Args, bool, str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
 import { readText, writeText } from "../fsx.ts";
 import { selfKitRoot } from "../kitsource.ts";
+import { kitPath } from "../lanes.ts";
 import { checkLicense, LICENSE_EXIT, type LicenseConfig, licenseFailure, licenseFor, licenseOk } from "../license.ts";
 import { extractBlocks, replaceBlock } from "../managed.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
@@ -31,7 +32,7 @@ export function licenseAt(args: Args): { root: string; config: LicenseConfig | n
 
 const BLOCK = "license";
 const SKILLS = ["kit-bootstrap", "kit-update", "kit-adopt", "kit-add-platform", "kit-autopilot-setup", "idea-research"];
-/** Where a configured kit checkout carries the notice: what agents and people read first, and every entry skill. */
+/** Where a configured kit checkout carries the notice: what agents and people read first, and every entry skill (flat paths, lanes.ts kitPath). */
 export const NOTICE_FILES = [
   "AGENTS.md",
   "CLAUDE.md",
@@ -69,7 +70,9 @@ type Place = { file: string; state: "ok" | "written" | "stale" | "absent" };
 /** Checks (and with `write`, writes) the notice block of every place in a kit checkout. */
 export function syncNotices(root: string, config: LicenseConfig, write: boolean): Place[] {
   const notice = config.notice.split("\n");
-  return NOTICE_FILES.map((file): Place => {
+  return NOTICE_FILES.map((flat): Place => {
+    // named and written where it sits in this checkout (lanes.ts)
+    const file = kitPath(root, flat);
     const text = readText(join(root, file));
     if (text === null) return { file, state: "absent" };
     const first = `${file.startsWith("skills/") ? "**Step 0.** " : ""}${notice[0] ?? ""}`;

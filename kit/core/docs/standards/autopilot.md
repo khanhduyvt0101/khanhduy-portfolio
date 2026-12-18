@@ -104,10 +104,12 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
 12. Merge policy: routine coding jobs auto-merge on a green gate. Wire web, API, bot and service jobs to the
     product’s release command (`deploy.run`) so they automatically release the merged SHA; `deploy: true` only
     builds and plans. Auto-merge native fixes without submitting a build. Store apps and direct-download macOS
-    batch merged work and publish only through the scheduled `release` job (`kit-release`). Keep `merge: "pr"`
-    for work that needs owner review, including money, pricing, `custom` and `kit-update`.
+    batch merged work and publish only through the scheduled `release` job (`kit-release`). `merge: "pr"` (the
+    default of `custom` and `kit-update`) leaves the PR for a later step. Changes matching `autopilot.review.pricing`
+    always wait for the owner to review and merge (`needs: owner(money)`, rule 17). Other sensitive paths follow
+    the second-check policy in `security.md` rule 4.
     Use `merge: "controller"` when the product's release command must qualify the gated PR head before merging.
-    Follow the controller handoff contract in `core/autopilot/README.md`; Kit does not merge in this mode.
+    Follow the controller handoff contract in `host/autopilot/README.md`; Kit does not merge in this mode.
     Every production deploy path that can disconnect a bot must enforce the advance-notice gate in `kit-deploy`,
     including deploys triggered by bugfix or urgent jobs. The product's release command owns the check, not the
     agent's prompt. Once notice and normal gates pass, the autopilot proceeds without another approval.
@@ -138,8 +140,10 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     content change waits on no device lane) within the run's time left minus landing (push, merge, deploy, verify;
     at least 10 min); no verdict by then (remote lanes still queued) = the change waits on its PR, `skipped` /
     `gate_queue`, resumed by `autopilot retry` (30 min, 6 h), never a killed run. `PAUSED` is checked again
-    before PR, merge and deploy; `autopilot.dailyBudgetUsd` caps a product's spend per 24 h (`over_budget`, the
-    owner hears it once). Agent output, details and summaries are scrubbed of credential shapes. `autopilot status`
+    before PR, merge and deploy; `autopilot.dailyBudgetUsd` caps a product's spend per 24 h (default 5 USD, `over_budget`, the
+    owner hears it once). The run event lists the time limit and any turn and USD limits passed to the driver.
+    When no session reports a cost, the event and run report show unknown. Only reported costs count toward the cap.
+    Agent output, details and summaries are scrubbed of credential shapes. `autopilot status`
     says why each job did or did not run (last outcome, skips included). Every run ends by recording 0 to 3
     lessons in its branch (`working-style.md` rule 21).
     Why (12-15): owner decisions: approvals were asked for green fixes; one bug per run left the rest for days.
@@ -156,7 +160,7 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
     Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
 
-17. Self-handling: the owner is asked ONLY for extra spending (`needs: owner(money)`: a purchase, a paid plan or
+17. Self-handling: the owner is asked only for pricing changes or extra spending (`needs: owner(money)`: a purchase, a paid plan or
     service, a budget raise, a paid listing or ad). He approves nothing else: outreach mail and DMs, public posts,
     drafts, listings and logins are decided by the job against its quality gate and sent (`outreach-send`). The other
     tags below parse but are agent work: the follow-up job takes them, and a step no agent can pass (his own passkey
@@ -242,5 +246,20 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     Why: ~180 scheduler jobs raced for 6 leases (83 busy skips in 14 days), each read Watch on its own, and every job
     added a monitor; one admission point fixes the races and keeps every product's history in the same ledger.
     Check: `bun test kit/core/autopilot/fleet.test.ts`; `autopilot fleet diff` is clean before a lane leaves shadow.
+20. Freezes (a migration, a cut-over, an incident) pause only through the host runner, never the scheduler's own
+    pause, a bare `PAUSED` file or a hand-disabled timer: `kit-fleet pause <product> [lane|job...] --until <date>
+    --why <text>` (scheduler jobs or fleet flags, and their Watch monitors off in the same step) and `kit-fleet pause
+    --sync --until <date> --why <text>` (the fleet's Kit sync: flag + its timers off; its installer keeps them off,
+    its timer runs sync nothing, a hand sync passes `--frozen-ok`). Thaw with `kit-fleet resume` of the same
+    target. Freeze only what collides with the work: the lanes and jobs that write the repos being changed; keep
+    monitoring, backups, security scans, digests and support running. Every pause has a `--until` (the date its
+    work should end) and a `--why` naming the resume condition; the operator also writes it in the work's status
+    log (who, what, since, resume condition). Owner requests that arrive for a paused job are kept in its queue or
+    issue and run after the resume. Before freezing a product, check its release lock: never pause in the middle
+    of its release. Daily `kit-fleet paused --check` (`kit-fleet-paused.timer`) fails when a pause has no
+    `--until` or outlived it: resume it, or pause again with a new date and reason.
+    Why: a pause behind Watch's back shows as `missed` on every slot, a timer turned off by hand comes back with
+    the next install, and a pause nobody records outlives its wave.
+    Check: `kit-fleet paused` lists every pause with its record; `bun test test/fleet-lanes.test.ts`.
 
 One model account works. Heavy use: skill `kit-agent-host`.

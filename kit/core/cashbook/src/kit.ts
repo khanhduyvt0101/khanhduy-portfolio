@@ -112,6 +112,11 @@ export interface RevenueEntry {
   id: string;
   /** Gross amount the customer paid (or got back), in minor units of `currency` (cents). */
   amountMinor: number;
+  /**
+   * The exact amount in millionths of the major unit, when it is not a whole minor unit (a pay-per-event run of
+   * $0.003 = 3000). The server sums it exactly; `amountMinor` is then its rounding, kept for older servers.
+   */
+  amountMicros?: number;
   /** ISO 4217 code, any case (`usd`, `VND`). The original currency: the server converts. */
   currency: string;
   /** Payment provider or store, a lowercase slug (`stripe`, `revenuecat`, `app-store`). */
@@ -377,6 +382,8 @@ export function createCashbook(config: CashbookConfig, runtime: CashbookRuntime 
       const currency = entry.currency.trim().toUpperCase();
       if (!entry.id || !SLUG.test(entry.vendor) || !/^[A-Z]{3}$/.test(currency) || Number.isNaN(occurredAt.getTime()))
         throw new Error("revenue entry needs id, a vendor slug, a 3-letter currency and a valid occurredAt");
+      if (entry.amountMicros !== undefined && (!Number.isSafeInteger(entry.amountMicros) || entry.amountMicros < 0))
+        throw new Error("revenue amountMicros must be a non-negative integer (millionths of the major unit)");
       if (!Number.isSafeInteger(entry.amountMinor) || entry.amountMinor < 0)
         throw new Error("revenue amountMinor must be a non-negative integer (minor units); a refund sets refund: true");
       const refund = entry.refund === true;
@@ -389,6 +396,7 @@ export function createCashbook(config: CashbookConfig, runtime: CashbookRuntime 
         env: wireEnvironment(config.environment),
         vendor: entry.vendor,
         amount_minor: entry.amountMinor,
+        ...(entry.amountMicros !== undefined ? { amount_micros: entry.amountMicros } : {}),
         currency,
         occurred_at: occurredAt.toISOString(),
         refund,

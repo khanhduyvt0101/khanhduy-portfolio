@@ -1,0 +1,4 @@
+# Supply chain (docs/standards/app-security.md rows 31-32): a version must be 3 days old before bun installs it
+# (259200 s, the same hold as the daily CVE job; that job excludes only the exact approved fix).
+[install]
+minimumReleaseAge = 259200

@@ -19,7 +19,13 @@ not confusing, looks finished. The owner reviews by looking, so the work is judg
      no `dark:` overrides, `gap` not `space-*`); a library's stock UI when it has one (auth card, store badges);
      registry components (shadcn or another registry) install into the `components.json` `ui` directory, one
      subfolder per other registry, and stay as published; your own components go elsewhere;
+   - new web apps with accounts: the upstream Better Auth UI blocks (shadcn registry) for sign-in, sign-up and
+     account screens; never copy another product's auth screens;
    - SwiftUI / Compose: current system components and the platform's own patterns first.
+   shadcn components stay product-owned (no shared UI package, no private registry). The kit owns only the token
+   contract: the `theme.css` variable names (`--background`, `--foreground`, `--primary`, `--muted`, `--border`,
+   `--radius`, ...) that pack blocks read; keep those names when you restyle. On a shadcn refresh record the
+   upstream revision and review local hooks, providers and translations before overwriting a component.
 3. Name one or two reference products the user already likes for this kind of surface and learn their structure.
    Learn, do not clone: keep your own wording and brand.
 4. Pick the mode: app screens are for doing (scanable, familiar, calm); marketing pages are for convincing. In

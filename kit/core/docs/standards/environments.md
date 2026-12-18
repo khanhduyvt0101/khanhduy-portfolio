@@ -67,7 +67,10 @@ Applies to every product, pack, deploy script and to `fleet.json`. The single ho
     checked, use a dedicated production test account that cannot change real users' data or numbers. Test email
     goes in small numbers to the company mailbox only.
 12. `preview` lives on the product's own subdomains (for example `staging.<domain>`, `staging-api.<domain>`),
-    not on the host's default domains, and signs in with company test identities.
+    not on the host's default domains, and signs in with company test identities. A production session cookie never
+    reaches a preview host: the session cookie is host-only on the API host (the web pack default). A product whose
+    website needs the session in SSR shares it with `AUTH_COOKIE_DOMAIN` and then runs its previews on another
+    registrable domain, not on its own subdomains.
 13. Production databases are queried read-only (select only), through one designated path the owner set up
     (a read-only credential or a query tool); never from a development session with a write credential.
     Why (10-13): owner rules; a production check with a personal key and a direct write session each cost a

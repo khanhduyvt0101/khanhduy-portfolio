@@ -2,12 +2,14 @@
 
 Applies to every self-hosted service and host tool the kit ships (`kit.json` `installable`): each is a module a
 company installs on its own, only when it wants it. A product must keep working with any of them absent. Host rules:
-`host-operations.md`. The shared implementation for Bun and binary services is `core/cli/src/service-install.ts` (spec:
+`host-operations.md`. The shared implementation for Bun and binary services is `host/cli/src/service-install.ts` (spec:
 `services/<name>/deploy/service.json`): systemd on Linux, launchd on macOS. An installer written by hand (the forge,
 the host tools) follows the same rules.
 
 1. An installer MUST offer three verbs from one script, `deploy/install.sh` (or `install.sh` of an `infra/` module):
-   `install` (also the default with no verb), `--check`, `uninstall`.
+   `install`, `--check`, `uninstall`. No verb (also with only `--config`/`--site`) or an unknown argument prints the
+   usage, exits 2 and changes nothing (cli.md 14): `install` is always named. A service with stores of its own also offers
+   `backup` and `restore-drill` (rule 10) and lists all five in `kit.json` `verbs`.
    Why: an agent that knows one service's installer knows them all, and a chooser can drive every service the same way.
    Check: each verb runs with no other argument on a host with default settings.
 
@@ -22,6 +24,10 @@ the host tools) follows the same rules.
    `3` not installed.
    Why: "is it there and is it fine" is asked far more often than anything is installed, by people, agents and jobs.
    Check: on a host without the service the exit code is 3; after `install` it is 0.
+   `--check` compares against what is INSTALLED: the app copy records the Kit commit it came from, and a checkout
+   that has moved on (a host clone that follows main) is checked against that commit's tree (the host's `kit-release`
+   revision, else `git archive` from the checkout); an update waiting is said in one line, not counted as drift.
+   Why: a check against the moving checkout turned every unrelated Kit merge into drift until the next release.
 
 4. `uninstall` MUST stop the service and remove everything `install` wrote except the data, the secrets and the
    service user; `uninstall --purge` removes those too and leaves nothing. A service the installer cannot remove
@@ -33,8 +39,14 @@ the host tools) follows the same rules.
    (its own, or an existing one named in the site config), with a read-only file system outside its data directory.
    macOS has no slices or file-system sandbox in launchd: there the process runs as an existing unprivileged user
    (a LaunchDaemon with `UserName`), or as the signed-in owner (a LaunchAgent) when the installer runs without root.
+   On Linux the unit carries the kit's hardening profile (`host/cli/src/service-hardening.ts`: no capabilities,
+   `ProtectSystem=strict`, private /tmp and /dev, kernel/cgroup/clock protection, only the data directory writable);
+   a spec relaxes it with its `hardening` block, and a relaxation that leaves the baseline (root, a capability, a
+   writable system or /, namespaces) needs `exception: { reason, until }`. Units the shared installer does not render
+   (hand units, product units, other installers) get the same profile as a drop-in from `service-harden.ts`.
    Why: one service's bug or leak must not take the host or another service's data with it.
-   Check: the unit shows `User=`, `Slice=` and the slice or unit a `MemoryMax=`; on macOS the job file `UserName`.
+   Check: the unit shows `User=`, `Slice=` and the slice or unit a `MemoryMax=`; on macOS the job file `UserName`;
+   `systemd-analyze security <unit>` is advisory (the drop-in tool's `score` prints it per unit).
 
 6. Settings come from a site config file next to the installer (no secrets; safe to commit) and from the
    environment, which wins; every setting has a default, so a first install needs neither. Names, ports, paths and
@@ -59,9 +71,22 @@ the host tools) follows the same rules.
    Why: gates stay fast and can run anywhere, including a production host that must not be touched.
    Check: the installer's tests call no real init system, create no user and bind no port.
 
+10. A service with stores of its own MUST declare them in a `backup` block of its `service.json` and offer two more
+   verbs that run the host's `vault-push` tool (`host/host-tools/vault-push`): `backup` dumps the block consistently
+   into `/var/backups/vault/<name>/` (SQLite online copies, dump commands' output, a manifest with sha256 per file)
+   and pushes it to the append-only vault; from then on the hourly vault run does both. `restore-drill` restores the
+   newest snapshot into a scratch directory, checks it against the manifest (and SQLite `quick_check`), prints the
+   seconds and deletes it. Block keys: `sqlite` (globs), `dump` (`{"argv": [...], "file": "<name>"}`: stdout, or the
+   file the command writes at `{out}`), `files` (read directly), `exclude`, `every_h`, `critical`, `env_file` (for
+   dump commands); `{data}`, `{etc}` and the site settings fill its placeholders; a site config key `vault` replaces
+   the block. Both verbs exit 0 ok, 1 failed, 2 usage, 3 no vault configured on the host (the dump was made, nothing
+   left it). A service never ships its own off-host copy job.
+   Why: one way to back up and to prove a restore for every service, instead of one per service (8 before).
+   Check: `install.sh backup` then `vault-push status` lists the service; `install.sh restore-drill` exits 0.
+
 ## The shared installer
 
-`services/<name>/deploy/install.sh` calls `core/cli/src/service-install.ts --spec deploy/service.json`. It owns, with
+`services/<name>/deploy/install.sh` calls `host/cli/src/service-install.ts --spec deploy/service.json`. It owns, with
 `<base>` = prefix + service name (default prefix `kit-`): user `<base>`, `/opt/<base>/` (a copy of the service and
 `core/` in the kit's layout, its dependencies, the previous copy, and the Bun binary when the caller's is not
 reachable by other users), `/etc/<base>/env` (site settings and secrets, `KEY=value`; it overrides the unit's
@@ -80,3 +105,15 @@ After editing the env file run `install` again: it restarts the service when tha
 the port private (loopback by default); the TLS proxy or tunnel in front, backups (`host-operations.md` rule 7) and
 watch monitors stay the company's own. A hosted service (`"kind": "command"`) maps the verbs to its deploy commands
 and `--check` to its health URL.
+
+## Hardening drop-ins (units the shared installer does not render)
+
+`bun host/cli/src/service-harden.ts --config <hardening.json> [install | --check | score [--json] | uninstall]` writes
+`/etc/systemd/system/<unit>.d/60-kit-hardening.conf` per unit from the same `hardening` block (`<name>@.service`
+covers every instance). Config: `{"units": {"<unit>": {"hardening": {...}, "health": "<loopback url>", "restart":
+false}}}`. `install` restarts nothing; `install --restart <unit|all>` restarts each active instance, waits for its
+health URL (or a stable `active`) and puts the previous drop-in back when it does not come up (exit 1). `--check`:
+0 clean; 1 a drop-in missing/edited/stale, an exception past its date, or a running instance started before its
+drop-in (`restart: false` units only report it: they move on their next release switch); 3 nothing installed. The
+site's config lives in the company repo (rule 6); the drop-in moves into the product's own unit when its pack wave
+reaches it. Rollback = `uninstall` (or remove one unit from the config) + restart that unit.

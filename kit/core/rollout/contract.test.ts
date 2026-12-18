@@ -698,8 +698,8 @@ test("errorsSince: another service's errors and an issue older releases had are 
     else process.env[key] = value;
 });
 
-// Kit repo only: an installed copy (product `kit/core/rollout`) has no `platforms/` beside it.
-const packTemplates = join(import.meta.dir, "../../platforms");
+// Kit repo only: an installed copy (product `kit/core/rollout`) has no `packs/` beside it.
+const packTemplates = join(import.meta.dir, "../../packs");
 test.skipIf(!existsSync(packTemplates))(
   "errorsQuery: pack templates that cannot import the module run the same filters",
   async () => {

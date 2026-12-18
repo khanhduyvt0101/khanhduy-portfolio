@@ -257,7 +257,12 @@ export interface TriggerOptions {
  * calling a deleted wrapper and a push went to the wrong git host until the listener was restarted).
  */
 export function runCommand(s: Settings, args: string[], env: Record<string, string | undefined>): string[] {
-  const main = ["bun", join(s.moduleDir, "src", "main.ts"), ...args];
+  // A pinned listener (started by `kit-release exec`) starts each run through the same launcher, which reads the
+  // product's pin again: a pin moved since the listener started takes effect at the next run, a missing one stops it.
+  const launcher = env.KIT_PIN ? env.KIT_RELEASE_LAUNCHER : undefined;
+  const main = launcher
+    ? [launcher, "exec", "--repo", s.repoDir, "--", ...args]
+    : ["bun", join(s.moduleDir, "src", "main.ts"), ...args];
   const files = (env.KIT_ENV_FILES ?? "").split(":").filter(Boolean);
   if (!files.length) return main;
   const q = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
@@ -365,6 +370,8 @@ export function startedFromMtime(s: Settings, env: Record<string, string | undef
   const files = [
     ...(env.KIT_ENV_FILES ?? "").split(":").filter(Boolean),
     ...(existsSync(src) ? readdirSync(src).map((n) => join(src, n)) : []),
+    // pinned: the product's pin (an installed revision never changes; a moved pin restarts onto the new one)
+    ...(env.KIT_PIN ? [join(s.repoDir, ".kit", "manifest.json")] : []),
   ];
   let newest = 0;
   for (const f of files)

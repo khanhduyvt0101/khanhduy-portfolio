@@ -226,7 +226,10 @@ describe("pre-push merge freeze", () => {
   test("the kit preset runs the freeze; a lefthook.yml that does not extend it is seen without it", () => {
     const dir = join(tmp, "hooks");
     mkdirSync(join(dir, "kit/core/config"), { recursive: true });
-    cpSync(join(import.meta.dir, "../config/lefthook.base.yml"), join(dir, "kit/core/config/lefthook.base.yml"));
+    cpSync(
+      join(import.meta.dir, "../../core/config/lefthook.base.yml"),
+      join(dir, "kit/core/config/lefthook.base.yml"),
+    );
     writeFileSync(join(dir, "lefthook.yml"), "extends:\n  - kit/core/config/lefthook.base.yml\n");
     expect(pushRuns(dir).some((r) => r.includes("hook-release-freeze.ts"))).toBe(true);
     writeFileSync(join(dir, "lefthook.yml"), "pre-push:\n  commands:\n    gate:\n      run: bun run gate:fast\n");

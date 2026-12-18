@@ -20,18 +20,11 @@ Take a product from an idea to a deployed repo with autopilot on. Do every step 
 - Exit `2` (login), `3` (human task), `4` (confirmation: costs money or is irreversible): do not guess, do not
   work around. Append the item to the human checklist and continue with steps that do not depend on it.
 - Never guess credentials. Never print a secret value or put one on a command line.
-- Before `kit init`, the CLI runs from a kit checkout: `bun <kit-checkout>/core/cli/src/main.ts`. After
+- Before `kit init`, the CLI runs from a kit checkout: `bun <kit-checkout>/host/cli/src/main.ts`. After
   init, use `bun run kit` in the product repo.
 - For any external tool a step needs, check that tool's current official docs or `--help` first.
 
-## Human checklist file
-
-Keep one file, `.kit/human-checklist.md`, one line per item:
-
-`- [ ] <id> | <what to do> | <exact url> | verify: <command> | blocks: <step numbers>`
-
-Sources: every exit 2/3/4 `reason`, and every `human` entry of each installed pack. Typical items: accounts,
-API tokens, payment setup, DNS records, store listings, signing certificates.
+Human checklist file: `references/human-checklist.md`
 
 ## No platform repo (one web product, nothing self-hosted)
 
@@ -61,8 +54,8 @@ Only when the user asks for one product without a company repo, a forge of their
    Optional tools, UI and storage rules: `references/company-and-minimal.md`, "Step 2".
 3. Machines: load the `kit-hosts` skill when the plan has a native platform or more than one machine. It asks
    the user; it does not decide. One machine is a valid setup.
-4. Preview, then create the repo (all options: `bun <kit-checkout>/core/cli/src/main.ts schema --json`):
-   `bun <kit-checkout>/core/cli/src/main.ts init product --id <id> --dir <dir> --name <name> --domain <domain>
+4. Preview, then create the repo (all options: `bun <kit-checkout>/host/cli/src/main.ts schema --json`):
+   `bun <kit-checkout>/host/cli/src/main.ts init product --id <id> --dir <dir> --name <name> --domain <domain>
    --platforms <a,b> --dry-run --json`, review `data`, then run the same command without `--dry-run`.
    Without `--platforms` the product gets the full skeleton (kit.json `productPlatforms`): `util`, `server` (Hono +
    oRPC + better-auth + Drizzle), `client` (signed-in app), `website` (marketing), `bot`, `mcp`, `ios`, `macos`,
@@ -95,7 +88,7 @@ Only when the user asks for one product without a company repo, a forge of their
     there means ask before spending or migrating.
 15. Growth, once the site is live (skill `kit-growth`): verify the domain in search console and the second search
     engine's webmaster tools (human items when they need a login), submit the sitemap, publish `llms.txt`, run
-    `references/launch-checklist.md` of that skill, and start the product's `docs/growth.md` channel table.
+    that skill’s launch checklist (references/launch-checklist.md), and start the product's `docs/growth.md` channel table.
     Offer the included marketing tools (a posting server and a demo-video app, `kit/core/docs/INCLUDED-TOOLS.md`):
     optional, the user decides; if wanted, follow skill `kit-install-tools` (`bun run kit tools add <name> --json`).
 16. Load the `kit-autopilot-setup` skill and follow it. Enabling the schedule is a human step.

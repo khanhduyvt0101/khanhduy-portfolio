@@ -65,6 +65,9 @@ export const TREE_ENV: readonly string[] = [
   "KIT_JOB",
   "KIT_RUN_PROFILE",
   "KIT_RUN_TRUST",
+  // the dispatcher's Kit pin (a commit and its install dir): the runner's own CLI keeps refusing other revisions
+  "KIT_PIN",
+  "KIT_HOME",
 ];
 
 /** The environment of a command in an untrusted run's worktree: allowed names only, plus what the caller sets. */

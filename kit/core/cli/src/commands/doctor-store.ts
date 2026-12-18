@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readText } from "../fsx.ts";
+import type { Manifest } from "../manifest.ts";
 import { countLines } from "../sources.ts";
 import type { Finding } from "./doctor.ts";
 
@@ -108,5 +109,103 @@ export function checkIndexes(root: string, files: string[], findings: Finding[])
         }
       }
     }
+  }
+}
+
+/** Packs whose releases are signed with keys the product must renew (store or update-feed signing). */
+export const SIGNED_PLATFORMS = ["ios", "android", "mac", "windows", "linux"];
+export const SIGNING_KEYS_FILE = "docs/signing-keys.md";
+/** Days before an expiry date that `kit doctor` starts warning (skill kit-app-release, "Identities and keys"). */
+export const KEY_WARN_DAYS = 30;
+
+/**
+ * The product's signing-key table (skill kit-app-release: name, kind, where the private part lives, who renews,
+ * expiry, backup; names only, never values): present for every signed platform, an `Expires` cell per row
+ * (`YYYY-MM-DD` or `never`), and no key past or within KEY_WARN_DAYS of its expiry.
+ */
+export function checkSigningKeys(root: string, manifest: Manifest, findings: Finding[], now = new Date()): void {
+  const signed = SIGNED_PLATFORMS.filter((p) => manifest.platforms[p]);
+  if (signed.length === 0) return;
+  const text = readText(join(root, SIGNING_KEYS_FILE));
+  const path = SIGNING_KEYS_FILE;
+  if (text === null) {
+    findings.push({
+      id: "signing-keys-missing",
+      severity: "warn",
+      path,
+      message: `${signed.join(", ")} releases are signed: keep a table of every key (Name | Kind | Private part | Renews | Expires | Backup; names only) so expiries are warned about`,
+    });
+    return;
+  }
+  // the first table whose header has an Expires column; code fences and other tables are not key rows
+  const strip = (c: string) => c.replace(/[`*_]/g, "").trim();
+  const cells = (l: string) =>
+    l
+      .trim()
+      .replace(/^\||\|$/g, "")
+      .split(/(?<!\\)\|/)
+      .map(strip);
+  const isRow = (l: string) => /^\s*\|/.test(l);
+  const isRule = (l: string) => /^\s*\|[\s:|-]+\|\s*$/.test(l);
+  const lines = text.split("\n");
+  let rows: string[] = [];
+  let col = -1;
+  let fenced = false;
+  for (let i = 0; i < lines.length && col < 0; i++) {
+    const l = lines[i] ?? "";
+    if (/^\s*```/.test(l)) fenced = !fenced;
+    if (fenced || !isRow(l) || isRule(l)) continue;
+    const at = cells(l).findIndex((c) => c.toLowerCase().startsWith("expir"));
+    if (at < 0) continue;
+    col = at;
+    for (let j = i + 1; j < lines.length && isRow(lines[j] ?? ""); j++)
+      if (!isRule(lines[j] ?? "")) rows.push(lines[j] ?? "");
+  }
+  if (col < 0) {
+    findings.push({ id: "signing-keys-table", severity: "warn", path, message: "no table with an Expires column" });
+    return;
+  }
+  const day = 86_400_000;
+  for (const row of rows) {
+    const c = cells(row);
+    const name = c[0] || "?";
+    const value = (c[col] ?? "").replace(/`/g, "");
+    if (/^never\b/i.test(value)) continue;
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+    if (!m) {
+      findings.push({
+        id: "signing-key-expiry-unknown",
+        severity: "warn",
+        path,
+        message: `${name}: Expires '${value || "(empty)"}' is not YYYY-MM-DD or never`,
+      });
+      continue;
+    }
+    const at = Date.parse(`${m[1]}T00:00:00Z`);
+    if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== m[1]) {
+      findings.push({
+        id: "signing-key-expiry-unknown",
+        severity: "warn",
+        path,
+        message: `${name}: ${m[1]} is no date`,
+      });
+      continue;
+    }
+    // valid through its expiry day (any time zone): expired from the day after
+    const left = Math.floor((at - now.getTime()) / day);
+    if (now.getTime() >= at + 2 * day)
+      findings.push({
+        id: "signing-key-expired",
+        severity: "error",
+        path,
+        message: `${name} expired on ${m[1]}: renew it (add the new key before removing the old one) and update the table`,
+      });
+    else if (left < KEY_WARN_DAYS)
+      findings.push({
+        id: "signing-key-expiring",
+        severity: "warn",
+        path,
+        message: `${name} expires on ${m[1]} (in ${left} days): renew it before then`,
+      });
   }
 }

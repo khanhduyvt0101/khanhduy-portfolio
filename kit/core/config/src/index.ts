@@ -3,8 +3,7 @@
  * The manifest (`.kit/manifest.json`) records what is installed; this file only holds choices and overrides.
  */
 
-import type { GrowthSettings } from "../../autopilot/src/growth.ts";
-import type { AutopilotConfig } from "../../autopilot/src/types.ts";
+import type { AutopilotConfig, GrowthSettings } from "./autopilot.ts";
 
 export type { AutopilotConfig };
 
@@ -17,7 +16,7 @@ export interface GateStep {
   inputs?: string[];
   /** Repo-relative files or directories the step produces; when one is missing the step re-runs instead of a cache hit. */
   outputs?: string[];
-  /** Capability (or list of capabilities) the step needs: simulator, xcode, signing, android-emulator, docker, linux, macos, windows. */
+  /** Capability (or list of capabilities) the step needs: simulator, xcode, signing, android-emulator, maestro, docker, linux, macos, windows. */
   host?: string | string[];
   /** Kill the step after this many seconds (default 1800). */
   timeoutSec?: number;
@@ -100,7 +99,18 @@ export interface GrowthResearch {
   providers?: { keywords?: ResearchHook; communities?: ResearchHook; competitors?: ResearchHook };
 }
 
+/** One data store of the product (appcore.md: data). Read by the backup vault and `kit doctor`. */
+export interface StoreDecl {
+  /** Short stable id, unique in the product (`main`, `bot`, `analytics`). */
+  id: string;
+  kind: "d1" | "sqlite" | "pg";
+  /** D1 database name, SQLite file path on its host, or the Postgres database name (never a connection string). */
+  ref: string;
+}
+
 export interface KitConfig {
+  /** Every data store of the product (`[{ id, kind, ref }]`): the backup vault reads this list. */
+  stores?: StoreDecl[];
   gates?: {
     fast?: GateStep[];
     full?: GateStep[];
@@ -158,13 +168,39 @@ export interface KitConfig {
     file?: string;
   };
   /** How production releases move users to a new build: one method per product, read by the pack's deploy script. */
-  release?: { discord?: DiscordRelease };
+  release?: {
+    discord?: DiscordRelease;
+    /**
+     * Typed options of the pack's release (level T1 of `kit release`): only keys a pack release command reads
+     * (`canary`, `observeSec`, `maxErrors`, `track`, `phased`, ...). Shown by `kit release plan`.
+     */
+    with?: Record<string, string | number | boolean>;
+    /**
+     * Production downtime tier (`kit release`, release-contract.md rule 8): "A" = real users (user-visible down at
+     * most 60 s, only after the new version is ready - the command touches `$KIT_READY` - one drop per change, outside
+     * probe of `verify.url` with automatic `rollback` after 30 s failing, one tier A change at a time), "B" (default) =
+     * minutes acceptable. Tier A needs `backup`, `rollback` and `rollbackCheck`.
+     */
+    tier?: "A" | "B";
+    /** Tier A: fresh backup / PITR point before every release (exit 0 = taken). */
+    backup?: string;
+    /** Tier A: put the previous version back (run by `kit release` when the probe fails 30 s in a row). */
+    rollback?: string;
+    /** Tier A: the rollback path tested before every release (a dry run or a staging run of `rollback`). */
+    rollbackCheck?: string;
+  };
   update?: {
     /** Kit platforms this repo implements itself without their pack. Route their change notes for manual review. */
     replacedPlatforms?: string[];
     /** Allow --done and --skip to revise previously skipped change notes. Off by default. */
     reviseSkippedNotes?: boolean;
   };
+  /**
+   * Security tier (docs/standards/app-security.md "Tiers"): 0 = nothing to protect (declared, confirmed by doctor), 1 =
+   * accounts, user data or hosted checkout (the default when unset), 2 = stored third-party tokens or sensitive data,
+   * AI with effects, outbound money, fleet credentials. `kit doctor` fails `security-tier-too-low` below the floor.
+   */
+  security?: { tier?: 0 | 1 | 2 };
   doctor?: {
     /** Warn when the running Bun does not match the exact Bun pin in package.json. Off by default. */
     checkBunVersion?: boolean;

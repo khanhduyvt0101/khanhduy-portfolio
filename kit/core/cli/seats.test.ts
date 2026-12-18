@@ -3,14 +3,14 @@
 // x-kit-protocol 2 and the access token, an expired access token is refreshed (rotated), a refused refresh forgets
 // the session, the login hint shows once, and kit seats talks to the seat API with the session.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "./src/args.ts";
 import { login, loginIo, logout, seats } from "./src/commands/login.ts";
 import type { Ctx } from "./src/ctx.ts";
 import { licenceTrustDeps } from "./src/licence-trust.ts";
-import { loadSession, seatDeps, seatHeaders, seatHint } from "./src/seat-session.ts";
+import { loadSession, saveSession, seatDeps, seatHeaders, seatHint } from "./src/seat-session.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "kit-seats-"));
 const home = join(tmp, "home");
@@ -69,9 +69,9 @@ const saved = {
 
 const ctx = (...argv: string[]): Ctx => ({
   args: parseArgs(argv),
-  json: true,
-  yes: false,
-  dryRun: false,
+  json: argv.includes("--json"),
+  yes: argv.includes("--yes"),
+  dryRun: argv.includes("--dry-run"),
   offline: false,
   print: () => {},
 });
@@ -144,6 +144,26 @@ test("a terminal login asks the code inline; expired access is refreshed; a refu
   now = 1_800_000_000_000;
 });
 
+test("kit login --json or --yes never prompts, even on a terminal; --dry-run sends nothing and writes nothing", async () => {
+  let asked = 0;
+  loginIo.ask = async () => {
+    asked++;
+    return "123456";
+  };
+  for (const flag of ["--json", "--yes"]) {
+    const r = await login(ctx("login", "--email", "ada@example.com", flag));
+    expect(r.data.state).toBe("code-sent");
+  }
+  expect(asked).toBe(0);
+  rmSync(join(home, ".config", "kit", "seat-login.json"), { force: true });
+  seen = [];
+  const dry = await login(ctx("login", "--email", "ada@example.com", "--dry-run"));
+  expect(dry.data).toMatchObject({ state: "dry-run", plan: [{ action: "send-code", target: "ada@example.com" }] });
+  expect(seen).toHaveLength(0);
+  expect(existsSync(join(home, ".config", "kit", "seat-login.json"))).toBe(false);
+  expect(asked).toBe(0);
+});
+
 test("kit seats lists and opens the upgrade checkout with the session; logout ends it", async () => {
   expect((await seats(ctx("seats"))).status).toBe("error"); // not logged in
   loginIo.ask = async () => "123456";
@@ -164,4 +184,37 @@ test("the login hint shows once per origin", async () => {
   expect(seatHint(`${BASE}/feedback`, response())).toContain("kit login");
   expect(seatHint(`${BASE}/feedback`, response())).toBeNull();
   expect(seatHint(`${BASE}/feedback`, new Response("{}"))).toBeNull();
+});
+
+test("macOS Keychain: the session goes to `security -i` on stdin (hex), never into the command line", async () => {
+  const calls: { cmd: string; args: string[]; input?: string }[] = [];
+  const run = seatDeps.run;
+  const platform = seatDeps.platform;
+  seatDeps.platform = () => "darwin";
+  seatDeps.run = ((cmd: string, args: string[], input?: string) => {
+    calls.push({ cmd, args, input });
+    return { status: 0, stdout: "", stderr: "" } as never;
+  }) as typeof seatDeps.run;
+  try {
+    const session = {
+      seatsUrl: BASE,
+      email: "ada@example.com",
+      role: "owner",
+      order: "o1",
+      keyId: "k1",
+      access: "kit_at_secret_access",
+      accessExpiresAt: now + 1,
+      refresh: "kit_rt_secret_refresh",
+      refreshExpiresAt: now + 2,
+    };
+    saveSession(origin, session, {});
+    const add = calls.find((c) => c.cmd === "security");
+    expect(add?.args).toEqual(["-i"]);
+    expect(JSON.stringify(add?.args)).not.toContain("secret");
+    const hex = /-X ([0-9a-f]+)\n$/.exec(add?.input ?? "")?.[1] ?? "";
+    expect(JSON.parse(Buffer.from(hex, "hex").toString())).toEqual(session);
+  } finally {
+    seatDeps.run = run;
+    seatDeps.platform = platform;
+  }
 });

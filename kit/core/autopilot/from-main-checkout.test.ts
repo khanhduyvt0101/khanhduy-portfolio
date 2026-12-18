@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { judge } from "../cli/src/release/result.ts";
 
 const script = join(import.meta.dir, "scripts", "from-main-checkout.sh");
 // realpath: macOS tmpdir() is /var/..., a symlink to /private/var/... that git and $PWD report.
@@ -70,6 +71,16 @@ describe.skipIf(process.platform === "win32")("from-main-checkout.sh", () => {
     git(stray.run, "add", "-A");
     git(stray.run, "commit", "-qm", "not merged");
     expect(release(stray.run, git(stray.run, "rev-parse", "HEAD")).status).toBe(4);
+  });
+
+  test("under kit release a refusal is exit 4 with an unchanged result (release contract)", () => {
+    const dirty = setup("dirty-kr");
+    writeFileSync(join(dirty.main, "app.txt"), "local\n");
+    const result = join(tmp, "dirty-kr-result.json");
+    expect(release(dirty.run, dirty.merged, { KIT_RESULT: result }).status).toBe(4);
+    const r = JSON.parse(readFileSync(result, "utf8"));
+    expect([r.state, r.targets]).toEqual(["unchanged", []]);
+    expect(judge(4, r).outcome).toBe("unchanged");
   });
 
   test("KIT_MAIN_CHECKOUT names a main checkout elsewhere; KIT_COMMIT is required", () => {

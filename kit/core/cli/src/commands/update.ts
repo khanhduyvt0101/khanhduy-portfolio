@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { str } from "../args.ts";
 import { companyBlock } from "../company.ts";
@@ -9,7 +9,18 @@ import { kitFeedback } from "../feedback.ts";
 import { copyFile, hashFile, normalizeJson, tryReadJson, walk, writeJson } from "../fsx.ts";
 import { isLocalUpstream } from "../git.ts";
 import { packCopyPath } from "../install.ts";
-import { asTagged, fetchKit, fetchRef, type Kit, loadKit, signedKit, upstreamVersions } from "../kitsource.ts";
+import {
+  asTagged,
+  fetchKit,
+  fetchRef,
+  type Kit,
+  loadKit,
+  moduleFiles,
+  selfKitRoot,
+  signedKit,
+  upstreamVersions,
+} from "../kitsource.ts";
+import { isLinked, LINKED_MODULES, moduleSource, packsDir } from "../lanes.ts";
 import { checkLatestRelease, kitLatestReleaseUrl, kitUpstream, updateCheckUrl, updateLine } from "../latest-release.ts";
 import { kitLicense, requireLicense } from "../license.ts";
 import { syncManaged, templateDir } from "../managed.ts";
@@ -18,6 +29,7 @@ import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
 import { compareVersions, isVersion, tagHoldsLine } from "../semver.ts";
 import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
+import { importsOf, linkedFiles, thinBlockers, thinPrepare } from "../thin.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
 
 const PENDING = ".kit/update-pending.json";
@@ -52,20 +64,30 @@ const slashes = (path: string) => path.replaceAll("\\", "/");
  * For every file the agent must merge: where to read ours, base (installed kit version) and theirs (target).
  * Both kit versions are checkouts under `.kit/cache/upstream/<version>/`; base is null when it cannot be fetched.
  */
-function threeWay(ctx: Ctx, root: string, manifest: Manifest, kit: Kit, plan: Plan): Record<string, ThreeWay> {
+function threeWay(ctx: Ctx, root: string, manifest: Manifest, _kit: Kit, plan: Plan): Record<string, ThreeWay> {
   const files = plan.files.filter((f) => f.action === "agent");
   if (files.length === 0) return {};
-  let baseRoot: string | null = null;
+  let baseKit: Kit | null = null;
   try {
-    baseRoot = fetchKit(root, manifest.kit, plan.from, ctx.offline).root;
+    baseKit = fetchKit(root, manifest.kit, plan.from, ctx.offline);
   } catch {
     // Upstream unreachable: the agent still gets ours and theirs.
   }
+  // base by the file's product path in the installed kit's own layout (a module may sit in another lane there)
+  const baseFiles = new Map<string, Map<string, string>>();
+  const baseOf = (module: string, path: string): string | null => {
+    if (!baseKit) return null;
+    let files = baseFiles.get(module);
+    if (!files) {
+      files = new Map(baseKit.modules.includes(module) ? moduleFiles(baseKit, module).map((f) => [f.rel, f.abs]) : []);
+      baseFiles.set(module, files);
+    }
+    return files.get(path) ?? null;
+  };
   const out: Record<string, ThreeWay> = {};
   for (const file of files) {
-    const inKit = file.source ? relative(kit.root, file.source) : null;
-    const base =
-      baseRoot && inKit && existsSync(join(baseRoot, inKit)) ? slashes(relative(root, join(baseRoot, inKit))) : null;
+    const baseFile = baseOf(file.module, file.path);
+    const base = baseFile && existsSync(baseFile) ? slashes(relative(root, baseFile)) : null;
     out[file.path] = { ours: file.path, base, theirs: file.source ? slashes(relative(root, file.source)) : null };
   }
   return out;
@@ -75,7 +97,7 @@ function threeWay(ctx: Ctx, root: string, manifest: Manifest, kit: Kit, plan: Pl
  * The kit to update to: `--kit <dir>` or `--to <branch|commit>` (also a newer commit of the installed version), else
  * `--to <version>`, else the latest upstream tag. Null when up to date.
  */
-function targetKit(ctx: Ctx, root: string, manifest: Manifest): Kit | null {
+function targetKit(ctx: Ctx, root: string, manifest: Manifest, layoutChange = false): Kit | null {
   const to = str(ctx.args, "to");
   const ref = to && !isVersion(to) ? to : undefined;
   const explicit = str(ctx.args, "kit") ?? process.env.KIT_SOURCE ?? ref;
@@ -97,16 +119,24 @@ function targetKit(ctx: Ctx, root: string, manifest: Manifest): Kit | null {
         : upstreamVersions(manifest.kit);
       target = versions.at(-1);
     }
-    if (!target || compareVersions(target, version) <= 0) return null;
-    kit = fetchKit(root, manifest.kit, target, ctx.offline);
+    const cmp = target ? compareVersions(target, version) : -1;
+    // a layout switch (`--vendor`) with no newer version: exactly the installed commit (never another commit of the
+    // same version, which could move the pin back); a newer version is a normal update
+    if (layoutChange && cmp <= 0) kit = fetchRef(root, manifest.kit, manifest.kit.commit, ctx.offline);
+    else if (!target || cmp < 1) return null;
+    else kit = fetchKit(root, manifest.kit, target, ctx.offline);
   }
   // with release keys pinned in this CLI, the target is used only when signed by one of them (before any of its code
   // runs: the re-exec below starts the target's CLI); checked on every load, a cached checkout too
   signedKit(kit, root);
+  // a layout switch at the installed commit keeps the recorded version (a patch tag's commit may carry an older
+  // kit.json version): the same files, copied or linked
+  if (layoutChange && kit.commit === manifest.kit.commit) return { ...kit, version };
   const newer = compareVersions(kit.version, version);
   // An explicit checkout of the same version at another commit is a target too: the product took the kit before
   // that version was tagged; buildPlan then offers the notes added since the installed commit.
-  return newer > 0 || (explicit && newer === 0 && kit.commit !== manifest.kit.commit) ? kit : null;
+  // A layout switch (`--vendor`) at the installed commit is a target too: the same files, copied or linked.
+  return newer > 0 || (newer === 0 && (layoutChange || (explicit && kit.commit !== manifest.kit.commit))) ? kit : null;
 }
 
 function upToDate(manifest: Manifest): Result {
@@ -156,11 +186,11 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
     writeJson(join(root, ".kit", "managed.json"), skip ? { ...list, skip } : list);
   }
   for (const id of Object.keys(manifest.platforms)) {
-    const pack = join(kit.root, "platforms", id, "pack.json");
-    const version = tryReadJson<{ version: string }>(pack)?.version;
-    if (!version) continue;
+    const pack = join(packsDir(kit.root), id, "pack.json");
+    if (!existsSync(pack)) continue;
     copyFile(pack, join(root, packCopyPath(id)));
-    (manifest.platforms[id] ?? { version, paths: {} }).version = version;
+    // packs carry no version of their own: a pack is the one in this kit version
+    (manifest.platforms[id] ?? { version: kit.version, paths: {} }).version = kit.version;
   }
 
   // The manifest now holds the target kit's hash of every file, so a file that still differs stays "customized".
@@ -168,12 +198,14 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
     const files = Object.fromEntries(
       plan.files.filter((f) => f.module === id && f.hash).map((f) => [f.path, f.hash ?? ""]),
     );
-    if (Object.keys(files).length === 0) delete manifest.modules[id];
+    // a linked module (thin vendoring) stays installed with no files: the pinned revision provides it
+    if (Object.keys(files).length === 0 && !isLinked(manifest.kit.vendor, id)) delete manifest.modules[id];
     else manifest.modules[id] = { version: kit.version, files };
   }
   for (const change of plan.changes) {
     if (change.action === "script") manifest.changes.applied.push(change.id);
-    else if (change.action === "not-applicable") manifest.changes.skipped[change.id] = change.note;
+    // not-applicable notes (modules or packs the repo does not have) are not recorded: the installed commit already
+    // marks them as seen (plan.ts notesAt), so the ledger keeps only what the repo acted on
   }
   // A renamed kit publishes one release under both tag names; from then on the product follows the new one.
   const license = kitLicense(kit.root);
@@ -248,7 +280,8 @@ function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
     removed: paths("remove"),
     managed: plan.managed.filter((item) => item.state === "updated"),
     applied: plan.changes.filter((c) => c.action === "script").map((c) => c.id),
-    skipped: Object.fromEntries(plan.changes.filter((c) => c.action === "not-applicable").map((c) => [c.id, c.note])),
+    // not-applicable notes are neither listed nor recorded (plan.ts planData): only the count in a plan
+    skipped: {},
     left: {
       customized: pending.files.filter((f) => f.local === "customized"),
       deleted: pending.files.filter((f) => f.local === "deleted"),
@@ -343,20 +376,28 @@ const KIT_JSON = [".kit/manifest.json", ".kit/managed.json", PENDING];
 const REEXEC = "KIT_UPDATE_REEXEC";
 /** The version the parent resolved for the target (a patch tag may name a later patch than the checkout's kit.json). */
 const REEXEC_VERSION = "KIT_UPDATE_REEXEC_VERSION";
-/** The sources this CLI runs from: its own files plus the core modules it imports. */
-const CLI_DIRS = ["cli/src", "gates/src", "config/src"];
+/** The sources this CLI runs from: its own files plus the modules it imports (each found in its lane, lanes.ts). */
+const CLI_MODULES = ["cli", "gates", "config"];
+
+/** `<module>/src` of the running CLI: in a kit checkout through its lanes, in a product flat under `kit/core/`. */
+function ownSources(id: string): string {
+  const kit = selfKitRoot();
+  return kit ? join(kit, moduleSource(kit, id), "src") : resolve(import.meta.dir, "..", "..", "..", id, "src");
+}
+
+/** The target kit's CLI entry (`host/cli`, older kits `core/cli`). */
+const cliEntry = (kitRoot: string) => join(kitRoot, moduleSource(kitRoot, "cli"), "src", "main.ts");
 
 /** True when the target kit's CLI sources differ from the running ones (the running CLI is an older vendored copy). */
 function cliDiffers(kitRoot: string): boolean {
-  const self = resolve(import.meta.dir, "..", "..", "..");
-  const theirs = join(kitRoot, "core");
-  if (!existsSync(join(theirs, "cli", "src", "main.ts")) || resolve(theirs) === self) return false;
-  return CLI_DIRS.some((dir) => {
-    const mine = walk(join(self, dir));
-    const other = walk(join(theirs, dir));
+  const theirs = (id: string) => join(kitRoot, moduleSource(kitRoot, id), "src");
+  if (!existsSync(cliEntry(kitRoot)) || resolve(theirs("cli")) === resolve(ownSources("cli"))) return false;
+  return CLI_MODULES.some((id) => {
+    const mine = walk(ownSources(id));
+    const other = walk(theirs(id));
     return (
       mine.join("\n") !== other.join("\n") ||
-      mine.some((file) => hashFile(join(self, dir, file)) !== hashFile(join(theirs, dir, file)))
+      mine.some((file) => hashFile(join(ownSources(id), file)) !== hashFile(join(theirs(id), file)))
     );
   });
 }
@@ -373,9 +414,12 @@ function reexec(ctx: Ctx, root: string, kit: Kit): never {
     ...ctx.args.positionals,
     ...Object.entries(flags).flatMap(([key, value]) => (value === true ? [`--${key}`] : [`--${key}`, String(value)])),
   ];
-  const run = spawnSync(process.execPath, [join(kit.root, "core", "cli", "src", "main.ts"), ...argv], {
+  // the target CLI is not the dispatcher's pinned revision (thin vendoring runs this CLI under KIT_PIN): its entry
+  // guard would refuse it; the target was verified above (signature, commit), so it runs without that pin
+  const { KIT_PIN: _pin, KIT_HOME: _home, ...env } = process.env;
+  const run = spawnSync(process.execPath, [cliEntry(kit.root), ...argv], {
     cwd: process.cwd(),
-    env: { ...process.env, [REEXEC]: "1", [REEXEC_VERSION]: kit.version },
+    env: { ...env, [REEXEC]: "1", [REEXEC_VERSION]: kit.version },
     stdio: "inherit",
   });
   process.exit(run.status ?? EXIT.internal);
@@ -426,6 +470,14 @@ export async function update(ctx: Ctx): Promise<Result> {
     );
   }
   const wantsApply = ctx.args.flags["apply-pristine"] === true;
+  // `--vendor sdk|full`: thin vendoring on (runner, CLI, gates, Kit docs and skills from the pinned revision on the
+  // host, lanes.ts LINKED_MODULES) or off. Applied with the plan below; at the installed commit pass `--to <commit>`.
+  const vendor = str(ctx.args, "vendor");
+  if (vendor !== undefined) {
+    if (vendor !== "sdk" && vendor !== "full") throw new KitError(`--vendor takes sdk or full, not ${vendor}`);
+    if (vendor === "sdk" && manifest.kind === "platform")
+      throw new KitError("--vendor sdk is for products; the platform repo keeps its vendored Kit");
+  }
   if (!wantsApply && ctx.args.flags.plan !== true)
     throw new KitError(
       "usage: kit update --plan | --apply-pristine | --check | --done <id> | --skip <id> --reason <text>",
@@ -436,7 +488,7 @@ export async function update(ctx: Ctx): Promise<Result> {
   const from = manifest.kit.version;
   const at: UpdateStep = { step: "fetch", startedAt: Date.now() };
   try {
-    return await planOrApply(ctx, root, manifest, wantsApply, at);
+    return await planOrApply(ctx, root, manifest, wantsApply, at, vendor as "sdk" | "full" | undefined);
   } catch (error) {
     if (writes)
       sendTelemetry(
@@ -455,40 +507,147 @@ interface UpdateStep {
   target?: string;
 }
 
+/**
+ * Thin vendoring runs the pinned revision only (kit-release installs it by commit from the Kit upstream): the target
+ * must be a git checkout of its own (not a tree that inherits an enclosing repo's HEAD) at a full commit. Checked
+ * before any product write.
+ */
+export function thinTarget(kit: Pick<Kit, "root" | "commit">): void {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: kit.root, encoding: "utf8" });
+  const own = top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(kit.root);
+  if (!own || !/^[0-9a-f]{40}$/.test(kit.commit ?? ""))
+    throw new KitError(
+      `thin vendoring (kit.vendor "sdk") needs a Kit target that is its own git checkout at a full commit (${kit.root}): update from a Kit clone or tag`,
+    );
+  // the host installs the committed tree of that commit: a checkout with local changes would split the product
+  const dirty = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    cwd: kit.root,
+    encoding: "utf8",
+  });
+  if (dirty.status !== 0 || dirty.stdout.trim())
+    throw new KitError(
+      `thin vendoring needs a clean Kit checkout (${kit.root} has local changes): commit or stash them`,
+    );
+}
+
+const LAUNCHER = "kit/core/config/bin/kit.ts";
+
+/**
+ * Thin vendoring checks of an apply, before any product write. Into or within thin: the product runs no non-entry
+ * runner/CLI file directly and imports none, and the launcher and every entry stub end up exactly as the target ships
+ * them (a local launcher or stub that stays as it is would break every stub). Out of thin (`--vendor full`): every
+ * stub is still pristine, so apply restores the real files.
+ */
+function thinChecks(root: string, plan: Plan, kit: Kit, wasThin: boolean, nowThin: boolean): void {
+  const linked = (f: { module: string; path: string }) =>
+    (LINKED_MODULES as readonly string[]).includes(f.module) || f.path === LAUNCHER;
+  const stays = (f: { action: string }) => f.action === "none" || f.action === "agent";
+  // a file the target ships that stays as it is must be exactly the target's (missing counts as different)
+  const differs = (f: { path: string; hash: string | null }) =>
+    f.hash !== null && (!existsSync(join(root, f.path)) || hashFile(join(root, f.path)) !== f.hash);
+  if (nowThin) {
+    const entries = new Set(
+      LINKED_MODULES.flatMap((id) => (kit.modules.includes(id) ? linkedFiles(kit, id) : [])).map((f) => f.rel),
+    );
+    // the Kit's own skills (removed); product skills under .agents/skills stay
+    const kitSkills = new Set(
+      plan.files.map((f) => /^\.agents\/skills\/([^/]+)\//.exec(f.path)?.[1]).filter((n): n is string => Boolean(n)),
+    );
+    // the source set after apply: removed files no longer count, added/replaced files of retained modules do
+    // (a file the apply removes or replaces is judged by its target content, scanned below)
+    const removed = new Set(
+      plan.files
+        .filter((f) => f.action === "remove" || f.action === "replace" || f.action === "add")
+        .map((f) => f.path),
+    );
+    const blockers = [
+      ...thinBlockers(root, entries, kitSkills).filter(
+        (b) => !removed.has(b.replace(/(:\d+)?( scripts\.\S+| \(.*\))?$/, "")),
+      ),
+      ...plan.files
+        .filter((f) => !linked(f) && (f.action === "add" || f.action === "replace") && f.source)
+        .flatMap((f) =>
+          /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f.path)
+            ? importsOf(f.path, readFileSync(f.source as string, "utf8"))
+            : [],
+        ),
+    ];
+    if (blockers.length)
+      throw new KitError(
+        `--vendor sdk: these run or import a Kit runner/CLI file that is not an entry point stub (move them to \`bun kit/core/config/bin/kit.ts kit/core/...\` or product code first): ${blockers.join(", ")}`,
+      );
+    const kept = plan.files.filter((f) => linked(f) && (f.action === "agent" || (stays(f) && differs(f))));
+    if (kept.length)
+      throw new KitError(
+        `thin vendoring: these Kit files differ from what the target ships and would stay; restore them (move a product tweak out first): ${kept.map((f) => f.path).join(", ")}`,
+      );
+    const lf = plan.files.find((f) => f.path === LAUNCHER);
+    const present = existsSync(join(root, LAUNCHER))
+      ? lf?.action !== "remove"
+      : lf?.action === "add" || lf?.action === "replace";
+    if (!present)
+      throw new KitError(
+        `thin vendoring needs ${LAUNCHER} after the update: restore it (git checkout -- ${LAUNCHER}) and run again`,
+      );
+  } else if (wasThin) {
+    const kept = plan.files.filter((f) => linked(f) && f.action === "agent");
+    if (kept.length)
+      throw new KitError(
+        `--vendor full: these stubs were changed locally and would block the real files; restore them first: ${kept.map((f) => f.path).join(", ")}`,
+      );
+  }
+}
+
 async function planOrApply(
   ctx: Ctx,
   root: string,
   manifest: Manifest,
   wantsApply: boolean,
   at: UpdateStep,
+  vendorSwitch?: "sdk" | "full",
 ): Promise<Result> {
   const writes = wantsApply && !ctx.dryRun;
-  const kit = targetKit(ctx, root, manifest);
+  const kit = targetKit(ctx, root, manifest, vendorSwitch !== undefined);
   at.target = kit?.version;
+  // thin vendoring (now or after this switch): the target is checked before any product write
+  const thin = vendorSwitch ? vendorSwitch === "sdk" : manifest.kit.vendor === "sdk";
+  if (kit && thin) thinTarget(kit);
   if (kit && writes && process.env[REEXEC] !== "1" && cliDiffers(kit.root)) reexec(ctx, root, kit);
   // One-time rewrite of the pre-rename kind "hq" (note 0.1.0-077); the plan reports it as pending.
   const kindRenamed = hasLegacyKind(root);
   if (kindRenamed && writes) saveManifest(root, manifest);
   const migrated = kindRenamed ? ["kind: hq -> platform"] : undefined;
-  // The company block comes from the platform repo, so it is refreshed even when the kit itself is up to date.
   const { config } = await loadConfig(root);
+  const wasThin = manifest.kit.vendor === "sdk";
+  // The layout switch is staged on the manifest that plans and applies (saved by apply only, after every check).
+  if (kit && vendorSwitch) {
+    const { vendor: _was, ...rest } = manifest.kit;
+    manifest.kit = vendorSwitch === "sdk" ? { ...rest, vendor: "sdk" } : rest;
+  }
+  const plan = kit ? buildPlan(root, manifest, kit, config.update?.replacedPlatforms) : null;
+  const applying =
+    kit !== null && plan !== null && writes && !(plan.changes.some((c) => c.action === "human") && !ctx.yes);
+  // every thin-vendoring check runs before the first product write (the company block included)
+  if (applying && (wasThin || manifest.kit.vendor === "sdk"))
+    thinChecks(root, plan, kit, wasThin, manifest.kit.vendor === "sdk");
+  // The company block comes from the platform repo, so it is refreshed even when the kit itself is up to date.
   const company = companyBlock(root, config, writes);
   const withCompany = (result: Result): Result => ({
     ...result,
     data: { ...result.data, company, ...(migrated ? { migrated } : {}) },
   });
-  if (!kit) {
+  if (!kit || !plan) {
     // Kit state an older CLI wrote in another layout is rewritten even when there is nothing to update.
     const normalized = writes ? KIT_JSON.filter((file) => normalizeJson(join(root, file))) : [];
     const result = upToDate(manifest);
     return withCompany(normalized.length ? { ...result, data: { ...result.data, normalized } } : result);
   }
   at.step = "plan";
-  const plan = buildPlan(root, manifest, kit, config.update?.replacedPlatforms);
   const merge = threeWay(ctx, root, manifest, kit, plan);
   if (!wantsApply || ctx.dryRun) return withCompany(planResult(plan, merge, wantsApply));
   const human = plan.changes.filter((c) => c.action === "human");
   if (human.length && !ctx.yes) return withCompany(planResult(plan, merge));
+  if (manifest.kit.vendor === "sdk") thinPrepare(root, true);
   at.step = "apply";
   const pending = apply(root, manifest, kit, plan, merge);
   sendTelemetry(

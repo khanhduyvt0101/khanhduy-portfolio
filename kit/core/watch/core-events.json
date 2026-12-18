@@ -1,15 +1,152 @@
 {
-  "comment": "Core events every platform emits: friendly name -> name on the wire. Single source for the TS, Swift, Kotlin and Python mirrors (asserted by each contract test).",
+  "comment": "Core events every platform emits: friendly name -> name on the wire (`events`, mirrored by the TS, Swift, Kotlin and Python entries and asserted by each contract test). `core`: layer (who sends it) and properties per core event (`required` must be present). `machine`: event names sent by deterministic code only (runners, collectors, webhook bookkeeping): never user activity, always `is_internal: true`. Product catalogues (`telemetry/events.json`) follow `events.schema.json`; tracking.md has the rules.",
   "events": {
     "app_opened": "Application Opened",
     "page_viewed": "$pageview",
     "signed_up": "signed_up",
     "signed_in": "signed_in",
+    "trial_started": "trial_started",
     "checkout_started": "checkout_started",
     "purchase_completed": "purchase_completed",
+    "subscription_renewed": "subscription_renewed",
+    "purchase_refunded": "purchase_refunded",
     "subscription_cancelled": "subscription_cancelled",
+    "subscription_ended": "subscription_ended",
     "feedback_sent": "$feedback"
   },
+  "core": {
+    "app_opened": {
+      "step": "visit",
+      "layer": "client",
+      "props": {},
+      "required": [],
+      "note": "native apps: sent by the SDK at launch; bots: first interaction per user per 30 min, never a process start"
+    },
+    "page_viewed": {
+      "step": "visit",
+      "layer": "client",
+      "props": {
+        "path": "string"
+      },
+      "required": ["path"],
+      "note": "browser SDK, automatic"
+    },
+    "signed_up": {
+      "step": "signup",
+      "layer": "server",
+      "props": {
+        "method": "string"
+      },
+      "required": ["method"],
+      "note": "once, on the committed first creation of the account; plus touch props; `method: install` when an install creates the account"
+    },
+    "signed_in": {
+      "step": "sign-in",
+      "layer": "server",
+      "props": {
+        "method": "string"
+      },
+      "required": ["method"]
+    },
+    "trial_started": {
+      "step": "trial",
+      "layer": "webhook",
+      "props": {
+        "plan": "string"
+      },
+      "required": ["plan"],
+      "note": "products with trials only"
+    },
+    "checkout_started": {
+      "step": "checkout",
+      "layer": "server",
+      "props": {
+        "plan": "string"
+      },
+      "required": ["plan"],
+      "note": "the layer that creates the checkout session; plus touch props"
+    },
+    "purchase_completed": {
+      "step": "purchase",
+      "layer": "webhook",
+      "props": {
+        "order_id": "string",
+        "amount_cents": "number",
+        "currency": "string",
+        "plan": "string",
+        "kind": ["new", "trial_conversion", "one_time", "upgrade", "usage"],
+        "provider": "string",
+        "time_to_buy_s": "number",
+        "signup_to_buy_s": "number"
+      },
+      "required": ["order_id", "amount_cents", "currency", "plan", "kind", "provider"],
+      "note": "first payment only; uuid = moneyUuid(product, provider, fact, provider transaction id)"
+    },
+    "subscription_renewed": {
+      "step": "renewal",
+      "layer": "webhook",
+      "props": {
+        "order_id": "string",
+        "amount_cents": "number",
+        "currency": "string",
+        "plan": "string"
+      },
+      "required": ["order_id", "amount_cents", "currency", "plan"],
+      "note": "every paid period after the first; money uuid"
+    },
+    "purchase_refunded": {
+      "step": "refund",
+      "layer": "webhook",
+      "props": {
+        "order_id": "string",
+        "amount_cents": "number",
+        "currency": "string"
+      },
+      "required": ["order_id", "amount_cents", "currency"],
+      "note": "full or partial; this refund's amount; money uuid"
+    },
+    "subscription_cancelled": {
+      "step": "cancel",
+      "layer": "webhook",
+      "props": {
+        "plan": "string",
+        "reason": "string"
+      },
+      "required": ["plan"],
+      "note": "auto-renew turned off; reason is a code"
+    },
+    "subscription_ended": {
+      "step": "churn",
+      "layer": "webhook",
+      "props": {
+        "plan": "string",
+        "reason": ["cancelled", "payment_failed", "refunded"]
+      },
+      "required": ["plan", "reason"],
+      "note": "paid access ended"
+    },
+    "feedback_sent": {
+      "step": "signal",
+      "layer": "client",
+      "props": {
+        "kind": "string",
+        "rating": "number",
+        "reason": "string",
+        "surface": "string"
+      },
+      "required": ["kind"],
+      "note": "through the feedback helper only"
+    }
+  },
+  "machine": [
+    "autopilot.run",
+    "autopilot.jobs",
+    "autopilot.fleet",
+    "metric",
+    "search_row",
+    "webhook_received",
+    "webhook_rejected"
+  ],
   "blockedProps": [
     "email",
     "e_mail",

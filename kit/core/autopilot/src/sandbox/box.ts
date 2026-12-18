@@ -57,6 +57,39 @@ export const BOX_LIB = "/run/kit-sandbox/lib";
  * (`kit/core/autopilot/agent-hosts/...`) would run the tree's copy, which a fix round's session may have edited; it
  * becomes the runner's own copy bound at `BOX_LIB/agent-hosts`. Absolute paths and other programs stay as they are.
  */
+/**
+ * The pinned Kit revision the runner runs from (`kit-release exec`: KIT_PIN + KIT_HOME), bound read-only into every
+ * box at its own path and named by KIT_HOME in the session: its docs and skills are the product's with thin vendoring
+ * (`$KIT_HOME/docs`). None for an unpinned runner (a vendored product reads its own copies).
+ */
+export function kitHomeBind(env: Record<string, string | undefined> = process.env): string | null {
+  const home = env.KIT_PIN && env.KIT_HOME ? env.KIT_HOME : null;
+  return home && home.startsWith("/") && existsSync(join(home, ".manifest")) ? home : null;
+}
+
+/**
+ * The installed revision a thin worktree is pinned to (`<state>/repo/.kit/manifest.json` kit.commit, marker checked),
+ * when it differs from the runner's own (the worktree moved to a newer base): bound read-only too, so the worktree's
+ * entry stubs can start it. None otherwise.
+ */
+export function worktreePinBind(repo: string, env: Record<string, string | undefined> = process.env): string | null {
+  const home = kitHomeBind(env);
+  if (!home) return null;
+  try {
+    const m = JSON.parse(readFileSync(join(repo, ".kit", "manifest.json"), "utf8")) as {
+      kit?: { vendor?: string; commit?: string };
+    };
+    const pin = m.kit?.commit ?? "";
+    if (m.kit?.vendor !== "sdk" || !/^[0-9a-f]{40}$/.test(pin)) return null;
+    const rel = join(dirname(home), pin);
+    if (rel === home) return null;
+    const mk = JSON.parse(readFileSync(join(rel, "KIT_RELEASE.json"), "utf8")) as { sha?: string };
+    return mk.sha === pin && existsSync(join(rel, ".manifest")) ? rel : null;
+  } catch {
+    return null;
+  }
+}
+
 export function boxDriverCommand(command: string): string {
   return command.replace(/(^|\s)(?:\.\/)?(?:kit\/)?core\/autopilot\/agent-hosts\//g, `$1${BOX_LIB}/agent-hosts/`);
 }
@@ -334,6 +367,8 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
     `${p.run}/group:/etc/group`,
     ...Object.entries(p.programs).map(([name, real]) => `${real}:${BOX_BIN}/${name}`),
     ...c.binds.filter(exists),
+    ...(kitHomeBind() ? [kitHomeBind() as string] : []),
+    ...(worktreePinBind(`${p.state}/repo`) ? [worktreePinBind(`${p.state}/repo`) as string] : []),
     `${p.state}/lib:${BOX_LIB}`,
     `${p.state}/lib/agent-hosts:${c.drivers}`,
     ...(ph ? ph.ro : [`${p.state}/repo:${p.worktree}`]),
@@ -447,6 +482,13 @@ export function boxEnv(
     "KIT_AGENT_TOOLSETS",
   ])
     if (facts[k] !== undefined) env[k] = facts[k] as string;
+  // the pinned revision bound read-only (boxProperties): its docs and skills for the session; never KIT_PIN
+  const home = kitHomeBind();
+  if (home) {
+    env.KIT_HOME = home;
+    // the launcher's box fallback finds the bound revision at <root>/<pin>
+    env.KIT_RELEASE_ROOT = dirname(home);
+  }
   for (const name of PROGRAMS) if (progs[name]) env[`KIT_${name.toUpperCase()}_BIN`] = `${BOX_BIN}/${name}`;
   // the relay file may name its own placeholders (e.g. an OAuth login: CLAUDE_CODE_OAUTH_TOKEN=kit-relay)
   for (const [k, v] of Object.entries(relayEnv ?? {})) if (/^[A-Z][A-Z0-9_]*$/.test(k)) env[k] = v;

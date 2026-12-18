@@ -46,8 +46,16 @@ tools in the product.
 4. Check: the current-OS executable passes `bun run --cwd packages/mcp smoke`; agents on the other OSes are
    checked on a machine of that OS (not verified by the kit itself).
 
+## 4. Remote connector (Claude, ChatGPT/Codex, MCP Registry)
+A hosted MCP server is the `connector` pack (`bun run kit add platform connector --json`): streamable HTTP, OAuth
+resource server (token audience = the server URL, checked by introspection; tokens never passed upstream), tools
+with `title` + `readOnly`. Listing metadata lives once in `packages/connector/package.json` `connector`;
+`bun run --cwd packages/connector package` writes `dist/server.json` + the plugin ZIP. Publish: channel `registry`
+(Kit adapter `packs/channels/mcp-registry`, `--dry-run` first), `claude` and `openai` are manual portal steps
+(`pack.json` checklists). Check: `bun run kit gate full --json` (smoke = real HTTP round trip).
+
 ## Rules
-- Stdio only. A remote (HTTP) MCP is a product decision; it reuses the same tools.
+- This pack is stdio; the remote server is the `connector` pack and reuses the product's tools, not these files.
 - Production only: dev runs read `APP_ENV`; outside production feedback is captured locally and telemetry is
   off (`kit/core/docs/standards/environments.md`). Buying from a non-production API uses the payment sandbox.
 - Never ask the user for card data or secrets through a tool; checkout happens on the hosted page.

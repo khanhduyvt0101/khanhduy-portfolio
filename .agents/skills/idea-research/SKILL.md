@@ -33,7 +33,7 @@ X (source)", never "you will earn X".
 ## Steps
 
 0. **Brief.** Ask once, in one message, and use the defaults when nobody answers: skills and time per week
-   (default: solo, part time), platforms they can ship (default: the kit's packs in `kit.json` `packs`), market and
+   (default: solo, part time), platforms they can ship (default: the kit's packs, `packs/*/pack.json`), market and
    languages (default: global English), budget for paid data (default: 0), no-go areas. Write the answers to
    `ideas/<YYYY-MM-DD>/brief.md` in the company repo (or the current folder when there is none).
 1. **Collect at least 15 candidates** from at least three of the method families in `references/methods.md`:

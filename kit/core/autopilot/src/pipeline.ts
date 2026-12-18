@@ -1,6 +1,25 @@
-import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  killMarked,
+  releaseConfig,
+  startProbe,
+  takeTierALock,
+  tierBreaches,
+  tierErrors,
+  tierOf,
+} from "../../cli/src/release/tier.ts";
+import { kitCommandPath, productEnv, productKitCommand, releaseUrgency } from "../../gates/src/pin.ts";
 import { gateSecurity } from "../../gates/src/security/gate-check.ts";
 import {
   type AgentCall,
@@ -77,6 +96,7 @@ import { actorOf, queueResolve, queueTransition, watchClient } from "./issues.ts
 import {
   briefing,
   briefingOf,
+  GATE_STATUS_CONTEXT,
   type GateOutcome,
   gate,
   gateStatus,
@@ -101,6 +121,7 @@ import { runReleaseHooks } from "./release-hooks.ts";
 import { sweepReleased } from "./release-sweep.ts";
 import { flushReports, type Lane, reportSecurity, reportUrgent, type UrgentRun } from "./report.ts";
 import { diffHazards, IMAGE_FILE, REVIEW_MAX_BYTES, reviewInBox } from "./review.ts";
+import { type MergeDecision, pricingHold, reviewVerdict } from "./review-paths.ts";
 import { type BoxFactory, boxConfig, boxDriverCommand, makeBox, SandboxUnavailable } from "./sandbox/box.ts";
 import {
   boxesKind,
@@ -146,7 +167,7 @@ import { taint, taintTrailer } from "./trust/taint.ts";
 import { droppedDependency, trimClasses, trimProtected } from "./trust/trim.ts";
 import { noteUnboxed } from "./trust/unboxed.ts";
 import { EXIT, type Exec, type Job, type RunRecord, type RunStatus, type Settings } from "./types.ts";
-import { DEFAULT_PROTECTED_PATHS, flaggedInput } from "./untrusted.ts";
+import { DEFAULT_PROTECTED_PATHS, flaggedInput, protectedHits } from "./untrusted.ts";
 import { onInterrupt, realExec, render, scrub, shell, ulid, writeAtomic } from "./util.ts";
 
 /**
@@ -600,7 +621,12 @@ async function prepare(
   if (job.precheck && !resume) {
     const facts: Record<string, string> = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
     if (issue) facts.KIT_ISSUE = issue;
-    const check = await exec(shell(job.precheck), { cwd: s.repoDir, env: facts, timeoutS: 120 });
+    // a pinned run takes a Kit precheck (`bun kit/core/...`) from its pinned revision, not from the checkout
+    const check = await exec(shell(productKitCommand(kitCommandPath(job.precheck), process.env, s.repoDir)), {
+      cwd: s.repoDir,
+      env: facts,
+      timeoutS: 120,
+    });
     if (check.code === 0 || check.code === 1) clearInfra(s, job.id); // the precheck could tell: no infra episode
     if (check.code === 1) {
       clearBusy(s, job.id); // nothing to do now: a busy start waiting for its retry has nothing to do either
@@ -714,7 +740,7 @@ async function locked(
     if (left <= 0) throw new Stop("timeout", "timeout");
     // reap: a background child of the command never outlives it with the runner's environment
     const r = await timed("prefetch", () =>
-      rawExec(shell(command), {
+      rawExec(shell(productKitCommand(command, process.env, s.repoDir)), {
         cwd: s.repoDir,
         env: { ...safeGit, ...facts },
         timeoutS: Math.min(PREFETCH_TIMEOUT_S, left),
@@ -1113,70 +1139,298 @@ async function locked(
     head: string,
     markFixed: (sha: string) => void,
   ) => {
-    await timed("deploy", async () => {
-      // The release and poll commands must know what they act on: the run's facts are in their environment.
-      const facts = {
-        KIT_RUN_ID: runId,
-        KIT_PRODUCT: s.product,
-        KIT_JOB: job.id,
-        KIT_PR_URL: prUrl,
-        KIT_COMMIT: rec.commit ?? "",
-        KIT_REPO_DIR: s.repoDir,
-        // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
-        KIT_RELEASE_HOLDER: String(process.pid),
-        ...(delegated ? { KIT_PR_HEAD: head } : {}),
-        // gate steps the box left to the controller (security.md rule 13): it runs them on this head before it merges
-        ...(delegated && hostLeft?.head === head ? { KIT_HOST_STEPS: hostLeft.steps.join(",") } : {}),
-      };
-      if (typeof job.deploy === "object" && "run" in job.deploy) {
-        // The product's own release command replaces the deploy gate.
-        if (delegated) holdIfPaused("the controller handoff");
-        const own = await exec(shell(job.deploy.run), {
-          cwd: tree.dir,
-          env: facts,
-          timeoutS: job.deploy.timeoutS ?? 1800,
-        });
-        output = `${own.stdout}${own.stderr}`;
-        if (own.code !== 0) {
-          refused = delegated;
-          throw new Stop("failed", "deploy_failed", `${job.deploy.run} exit ${own.code}${exitClass(own.code)}`);
-        }
-        // A release the product may only make at a set time (a maintenance window with an advance notice): the
-        // command booked it and says when on a `KIT_DEPLOY_SCHEDULED: <when>` line. That is the run's end, not a
-        // question for the owner: outcome `scheduled`, the PR stays open, its issues stay with it.
-        const later = /^KIT_DEPLOY_SCHEDULED:[ \t]*(\S.*)$/m.exec(own.stdout)?.[1]?.trim();
-        if (later) throw new Stop("ok", "scheduled", later.slice(0, 200));
-        if (delegated) {
-          facts.KIT_COMMIT = await confirmControllerMerge(s, exec, tree.dir, own.stdout, head).catch((e: unknown) => {
-            throw new Stop("failed", "deploy_failed", e instanceof Error ? e.message : String(e));
+    /** Tier A: the fleet-wide one-change-at-a-time lock, released when the deploy step ends. */
+    const tierLock: { release: (() => void) | null } = { release: null };
+    try {
+      await timed("deploy", async () => {
+        // The release and poll commands must know what they act on: the run's facts are in their environment.
+        const facts = {
+          KIT_RUN_ID: runId,
+          KIT_PRODUCT: s.product,
+          KIT_JOB: job.id,
+          KIT_PR_URL: prUrl,
+          KIT_COMMIT: rec.commit ?? "",
+          KIT_REPO_DIR: s.repoDir,
+          // The last commit released from this machine: what to deploy is the difference from it, never from the
+          // release checkout's previous HEAD (from-main-checkout.sh prefers it for KIT_RELEASE_FROM).
+          KIT_LAST_DEPLOYED: ledger.lastDeployed(s.product) ?? "",
+          // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
+          KIT_RELEASE_HOLDER: String(process.pid),
+          ...(delegated ? { KIT_PR_HEAD: head } : {}),
+          // gate steps the box left to the controller (security.md rule 13): it runs them on this head before it merges
+          ...(delegated && hostLeft?.head === head ? { KIT_HOST_STEPS: hostLeft.steps.join(",") } : {}),
+        };
+        /** Journal row of a release under the result contract (closed after verify; left open = hold). */
+        let journal = "";
+        /** The counted outcome and kept result of that release, recorded when the row closes. */
+        let counted = { outcome: "released", result: "" };
+        // A hold (an unknown release outcome, by `kit release` or a runner run) blocks every release of the product until
+        // `kit release reconcile`; under the release lock any unsettled row is one (open rows belong to dead writers).
+        const held = ledger.unsettledReleases(s.product);
+        if (held.length)
+          throw new Stop(
+            "failed",
+            "human_needed",
+            `product on hold since ${new Date(held[0]?.opened_at ?? 0).toISOString()} (${held[0]?.run_id}): kit release reconcile`,
+          );
+        if (typeof job.deploy === "object" && "run" in job.deploy) {
+          // The product's own release command replaces the deploy gate.
+          if (delegated) holdIfPaused("the controller handoff");
+          // A T2 command with a `reason` runs under the release contract of `kit release` (release-contract.md rule 7):
+          // a hold blocks it, a journal row is written before it mutates, and its exit counts only with `$KIT_RESULT`
+          // evidence; anything else holds the product for a person (nobody rolls back a second time).
+          const contract = !!job.deploy.reason?.trim();
+          // The result contract lives in the rollout module, which a platform install does not have: loaded only when
+          // a job releases under it (install-shape.test.ts keeps the runner's static imports inside platformModules).
+          const { cleanResult, judge, parseResult } = contract
+            ? await import("../../cli/src/release/result.ts").catch(() => {
+                throw new Stop(
+                  "failed",
+                  "deploy_failed",
+                  "release contract (kit rollout module) is not installed (env)",
+                );
+              })
+            : ({} as typeof import("../../cli/src/release/result.ts"));
+          // Production downtime tier (release-contract.md rule 8): tier A runs the same checks as `kit release run`.
+          const rel = await releaseConfig(s.repoDir);
+          const tier = tierOf(rel);
+          if (tier === "A") {
+            const bad = [
+              ...(contract ? [] : ["tier A needs deploy.reason (the release contract)"]),
+              ...tierErrors(tier, rel, job.verify?.url),
+            ];
+            if (bad.length)
+              throw new Stop("failed", "deploy_failed", `tier A: ${bad.join("; ")}: nothing was released`);
+            const t = takeTierALock(s.stateDir, s.product, (pid) => {
+              try {
+                process.kill(pid, 0);
+                return true;
+              } catch {
+                return false;
+              }
+            });
+            if (!t.release)
+              throw new Stop("failed", "deploy_failed", `another tier A change is going (${t.holder}) (transient)`);
+            tierLock.release = t.release;
+            for (const [name, cmd] of [
+              ["rollback check", rel.rollbackCheck ?? ""],
+              ["backup", rel.backup ?? ""],
+            ] as const) {
+              const r = await exec(shell(productKitCommand(cmd, process.env, tree.dir)), {
+                cwd: tree.dir,
+                env: productEnv(facts),
+                timeoutS: 1800,
+              });
+              if (r.code !== 0)
+                throw new Stop(
+                  "failed",
+                  "deploy_failed",
+                  `tier A ${name} failed (exit ${r.code}): nothing was released`,
+                );
+            }
+          }
+          const resultDir = contract ? mkdtempSync(join(tmpdir(), "kit-release-")) : "";
+          const readyDir = tier === "A" ? mkdtempSync(join(tmpdir(), "kit-ready-")) : "";
+          if (contract) {
+            // one row per attempt, never reused (a resumed run already has one)
+            const command = job.deploy.run;
+            const row = (id: string) => ({
+              run_id: id,
+              product: s.product,
+              job: job.id,
+              commit_sha: rec.commit || head,
+              level: "T2",
+              command,
+              host: s.host,
+              pid: process.pid,
+              opened_at: Date.now(),
+            });
+            journal = ledger.openRelease(row(runId)) ? runId : `${runId}.${Date.now().toString(36)}`;
+            if (journal !== runId) ledger.openRelease(row(journal));
+            Object.assign(facts, {
+              KIT_RESULT: join(resultDir, "result.json"),
+              KIT_TIER: tier,
+              ...(tier === "A" ? { KIT_READY: join(readyDir, "ready"), KIT_RELEASE_MARK: runId } : {}),
+            });
+          }
+          let text = "";
+          let breached = false;
+          const probe =
+            tier === "A" && job.verify?.url
+              ? startProbe(
+                  job.verify.url,
+                  () => existsSync(join(readyDir, "ready")),
+                  () => {
+                    // users down 30 s in a row: stop the command, roll back once (no second try)
+                    breached = true;
+                    killMarked(runId);
+                  },
+                )
+              : null;
+          const own = await exec(shell(productKitCommand(job.deploy.run, process.env, tree.dir)), {
+            cwd: tree.dir,
+            // the release command's builds go ahead of background work in the build queue (releaseUrgency)
+            env: productEnv({ ...facts, ...releaseUrgency() }),
+            timeoutS: job.deploy.timeoutS ?? 1800,
+          }).finally(() => {
+            if (!contract) return;
+            const file = join(resultDir, "result.json");
+            // a file far over the contract's limit is not even read (it counts as no result)
+            // only a regular file counts (a directory or a pipe is no result and must never block the runner)
+            const st = existsSync(file) ? lstatSync(file) : null;
+            if (st?.isFile()) text = st.size > 128_000 ? "x".repeat(64_001) : readFileSync(file, "utf8");
+            rmSync(resultDir, { recursive: true, force: true });
           });
-          markFixed(facts.KIT_COMMIT);
+          output = `${own.stdout}${own.stderr}`;
+          let incident: string[] = [];
+          if (probe) {
+            if (breached)
+              await exec(shell(productKitCommand(rel.rollback ?? "", process.env, tree.dir)), {
+                cwd: tree.dir,
+                env: productEnv(facts),
+                timeoutS: 900,
+              });
+            incident = tierBreaches(await probe.stop(), breached);
+            rmSync(readyDir, { recursive: true, force: true });
+          }
+          if (contract) {
+            const parsed = parseResult(text);
+            if (incident.length) {
+              const why = `tier A incident: ${incident.join("; ")}`;
+              ledger.closeRelease(journal, "hold", {
+                exit_code: own.code,
+                outcome: "unknown",
+                detail: `hold: ${why}`,
+                result: parsed.result ? JSON.stringify(cleanResult(parsed.result)) : "",
+              });
+              refused = delegated;
+              throw new Stop("failed", "deploy_failed", `${why}: kit release reconcile`);
+            }
+            const v = judge(own.code === 124 ? null : own.code, parsed.result, own.code === 124);
+            const result = parsed.result ? JSON.stringify(cleanResult(parsed.result)) : "";
+            const why = `${v.why}${!v.counted && parsed.error ? ` (${parsed.error})` : ""}`;
+            if (!v.counted) {
+              ledger.closeRelease(journal, "hold", {
+                exit_code: own.code,
+                outcome: "unknown",
+                detail: `hold: ${why}`,
+                result,
+              });
+              refused = delegated;
+              throw new Stop("failed", "deploy_failed", `hold: ${why}: kit release reconcile`);
+            }
+            if (v.outcome !== "released" && v.outcome !== "noop" && v.outcome !== "submitted") {
+              ledger.closeRelease(journal, "closed", {
+                exit_code: own.code,
+                outcome: v.outcome,
+                detail: v.outcome,
+                result,
+              });
+              refused = delegated;
+              if (v.outcome === "human_needed")
+                throw new Stop("failed", "human_needed", parsed.result?.human?.[0]?.slice(0, 300) ?? "a human step");
+              throw new Stop(
+                "failed",
+                "deploy_failed",
+                `${job.deploy.run} exit ${own.code}${v.outcome === "unchanged" ? " (refused, nothing changed)" : exitClass(own.code)}`,
+              );
+            }
+            // counted 0: the journal row stays open until verify has spoken
+            counted = { outcome: v.outcome, result };
+          }
+          if (own.code !== 0) {
+            refused = delegated;
+            throw new Stop("failed", "deploy_failed", `${job.deploy.run} exit ${own.code}${exitClass(own.code)}`);
+          }
+          // A release the product may only make at a set time (a maintenance window with an advance notice): the
+          // command booked it and says when on a `KIT_DEPLOY_SCHEDULED: <when>` line. That is the run's end, not a
+          // question for the owner: outcome `scheduled`, the PR stays open, its issues stay with it.
+          const later = /^KIT_DEPLOY_SCHEDULED:[ \t]*(\S.*)$/m.exec(own.stdout)?.[1]?.trim();
+          // under the contract only a release that put nothing live may book a later one (a live result is verified)
+          if (later && (!journal || counted.outcome === "noop")) {
+            if (journal)
+              ledger.closeRelease(journal, "closed", {
+                exit_code: 0,
+                outcome: "scheduled",
+                detail: later.slice(0, 200),
+              });
+            throw new Stop("ok", "scheduled", later.slice(0, 200));
+          }
+          if (delegated) {
+            facts.KIT_COMMIT = await confirmControllerMerge(s, exec, tree.dir, own.stdout, head).catch((e: unknown) => {
+              const why = e instanceof Error ? e.message : String(e);
+              if (journal)
+                ledger.closeRelease(journal, "hold", {
+                  exit_code: 0,
+                  outcome: "unknown",
+                  detail: `hold: the controller merge was not confirmed (${why.slice(0, 300)})`,
+                  result: counted.result,
+                });
+              throw new Stop("failed", "deploy_failed", why);
+            });
+            markFixed(facts.KIT_COMMIT);
+          }
+        } else {
+          const d = await gate(s, exec, tree.dir, "deploy", typeof job.deploy === "object" ? job.deploy.platforms : []);
+          if (!d.ok) {
+            output = d.failure;
+            throw new Stop("failed", d.needsHuman ? "human_needed" : "deploy_failed", d.reason);
+          }
         }
-      } else {
-        const d = await gate(s, exec, tree.dir, "deploy", typeof job.deploy === "object" ? job.deploy.platforms : []);
-        if (!d.ok) {
-          output = d.failure;
-          throw new Stop("failed", d.needsHuman ? "human_needed" : "deploy_failed", d.reason);
+        const v = job.verify;
+        try {
+          if (v?.run) {
+            const done = await exec(shell(productKitCommand(v.run, process.env, tree.dir)), {
+              cwd: tree.dir,
+              env: productEnv(facts),
+              timeoutS: v.timeoutS,
+            });
+            output = `${done.stdout}${done.stderr}`;
+            if (done.code !== 0) throw new Stop("failed", "verify_failed", `${v.run} exit ${done.code}`);
+          }
+          if (v?.url && !(await healthy(v.url, v.timeoutS, interrupt)))
+            throw new Stop("failed", "verify_failed", `${v.url} did not answer 2xx`);
+        } catch (e) {
+          // the command switched traffic and owns its restore: a failed verify after a counted release is a hold
+          if (journal)
+            ledger.closeRelease(journal, "hold", {
+              exit_code: 0,
+              outcome: "unknown",
+              detail: `hold: verify failed after the release went live (${String(e instanceof Error ? e.message : e).slice(0, 300)})`,
+              result: counted.result,
+            });
+          throw e;
         }
-      }
-      const v = job.verify;
-      if (v?.run) {
-        const done = await exec(shell(v.run), { cwd: tree.dir, env: facts, timeoutS: v.timeoutS });
-        output = `${done.stdout}${done.stderr}`;
-        if (done.code !== 0) throw new Stop("failed", "verify_failed", `${v.run} exit ${done.code}`);
-      }
-      if (v?.url && !(await healthy(v.url, v.timeoutS, interrupt)))
-        throw new Stop("failed", "verify_failed", `${v.url} did not answer 2xx`);
-    });
+        if (journal) {
+          const { outcome } = counted;
+          if (rec.commit && rec.commit !== head) ledger.releaseCommit(journal, rec.commit);
+          ledger.closeRelease(journal, "closed", {
+            exit_code: 0,
+            outcome,
+            detail: outcome,
+            result: counted.result,
+          });
+        }
+      });
+    } finally {
+      tierLock.release?.();
+    }
   };
   /** A verified release: search engines, issue states, the release sweep and host hooks; ends the run `released`. */
   const shipped = async (tree: Tree): Promise<never> => {
     // Search engines learn about the released pages (tracking.md rule 12); a failure here never fails the release.
     if (s.search?.submit) {
       const env = { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id, KIT_COMMIT: rec.commit ?? "" };
-      await exec(shell(s.search.submit), { cwd: tree.dir, env, timeoutS: 600 }).catch(() => null);
+      await exec(shell(productKitCommand(s.search.submit, process.env, tree.dir)), {
+        cwd: tree.dir,
+        env: productEnv(env),
+        timeoutS: 600,
+      }).catch(() => null);
     }
     rec.release = rec.commit?.slice(0, 12) || null;
+    // what is live now: the next release diffs from it (KIT_LAST_DEPLOYED)
+    if (rec.commit && /^[0-9a-f]{40}$/.test(rec.commit))
+      ledger.recordReleased({ run_id: runId, product: s.product, job: job.id, commit_sha: rec.commit, host: s.host });
     for (const id of rec.issues)
       queueTransition(ledger, s, rec, id, "released", { commit: rec.commit ?? "", release: rec.release });
     // The release also ships every earlier fix still `fixed` on Watch (merged by another job, by hand, or by a squash
@@ -1828,7 +2082,7 @@ async function locked(
       // an unreadable diff counts as a dependency change (install again rather than gate on old dependencies)
       const deps = diff.code !== 0 || diff.stdout.split("\0").some((f) => DEPENDENCY_FILES.test(f));
       if (s.warmCommand && deps) {
-        const warm = await exec(shell(s.warmCommand), { cwd: tree.dir, timeoutS: 1800 });
+        const warm = await exec(shell(s.warmCommand), { cwd: tree.dir, env: productEnv({}), timeoutS: 1800 });
         if (warm.code !== 0)
           throw new Stop(
             "failed",
@@ -1961,13 +2215,21 @@ async function locked(
     rec.pr_url = prUrl;
     ledger.upsertRun(rec);
     for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
-    if (job.merge === "pr") throw new Stop("ok", "pr_open");
+    if (job.merge === "pr") {
+      const names = await exec(
+        ["git", "diff", "--name-only", "-z", "--no-renames", `refs/remotes/origin/${s.baseBranch}...${work.head}`],
+        { cwd: tree.dir },
+      );
+      const hold = pricingHold(names.stdout.split("\0").filter(Boolean), s.review.pricing, prUrl);
+      if (hold?.action) rec.action = scrub(hold.action);
+      throw new Stop("ok", "pr_open");
+    }
     // A controller merge hands the unmerged head to the product's release command with the runner's credentials: a
     // boxed run's only after the merge decision allowed that exact head (below; security.md rule 13).
     // Decision layer (standard `security.md`, `trust/decide.ts`): a run fed by outsiders' text merges only when its
     // input was not flagged, it stays out of the protected paths (CI, hooks, deploy, secrets, dependencies, agent
     // instructions, auth/payment), no canary value is in the diff and the second check (if any) says ok. Otherwise the
-    // PR stays open with the reason; nobody is asked. A diff the runner cannot read holds the PR (fail closed).
+    // PR stays open with the reason. Pricing changes wait for the owner. A diff the runner cannot read holds the PR (fail closed).
     // The decision holds for this exact head: any later change of it (a controller rebase and its fix rounds) is
     // decided again before it ships.
     let decidedHead = "";
@@ -1978,7 +2240,7 @@ async function locked(
       const sha = (
         await exec(["git", "rev-parse", "--verify", `${decidedRef}^{commit}`], { cwd: tree.dir })
       ).stdout.trim();
-      const merge = /^[0-9a-f]{40}$/.test(sha)
+      const merge: MergeDecision = /^[0-9a-f]{40}$/.test(sha)
         ? await mergeDecision(
             s,
             exec,
@@ -1993,12 +2255,15 @@ async function locked(
               timed("second-check", () =>
                 reviewInBox({ s, exec, boxExec: rawExec, env, runId, job, diff, sandbox: c.sandbox }),
               ),
+            prUrl,
           )
         : { allow: false, reason: `cannot read the head of ${decidedRef}`, attack: false };
       decidedHead = sha;
+      if (merge.note && !rec.summary.includes(merge.note))
+        rec.summary = [scrub(merge.note), rec.summary].filter(Boolean).join("\n");
       if (merge.allow) return;
       // the second check's machine failed: the PR waits, `autopilot retry` resumes the run and decides again
-      if ("retry" in merge && merge.retry) throw new Stop("skipped", "gate_queue", merge.reason.slice(0, 300));
+      if (merge.retry) throw new Stop("skipped", "gate_queue", merge.reason.slice(0, 300));
       if (merge.attack)
         await reportSecurity(
           ledger,
@@ -2006,7 +2271,7 @@ async function locked(
           { id: `${runId}:security`, kind: "canary", what: `${job.id} run ${runId}: ${merge.reason}, PR ${prUrl}` },
           { exec, env },
         ).catch(() => false);
-      rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
+      rec.action = scrub(merge.action ?? "");
       ledger.upsertRun(rec);
       throw new Stop("ok", "pr_open", `held: decision deny merge: ${merge.reason}`.slice(0, 300));
     };
@@ -2135,6 +2400,9 @@ async function locked(
       if (!delegated) {
         holdIfPaused("the merge");
         await decideAgain();
+        // the proof again under the release lock, on the decided head: the head or its status may have changed while
+        // the run waited for the lock
+        if (job.gate !== "none") await requireGateProof(s, exec, decidedHead);
         markFixed(
           await mergePr(
             s,
@@ -2434,7 +2702,11 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
   const added = await exec(["git", "worktree", "add", "--quiet", "--detach", dir, tip], { cwd: s.repoDir });
   if (added.code !== 0) return null;
   try {
-    if (s.warmCommand && (await exec(shell(s.warmCommand), { cwd: dir, timeoutS: 1800 })).code !== 0) return null;
+    if (
+      s.warmCommand &&
+      (await exec(shell(s.warmCommand), { cwd: dir, env: productEnv({}), timeoutS: 1800 })).code !== 0
+    )
+      return null;
     // the base check runs the same gate as the run's own tree, so it gets the same owner: a runner-owned base
     // worktree failed the owner's local gate steps (unwritable tree) and called a green base red for hours
     if (
@@ -2447,7 +2719,7 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
     const own = typeof job.deploy === "object" && "run" in job.deploy ? job.deploy.baseCheck : undefined;
     let reason = "";
     if (own) {
-      const r = await exec(shell(own), { cwd: dir, timeoutS: 3600 });
+      const r = await exec(shell(own), { cwd: dir, env: productEnv({}), timeoutS: 3600 });
       if (r.code === 0) return null;
       reason = `${own} exit ${r.code}`;
     } else {
@@ -2575,8 +2847,6 @@ async function boxGateStatus(
 ): Promise<void> {
   const state = await gateStatus(s, exec, s.repoDir, head);
   if (state === "success") return;
-  // an unreadable status is no proof: the full gate still runs on a head the box did not gate
-  if (state === null && gated === head) return;
   if (gated !== head) {
     const g = await gateFull();
     if (g.timedOut) throw new GateQueued({ commits: 1, head, subject: "", issues: [] }, g.reason);
@@ -2592,11 +2862,25 @@ async function boxGateStatus(
     `gate full passed in the sandbox (autopilot ${job.id} run ${runId})`,
     url,
   );
+  await requireGateProof(s, exec, head);
 }
 
 /**
- * Make sure the PR head carries a green `kit/gate-full` before the merge. Unreadable status (no forge or login):
- * nothing to do. Green on this sha: reuse it. Otherwise run `kit gate full` here (pushed now, so the gate posts the
+ * The merge proof (forge.md rule 3): `kit/gate-full` success on the exact head, read back from the forge. Missing,
+ * red or unreadable (no forge, no login, forge down) holds the merge: the run fails and the PR stays open.
+ */
+async function requireGateProof(s: Settings, exec: Exec, head: string): Promise<void> {
+  const state = await gateStatus(s, exec, s.repoDir, head);
+  if (state !== "success")
+    throw new Stop(
+      "failed",
+      "merge_failed",
+      `no merge proof: ${GATE_STATUS_CONTEXT} is ${state ?? "unreadable"} on ${head.slice(0, 12)} (the PR stays open)`,
+    );
+}
+
+/**
+ * Make sure the PR head carries a green `kit/gate-full` before the merge. Green on this sha: reuse it. Otherwise run `kit gate full` here (pushed now, so the gate posts the
  * status itself; passes of this tree come from the cache); a red gate stops the run like any gate failure.
  */
 async function ensureGateStatus(
@@ -2609,10 +2893,10 @@ async function ensureGateStatus(
   deadline: number,
 ): Promise<void> {
   const head = (await exec(["git", "rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
-  if (!head) return;
+  if (!head) throw new Stop("failed", "merge_failed", "no merge proof: the head of the change is unknown");
   // the forge login is needed here: from the main checkout, never inside a worktree the session wrote
   const state = await gateStatus(s, exec, s.repoDir, head);
-  if (state === null || state === "success") return;
+  if (state === "success") return;
   const url = runPageUrl(s, job.id, runId);
   const g = await gate(
     s,
@@ -2629,6 +2913,7 @@ async function ensureGateStatus(
   // A product on an older kit gates without posting: the gate just passed on this exact head, so post it from here.
   if ((await gateStatus(s, exec, s.repoDir, head)) !== "success")
     await postGateStatus(s, exec, s.repoDir, head, `gate full passed (autopilot ${job.id} run ${runId})`, url);
+  await requireGateProof(s, exec, head);
 }
 
 /** Tracked files with uncommitted changes (untracked build output does not count). */
@@ -2722,7 +3007,7 @@ export type Reviewer = (
 /**
  * The merge decision of a run (`trust/decide.ts` decideMerge) from what the runner itself reads: the changed paths,
  * their modes and the diff of base...head (NUL-separated, no rename folding), the canary values, the security scan of
- * the new commits and the second check. Operator runs are only scanned for canaries. Git failing to list the change =
+ * the new commits and the second check. Operator runs also check review paths. Git failing to list the change =
  * not allowed (fail closed). The second check runs last, only when everything else allows the merge.
  */
 export async function mergeDecision(
@@ -2737,7 +3022,8 @@ export async function mergeDecision(
   /** What is decided: the run branch for an untrusted run (what is pushed and merged, not a HEAD tree code moved). */
   head = "HEAD",
   review?: Reviewer,
-): Promise<ReturnType<typeof decideMerge> & { retry?: boolean }> {
+  prUrl = "",
+): Promise<MergeDecision> {
   // the session could move `origin/<base>` (a forged base hides the change from the diff): fetch it now, the
   // decision compares against the base the forge holds; no base, no decision (fail closed)
   if (profile !== "operator") {
@@ -2781,7 +3067,22 @@ export async function mergeDecision(
     canaryMissing: canaries.missing,
     flagged,
   };
-  if (profile !== "contained") return decideMerge({ ...facts, secondCheck: profile === "operator" ? 0 : null });
+  const pricing = pricingHold(files, s.review.pricing, prUrl);
+  if (pricing || profile !== "contained") {
+    const base = decideMerge({ ...facts, secondCheck: profile === "operator" ? 0 : null });
+    if (!base.allow && base.attack) return base;
+    if (pricing) return pricing;
+    const hits = protectedHits(files, s.review.paths);
+    if (!base.allow || !hits.length) return base;
+    if (s.security.secondCheck) {
+      const code = await secondCheckCommand(s, exec, s.security.secondCheck, runId, t, patch.stdout);
+      return reviewVerdict(hits, s.review.required, code);
+    }
+    const result = await review?.(patch.stdout);
+    if (result?.infra)
+      return { allow: false, attack: false, retry: true, reason: `the second check could not run: ${result.note}` };
+    return reviewVerdict(hits, s.review.required, result?.code ?? null);
+  }
   const shape = await changeShape(exec, dir, range);
   if (!shape) return { allow: false, reason: "cannot read the modes of the change (git diff --raw)", attack: false };
   // what the review reads: the text diff without images (data, not code; their bytes would only pad it)

@@ -6,7 +6,7 @@
 import { resolve } from "node:path";
 import { type Args, bool, str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
-import { ensureGateStatus, publishRecordedForHead } from "../forge/gate-status.ts";
+import { ensureGateStatus, gateContext, publishRecordedForHead } from "../forge/gate-status.ts";
 import {
   ForgeError,
   type MergeStyle,
@@ -50,6 +50,9 @@ const KEYS = USAGE.map((u) =>
     .join(" "),
 );
 
+/** Actions that write on the forge: under --dry-run they only answer their plan. */
+const WRITES = new Set(["pr create", "pr merge", "pr close", "status set", "release create"]);
+
 const need = (args: Args, name: string): string => {
   const v = str(args, name);
   if (v === undefined || v === "") throw new ForgeError("usage", `--${name} is required`);
@@ -70,6 +73,26 @@ export async function forge(ctx: Ctx): Promise<Result> {
       if (!target) throw new ForgeError("usage", `${key} needs ${what}`);
       return target;
     };
+    // --dry-run: a writing action makes no change at all (no status posted, no gate run, no merge): it answers the plan.
+    if (ctx.dryRun && WRITES.has(key)) {
+      const plan = [{ action: key.replace(" ", "-"), target: target ?? str(args, "head") ?? "" }];
+      const extra: Record<string, unknown> = {};
+      if (key === "pr merge") {
+        // reads only, best effort: an unreadable PR or status still answers the plan
+        const view = await driver.prView(arg("a PR URL or number")).catch(() => null);
+        const head = str(args, "head-sha") || view?.headSha || "";
+        extra.head = head || "unknown";
+        extra.gate = head
+          ? await driver
+              .statusGet(head)
+              .then((c) => requiredStatus(c, gateContext("full")).state)
+              .catch(() => "unreadable")
+          : "unknown";
+      }
+      return ok({ ...where, dryRun: true, plan, ...extra }, `dry run: would ${key} ${plan[0]?.target ?? ""}`.trim(), [
+        `kit forge ${key}${target ? ` ${target}` : ""} (without --dry-run)`,
+      ]);
+    }
     switch (key) {
       case "auth": {
         const who = await driver.auth(ctx.offline);
@@ -99,24 +122,38 @@ export async function forge(ctx: Ctx): Promise<Result> {
       case "pr merge": {
         const styles = (["squash", "rebase", "merge"] as MergeStyle[]).filter((s) => bool(args, s));
         if (styles.length > 1) throw new ForgeError("usage", "choose one of --squash, --rebase, --merge");
-        // Branch protection may require kit/gate-full: publish the gate verdict this machine recorded for the PR
-        // head (it ran before the push, when the forge did not have the commit yet). Never on another repo's URL.
+        const view = await driver.prView(arg("a PR URL or number")).catch(() => null);
+        const head = str(args, "head-sha") || view?.headSha;
+        // Publish the gate verdict this machine recorded for the PR head (it ran before the push, when the forge did
+        // not have the commit yet). Never on another repo's URL.
         if (!str(args, "repo")) {
           const dir = resolve(str(args, "dir") ?? ".");
-          const view = await driver.prView(arg("a PR URL or number")).catch(() => null);
-          const head = str(args, "head-sha") || view?.headSha;
           const note = head ? await publishRecordedForHead(dir, driver, head) : "";
           if (note) console.error(`kit forge pr merge: ${note}`);
-          // Still no green kit/gate-full where the base requires it: gate the head here (cached), or say why not.
+          // Still no green kit/gate-full: gate the head here (cached), or say why not. --no-gate only skips this run.
           if (head && !bool(args, "no-gate")) {
             const ensured = await ensureGateStatus(dir, driver, head, view?.base);
             if (ensured) console.error(`kit forge pr merge: ${ensured}`);
           }
         }
+        // The merge proof on every path (forge.md rule 3): kit/gate-full success on the exact head, read back from
+        // the forge. Missing, red or unreadable: no merge, whatever the branch protection says.
+        const proof = head
+          ? await driver
+              .statusGet(head)
+              .then((c) => requiredStatus(c, gateContext("full")).state)
+              .catch(() => "unreadable")
+          : "unknown (no head)";
+        if (proof !== "success")
+          throw new ForgeError(
+            "status-checks-missing",
+            `no merge proof: kit/gate-full is ${proof} on ${head ? head.slice(0, 12) : "the PR head"}; run the full gate on that head, then merge`,
+          );
         const pr = await driver.prMerge(arg("a PR URL or number"), {
           style: styles[0] ?? "squash",
           deleteBranch: bool(args, "delete-branch"),
-          headSha: str(args, "head-sha"),
+          // the commit the proof was read for: the forge merges that one or nothing
+          headSha: head,
         });
         return ok({ ...where, pr }, `merged ${pr.url}${pr.mergeCommit ? ` as ${pr.mergeCommit}` : ""}`);
       }

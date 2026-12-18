@@ -10,6 +10,7 @@ import {
   cleanHead,
   describe as describeText,
   ensureGateStatus,
+  fullGateArgs,
   isPushed,
   publishRecordedForHead,
   readVerdict,
@@ -170,36 +171,59 @@ describe("before a merge: the head gets its kit/gate-full", () => {
       return 0;
     };
     // commit not on a remote-tracking ref: the gate only records; ensure publishes the record
-    expect(await ensureGateStatus(dir, d, sha, "main", pass)).toBe(
+    expect(await ensureGateStatus(dir, d, sha, undefined, pass)).toBe(
       `ran kit gate full on ${sha.slice(0, 12)}: kit/gate-full success`,
     );
     expect(ran).toEqual([dir]);
     expect(posted.map((p) => [p.sha, p.o.context, p.o.state])).toEqual([[sha, "kit/gate-full", "success"]]);
     // green now: nothing to do
-    expect(await ensureGateStatus(dir, d, sha, "main", pass)).toBe("");
+    expect(await ensureGateStatus(dir, d, sha, undefined, pass)).toBe("");
     expect(ran).toHaveLength(1);
     // a failed gate refuses the merge with the stable code
     const red = fakeDriver();
-    const failed = (await ensureGateStatus(dir, red.d, sha, "main", async () => 5).catch((e) => e)) as ForgeError;
+    const failed = (await ensureGateStatus(dir, red.d, sha, undefined, async () => 5).catch((e) => e)) as ForgeError;
     expect(failed.code).toBe("status-checks-missing");
-    // unreadable protection (bot token on Forgejo: 403) counts as maybe required
+    // the branch protection is not consulted (unreadable for a bot token on Forgejo, or not requiring it): gated
     const unreadable = fakeDriver({ required: new ForgeError("auth-failed", "403") });
     let n = 0;
-    await ensureGateStatus(dir, unreadable.d, sha, "main", async (w) => (n++, pass(w)));
+    await ensureGateStatus(dir, unreadable.d, sha, undefined, async (w) => (n++, pass(w)));
     expect(n).toBe(1);
   });
 
-  test("not required, opted out, or the checkout is elsewhere: no gate run", async () => {
+  test("not required by the branch protection: still gated (every merge needs the proof)", async () => {
+    const { dir, sha } = repo("ensure-unprotected");
+    let ran = 0;
+    const gate = async (where: string) => {
+      ran++;
+      recordVerdict(where, { sha, gate: "full", state: "success", description: "gate full passed" });
+      return 0;
+    };
+    expect(await ensureGateStatus(dir, fakeDriver({ required: [] }).d, sha, undefined, gate)).toMatch(
+      /^ran kit gate full/,
+    );
+    expect(ran).toBe(1);
+  });
+
+  test("the merge gate runs affected-only against the PR's base (no base: every step)", async () => {
+    const { dir, sha } = repo("ensure-affected");
+    const bases: (string | undefined)[] = [];
+    const { d } = fakeDriver();
+    await ensureGateStatus(dir, d, sha, "main", async (_w, base) => (bases.push(base), 0));
+    expect(bases).toEqual(["main"]);
+    expect(fullGateArgs("/r", "main")).toEqual(["gate", "full", "--dir", "/r", "--affected", "--base", "origin/main"]);
+    expect(fullGateArgs("/r")).toEqual(["gate", "full", "--dir", "/r"]);
+  });
+
+  test("opted out, or the checkout is elsewhere: no gate run", async () => {
     const { dir, sha } = repo("ensure-skip");
     let ran = 0;
     const gate = async () => (ran++, 0);
-    expect(await ensureGateStatus(dir, fakeDriver({ required: [] }).d, sha, "main", gate)).toBe("");
     writeFileSync(join(dir, "dirty.txt"), "x\n");
-    expect(await ensureGateStatus(dir, fakeDriver().d, sha, "main", gate)).toMatch(/not cleanly at it/);
-    expect(await ensureGateStatus(dir, fakeDriver().d, "f".repeat(40), "main", gate)).toMatch(/not cleanly at it/);
+    expect(await ensureGateStatus(dir, fakeDriver().d, sha, undefined, gate)).toMatch(/not cleanly at it/);
+    expect(await ensureGateStatus(dir, fakeDriver().d, "f".repeat(40), undefined, gate)).toMatch(/not cleanly at it/);
     process.env.KIT_GATE_STATUS = "0";
     try {
-      expect(await ensureGateStatus(dir, fakeDriver().d, sha, "main", gate)).toBe("");
+      expect(await ensureGateStatus(dir, fakeDriver().d, sha, undefined, gate)).toBe("");
     } finally {
       delete process.env.KIT_GATE_STATUS;
     }
@@ -409,10 +433,95 @@ test("kit forge pr merge: no status, gate cannot pass here -> exit 5 status-chec
     expect(gated.code).toBe(5);
     expect(gated.out).toContain("status-checks-missing: kit gate full failed");
     expect(seen).not.toContain("POST /pulls/4/merge");
-    // --no-gate: the forge's own refusal keeps its text and gets the stable code (never merge-style-not-allowed)
+    // --no-gate only skips the gate run here: without the proof on the head there is still no merge call
     const refused = await run("--no-gate");
     expect(refused.code).toBe(5);
-    expect(refused.out).toMatch(/status-checks-missing: POST .*HTTP 405: Not all required status checks successful/);
+    expect(refused.out).toContain("status-checks-missing: no merge proof: kit/gate-full is none");
+    expect(seen).not.toContain("POST /pulls/4/merge");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("kit forge pr merge: the proof is read back on every path (unprotected base, --no-gate, --repo, unreadable)", async () => {
+  const seen: string[] = [];
+  let sha = "";
+  let statusMode: "none" | "error" | "success" = "none";
+  let forgeRefuses = false;
+  const bodies: Record<string, unknown>[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const p = url.pathname.replace("/api/v1/repos/acme/app", "");
+      seen.push(`${req.method} ${p}`);
+      const pr = {
+        number: 5,
+        html_url: `${url.origin}/acme/app/pulls/5`,
+        state: "open",
+        merged: false,
+        title: "fix: z",
+        head: { ref: "fix", sha },
+        base: { ref: "main" },
+        merge_commit_sha: null,
+      };
+      if (p === "/pulls/5" && req.method === "GET") return Response.json(pr);
+      if (p === `/commits/${sha}/status`) {
+        if (statusMode === "error") return Response.json({ message: "boom" }, { status: 500 });
+        const statuses = statusMode === "success" ? [{ context: "kit/gate-full", state: "success" }] : [];
+        return Response.json({ sha, state: statusMode === "success" ? "success" : "", statuses });
+      }
+      // an unprotected base: the forge itself would merge anything
+      if (p === "/branches/main") return Response.json({ name: "main", protected: false });
+      if (p === "/pulls/5/merge" && req.method === "POST") {
+        bodies.push((await req.json()) as Record<string, unknown>);
+        if (forgeRefuses)
+          return Response.json({ message: "Not all required status checks successful" }, { status: 405 });
+        return new Response(null, { status: 200 });
+      }
+      return Response.json({ message: "not found" }, { status: 404 });
+    },
+  });
+  try {
+    const origin = `http://127.0.0.1:${server.port}/acme/app.git`;
+    const r = repo("cli-proof", origin);
+    sha = r.sha;
+    const run = async (...extra: string[]) => {
+      const p = Bun.spawn([process.execPath, MAIN, "forge", "pr", "merge", "5", "--squash", ...extra], {
+        cwd: r.dir,
+        env: { ...clean, KIT_FORGE_TOKEN: "tk" } as Record<string, string>,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([
+        new Response(p.stdout).text(),
+        new Response(p.stderr).text(),
+        p.exited,
+      ]);
+      return { out: out + err, code };
+    };
+    for (const extra of [["--no-gate"], ["--repo", origin], ["--head-sha", sha, "--no-gate"]]) {
+      const refused = await run(...extra);
+      expect(refused.code).toBe(5);
+      expect(refused.out).toContain("no merge proof: kit/gate-full is none");
+    }
+    statusMode = "error";
+    const unreadable = await run("--no-gate");
+    expect(unreadable.code).toBe(5);
+    expect(unreadable.out).toContain("no merge proof: kit/gate-full is unreadable");
+    expect(seen).not.toContain("POST /pulls/5/merge");
+    // green on the exact head: merged; a forge refusal still keeps its text and the stable code
+    statusMode = "success";
+    forgeRefuses = true;
+    const raced = await run("--no-gate");
+    expect(raced.code).toBe(5);
+    expect(raced.out).toMatch(/status-checks-missing: POST .*HTTP 405: Not all required status checks successful/);
+    forgeRefuses = false;
+    expect((await run("--head-sha", sha)).code).toBe(0);
+    expect((await run()).code).toBe(0);
+    expect(seen.filter((l) => l === "POST /pulls/5/merge")).toHaveLength(3);
+    // the merge names the head the proof was read for, also without --head-sha
+    expect(bodies.map((b) => b.head_commit_id)).toEqual([sha, sha, sha]);
   } finally {
     server.stop(true);
   }

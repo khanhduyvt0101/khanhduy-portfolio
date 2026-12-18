@@ -16,6 +16,8 @@ the store and distribution knowledge around them. Per platform:
 | macOS direct download (Developer ID, notarization, disk image, update feed) | `references/macos-direct.md` |
 | Android (Play App Signing, tracks) | `references/android.md` |
 | Windows desktop (code signing, installer, update feed) | `references/windows.md` |
+| Linux desktop (AppImage feed, Flathub rules, build hosts) | `references/linux.md` |
+| Store channel adapters `app-store`, `play`, `sparkle` (publish, status, rollback) | `references/channel-adapters.md` |
 
 Store consoles, signing tools, notary services and update frameworks change their commands, forms, limits and
 review rules often. Nothing here is a command for them: before each step read the tool's current official docs
@@ -40,16 +42,16 @@ An agent never does these alone; list them as human steps (`pack.json` `human`) 
 
 ## Identities and keys (inventory first)
 
-Keep one table in the product docs (name, kind, where the private part lives, who can renew, expiry date, backup
-location). Values never; names only. The kinds a product usually needs:
+Keep one table in `docs/signing-keys.md` (columns Name | Kind | Private part | Renews | Expires | Backup; Expires is
+`YYYY-MM-DD` or `never`). Values never; names only. `kit doctor` warns 30 days before an expiry and fails past it. The kinds a product usually needs:
 
 - Apple: distribution certificate (store builds), Developer ID Application certificate (direct downloads),
   provisioning profiles, an App Store Connect API key (upload, metadata, review), a notary credential, a push key.
 - Update feed signing key (direct downloads): losing it means no update reaches existing installs again.
-- Windows: a code-signing certificate or a cloud signing account with a certificate profile.
+- Windows: a Partner Center account for the Store (no certificate: the Store signs); a code-signing identity only to sign the direct installer.
 - Android: the upload key and its backup (the store keeps the app signing key), a store service account.
 
-Put each expiry in the owner's calendar or a scheduled check; none of the reference products had one. Rotate a
+The doctor check is the scheduled warning (it runs in every gate and autopilot doctor pass). Rotate a
 key by adding the new one before removing the old one (both feed keys and store API keys), then delete the old
 key everywhere it was stored (`secrets.md` rules 6 and 8).
 

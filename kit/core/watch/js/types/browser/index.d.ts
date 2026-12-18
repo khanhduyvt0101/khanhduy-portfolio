@@ -4,10 +4,14 @@ import type { Item } from "../core/transport.js";
 import { type Dict } from "../core/util.js";
 import { describeEl } from "./instrument.js";
 export type ReplayOptions = {
+    /** privacy profile. "open" (default): only passwords, one-time codes, card fields and [data-watch-mask] are
+     * masked. "mask-all": every text, input value and image/media element is masked. [data-watch-mask] / [data-watch-block]
+     * markers work in both; `maskTextSelector`, `blockSelector`, `maskInputSelector` only add to the profile (tighten). */
+    profile?: ReplayProfile;
     sampleRate?: number;
     maskTextSelector?: string;
     blockSelector?: string;
-    /** mask every input value (default false: only passwords, one-time codes, card fields and [data-watch-mask] inputs) */
+    /** mask every input value (always true in the "mask-all" profile) */
     maskAllInputs?: boolean;
     /** extra CSS selector whose inputs are masked in addition to the sensitive defaults */
     maskInputSelector?: string;
@@ -21,6 +25,8 @@ export type ReplayOptions = {
     }[]);
     [k: string]: unknown;
 };
+/** session replay privacy profiles (see ReplayOptions.profile) */
+export type ReplayProfile = "mask-all" | "open";
 /** web vitals (docs/HEATMAPS.md, appendix): one `$web_vitals` event per page view, sampled per page view */
 export type WebVitalsOptions = {
     sampleRate?: number;
@@ -86,7 +92,11 @@ export type BrowserOptions = CoreOptions & {
     };
     sessionIdleTimeoutSeconds?: number;
     optOutByDefault?: boolean;
+    /** browser Do Not Track (navigator.doNotTrack = "1") counts as opted out (default false) */
     respectDnt?: boolean;
+    /** Global Privacy Control (navigator.globalPrivacyControl = true) counts as opted out (default true). A privacy
+     * signal wins over a stored opt-in and is checked before anything is stored: no id, cookie or replay. */
+    respectGpc?: boolean;
     errorsIgnoreConsent?: boolean;
     replay?: boolean | ReplayOptions;
     /** Core Web Vitals (LCP, INP, CLS, FCP, TTFB with attribution) as one `$web_vitals` event per page view; default on.
@@ -117,6 +127,10 @@ export declare class BrowserWatch implements ModuleHost {
     globalScope: Scope;
     private stack;
     private store;
+    /** the configured persistence; `store` is a memory store while this browser is opted out */
+    private persist;
+    /** this page's opt-out ("0") / opt-in ("1") call, authoritative for this page even if storing it failed */
+    private choice?;
     private st;
     private ckey;
     private sessionProps;
@@ -177,6 +191,8 @@ export declare class BrowserWatch implements ModuleHost {
     /** new anonymous id, new session, super props and groups cleared; device id kept unless all; consent kept */
     reset(all?: boolean): void;
     private consentKey;
+    /** a browser privacy signal is on: Global Privacy Control (unless respectGpc is false) or Do Not Track (respectDnt) */
+    privacySignal(): boolean;
     hasOptedOut(): boolean;
     optOut(): void;
     optIn(): void;

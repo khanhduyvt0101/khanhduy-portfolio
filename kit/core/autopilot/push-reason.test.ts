@@ -79,6 +79,39 @@ describe("git push reasons", () => {
     }
   });
 
+  test("a local pre-push hook's refusal shows its output, after one more try", async () => {
+    const { root, a } = repos();
+    try {
+      const hook = join(a, ".git", "hooks", "pre-push");
+      writeFileSync(hook, "#!/bin/sh\necho 'step gate: typecheck failed (boom)'\nexit 1\n");
+      chmodSync(hook, 0o755);
+      git(a, "commit", "--quiet", "--allow-empty", "-m", "more");
+      const err = await push(realExec, ["origin", "HEAD:refs/heads/ap/blog/run2"], a).then(
+        () => "",
+        (e: Error) => e.message,
+      );
+      expect(err).toContain("(after 2 tries)");
+      expect(err).toContain("hook: step gate: typecheck failed (boom)");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a local hook that fails once (a loaded host) does not fail the run", async () => {
+    const { root, a } = repos();
+    try {
+      const mark = join(root, "failed-once");
+      const hook = join(a, ".git", "hooks", "pre-push");
+      writeFileSync(hook, `#!/bin/sh\n[ -e ${mark} ] && exit 0\ntouch ${mark}\necho 'gate timed out'\nexit 1\n`);
+      chmodSync(hook, 0o755);
+      git(a, "commit", "--quiet", "--allow-empty", "-m", "flaky");
+      await push(realExec, ["origin", "HEAD:refs/heads/ap/blog/run3"], a);
+      expect(git(a, "ls-remote", "origin", "refs/heads/ap/blog/run3")).toStartWith(git(a, "rev-parse", "HEAD"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a push that works returns quietly", async () => {
     const { root, a } = repos();
     try {

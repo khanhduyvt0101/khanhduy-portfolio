@@ -2,8 +2,8 @@
 /**
  * Agent driver for Codex CLI (`autopilot.agent.command`, README in this folder). One `exec` session in the current
  * directory, prompt on stdin, events as JSONL; the token counts of its `turn.completed` events are summed into
- * `--usage-file`. Codex has no turn or budget flag: the runner's time limit bounds the session, and cost stays 0
- * unless the account bills per token (then read it from the provider). The events name no model: the ledger shows one
+ * `--usage-file`. Codex has no turn or budget flag: the runner's time limit bounds the session, and cost is unknown.
+ * The events name no model: the ledger shows one
  * only when the job sets `model`. Flags verified against codex-cli 0.174.0
  * `exec --help`; check them again after an update.
  */
@@ -61,7 +61,7 @@ export function codexArgs(
 
 /** Sum of the JSONL events: tokens of each completed turn, one turn per completed item, the first error. */
 export function codexUsage(jsonl: string, model: string) {
-  const u = { turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cost_usd: 0, model: model || null };
+  const u = { turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, model: model || null };
   let error = "";
   for (const line of jsonl.split("\n")) {
     let e: Record<string, unknown>;
@@ -121,6 +121,8 @@ if (import.meta.main) {
       ...orExit(() => codexArgs(a, [git("--git-common-dir"), git("--absolute-git-dir")], profile)),
     ],
     {
+      // the agent works on the product tree, never under a Kit pin (see the claude-code driver)
+      env: (({ KIT_PIN: _pin, ...rest }) => rest)(process.env),
       stdin: new Blob([readFileSync(a.promptFile)]),
       stdout: "pipe",
       stderr: "inherit",

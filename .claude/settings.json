@@ -30,12 +30,22 @@
     "PostToolUse": [
       {
         "matcher": "Edit|MultiEdit|Write",
-        "hooks": [{ "type": "command", "command": "bun kit/core/cli/scripts/hook-format.ts" }]
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun kit/core/config/bin/kit.ts kit/core/cli/scripts/hook-format.ts"
+          }
+        ]
       }
     ],
     "Stop": [
       {
-        "hooks": [{ "type": "command", "command": "bun kit/core/cli/scripts/hook-stop.ts" }]
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun kit/core/config/bin/kit.ts kit/core/cli/scripts/hook-stop.ts"
+          }
+        ]
       }
     ]
   }

@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 // ("Cannot find module", 2026-12-16). Optional modules load with `await import()`.
 const root = resolve(import.meta.dir, "../..");
 const kit = JSON.parse(readFileSync(join(root, "kit.json"), "utf8")) as { platformModules: string[] };
-const ENTRIES = ["core/autopilot/src/main.ts", "core/cli/src/main.ts"];
+const ENTRIES = ["host/autopilot/src/main.ts", "host/cli/src/main.ts"];
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
 function resolveLocal(from: string, spec: string): string | undefined {
@@ -38,7 +38,8 @@ function staticGraph(entry: string): Map<string, string> {
 
 function moduleOf(file: string): string | undefined {
   const rel = relative(root, file);
-  if (!rel.startsWith("core/")) return undefined;
+  // a module sits in a lane (core/, host/); a lane shim stands for the module of its name (lanes.ts)
+  if (!rel.startsWith("core/") && !rel.startsWith("host/")) return undefined;
   const parts = rel.split("/");
   const nested = `${parts[1]}/${parts[2]}`;
   return kit.platformModules.includes(nested) ? nested : parts[1];

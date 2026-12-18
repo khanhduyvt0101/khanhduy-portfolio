@@ -3,11 +3,14 @@
 The precheck already scanned this product without tokens and wrote a redacted report (path under "This run"). You
 were started because it lists at least one `patch` line (a vulnerable dependency with a fixed version in the same
 major.minor; a `patch minor` line: a High/Critical one fixed in a later minor of the same major) or one
-`image ... fix` line (a container image this product runs on the host has High/Critical packages with a fix). Your only change is to take those fixes. Everything else in the report reaches the owner's digest from
+`image ... fix` line (a container image this product runs on the host has High/Critical packages with a fix) or one
+`image ... rebuild` line (an image of this product built more than a week ago: the weekly rebuild). Your only change is
+to take those fixes. Everything else in the report reaches the owner's digest from
 the precheck; never act on it.
 
-1. Read the report. Work only on `[vuln patch ...]` and `[image fix ...]` lines (with the package lines under them);
-   ignore every other line (secrets, majors, minors without `patch minor`, host drift, missing tools, image lines without `fix`): no code,
+1. Read the report. Work only on `[vuln patch ...]`, `[image fix ...]` and `[image rebuild ...]` lines (with the
+   package lines under them); ignore every other line (secrets, majors, minors without `patch minor`, host drift,
+   missing tools, image lines without `fix` or `rebuild`): no code,
    config, docs, history or key change for them, no rotation, no message.
 2. For each patch line, move that package to the fixed version (or a later one in the same major.minor) with the
    product's own package manager in the lockfile's directory, for a transitive one through the manager's override
@@ -29,6 +32,10 @@ the precheck; never act on it.
      it and name it in `action` with the reason (the owner decides).
    Never change how the product deploys, restarts or migrates: the runner's deploy uses the product's own release
    (staged rollout, health checks). If you cannot tell the newest patch tag offline, leave it and say so in `action`.
+   For each image rebuild line: the same definition, rebuilt fresh. A digest-pinned base the dependency bot has not
+   moved yet: move it to the current digest of the same tag; a Dockerfile without the distro upgrade step in its final
+   stage: add it (as above). Nothing else changes; when the image is already current (same digest, the upgrade step
+   present), commit nothing and name the image in `action` so its next release rebuilds it.
 4. Run the package manager's frozen install and `bun run gate:fast`. A test that fails because of a bump: undo that
    one bump and name it in `action`; never change the test.
 5. Commit as `fix(deps): security patch <package> <from> -> <to>` (one commit per lockfile) or `fix(image): security

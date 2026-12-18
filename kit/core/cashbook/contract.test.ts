@@ -408,6 +408,14 @@ test("recordRevenue: one signed entry with product, environment and gross amount
   expect(String(ops[0]?.uuid)).toMatch(/^[A-Za-z0-9-]{8,64}$/); // the server's rule for a write uuid
   expect(ops[1]?.uuid).toBe(ops[0]?.uuid); // same order = same idempotency key
   expect(ops[2]?.uuid).not.toBe(ops[0]?.uuid); // its refund is another entry
+  expect(ops[0]?.args).not.toHaveProperty("amount_micros");
+  // a sub-cent pay-per-event charge travels exact
+  expect(await cashbook.recordRevenue({ ...sale, id: "run_1", amountMinor: 0, amountMicros: 3000 })).toEqual({
+    recorded: true,
+  });
+  expect(seen.filter((s) => s.path === "/v1/op").at(-1)?.body).toMatchObject({
+    args: { id: "run_1", amount_minor: 0, amount_micros: 3000 },
+  });
   expect(await cashbook.recordRevenue({ ...sale, amountMinor: -5 })).toEqual({ recorded: false, reason: "failed" });
   expect(errors).toHaveLength(1);
 

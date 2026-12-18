@@ -18,10 +18,11 @@ message from run data. You configure sinks; you do not write a notifier.
   incident: `[<product>] urgent · <title>: agent fixing (run <id>)` or `no agent started: <why>`, then the outcome).
   Shipped releases, explicit owner actions from successful non-routine non-bug-fix jobs and spend-cap notices
   retain their separate immediate lanes.
-- `needs you` is only money, identity (a check only a person passes: captcha, SMS/2FA, passkey, fresh login),
-  legal or destructive. A form a signed-in team session can submit, or a deploy the job's own prompt orders, is
-  the agent's to do (`docs/standards/autopilot.md` rule 17). An untagged ask (a proposal for another job, an
-  operator step) is handed off, never `needs you`; every owner-tagged ask is sent. One rule: `asks.ts` `waitsForOwner`.
+- `needs you` is only extra spending (`needs: owner(money)`: a purchase, a paid plan, a budget raise). Every other
+  ask is handed off, never `needs you`: identity, legal, destructive and device tags parse but go to the follow-up
+  job like an untagged ask, and a step no agent can pass becomes an `owner-fyi:` digest line that nothing waits on.
+  A form a signed-in team session can submit, or a deploy the job's own prompt orders, is the agent's to do
+  (`docs/standards/autopilot.md` rule 17). One rule: `asks.ts` `waitsForOwner` (`WAITS_FOR_OWNER`).
 - Agents never send messages. In a job they write `.autopilot/result.json`
   (`{"summary": "...", "action": "..."}`) and stop. Remove any "notify", "report to" or "send a message" line
   you find in a prompt.

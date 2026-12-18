@@ -32,6 +32,8 @@ export {
 } from "@kit/watch/node";
 export type { KitMonitor, KitWatchConfig } from "./config.ts";
 export type { CoreEvents, ErrorContext, Track } from "./events.ts";
+export { moneyUuid } from "./events.ts";
+export { WATCH_ID_HEADER, WATCH_SESSION_HEADER, type WatchIds, watchIdsFrom } from "./headers.ts";
 
 /** Flush budget (ms) after a monitored job and at shutdown. */
 export const BACKGROUND_FLUSH_TIMEOUT = 15_000;
@@ -154,12 +156,10 @@ export function setRequestUser(userId: string | null | undefined): void {
 }
 
 /** Typed through the product catalogue (`Track<Events>`). Without a `distinctId` the event belongs to `system`. */
-export const track: KitTrack = (name, props, distinctId) =>
-  trackWith({ enabled, devLog }, (wire, clean, id) => void sdk.capture(id ?? "system", wire, clean))(
-    name,
-    props,
-    distinctId,
-  );
+export const track: KitTrack = (name, props, distinctId, uuid) =>
+  trackWith({ enabled, devLog }, (wire, clean, id, key) =>
+    sdk.capture(id ?? "system", wire, clean, key ? { uuid: key } : {}),
+  )(name, props, distinctId, uuid);
 
 /** Identity rule, server side: `userId` is the same id as in the apps; `anonymousId` links earlier anonymous events. */
 export function identifyUser(userId: string, anonymousId?: string, person?: EventProps): void {

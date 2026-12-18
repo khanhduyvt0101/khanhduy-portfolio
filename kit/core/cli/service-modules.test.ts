@@ -41,6 +41,38 @@ test("every service module installs under kit/services and declares known needs 
   }
 });
 
+test("service module steps never race an install: one step installs a package dir, the steps reading it run after it", () => {
+  for (const id of SERVICES) {
+    const dir = KIT.installable[id]?.from ?? "";
+    for (const [gate, steps] of Object.entries(serviceModule(KIT, id)?.gates ?? {})) {
+      const at = (p: string) => p.replaceAll("{dir}", dir);
+      const installers = steps.filter((s) => s.run.includes("bun install"));
+      const installed = new Map<string, string>();
+      for (const s of installers)
+        for (const out of s.outputs ?? []) {
+          expect({ gate, id, dir: out, twice: installed.get(out) }).toEqual({ gate, id, dir: out, twice: undefined });
+          installed.set(out, s.id);
+        }
+      // a step in a package with runtime dependencies (its tests import them) installs them itself or runs after the
+      // step that does: an install another step runs beside it, or one a cached/offloaded split left out, is not its
+      for (const s of steps) {
+        const cwd = at(s.cwd ?? ".");
+        const pkg = join(kitRoot, cwd, "package.json");
+        if (s.run.includes("bun install") || !existsSync(pkg)) continue;
+        const deps = JSON.parse(readFileSync(pkg, "utf8")) as { dependencies?: object };
+        if (!Object.keys(deps.dependencies ?? {}).length) continue;
+        const by = installed.get(`{dir}${cwd.slice(dir.length)}/node_modules`);
+        expect({ gate, id, step: s.id, after: by && s.after?.includes(by) }).toEqual({
+          gate,
+          id,
+          step: s.id,
+          after: true,
+        });
+      }
+    }
+  }
+});
+
 test("Platform: no service module = no gate steps; added ones bring their core needs and their gate steps", () => {
   const platform = join(tmp, "platform");
   const init = ["init", "platform", "--company", "acme", "--name", "Acme", "--domain", "acme.test", "--dir", platform];
@@ -58,7 +90,7 @@ test("Platform: no service module = no gate steps; added ones bring their core n
 
 test("installable modules come from kit.json data: host-runner is added to a platform that lacks it and tracked", () => {
   expect(KIT.installable["host-runner"]).toEqual({
-    from: "templates/platform/infra/host-runner",
+    from: "host/templates/platform/infra/host-runner",
     to: "infra/host-runner",
   });
   expect(KIT.modules).toContain("host-runner");

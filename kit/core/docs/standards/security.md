@@ -24,7 +24,7 @@ prompt injection, and a determined attacker gets past every published one.
    `unscreened`, retried next run), or all of them when nothing else waits.
    Why: the only safe direction for a signal an attacker may influence is down; text a guard already flagged has no
    reason to reach a model with tools.
-   Check: `core/autopilot/trust.test.ts`, `core/autopilot/contract.test.ts` "a flagged report opens no session".
+   Check: `host/autopilot/trust.test.ts`, `host/autopilot/contract.test.ts` "a flagged report opens no session".
 
 3. The run's trust picks its capability profile before the session: `operator`/`internal` → `operator`; anything lower
    → `contained`; live-chat research (or a job's `profile: "reader"`) → `reader`. A job may ask for less power, never
@@ -67,19 +67,24 @@ prompt injection, and a determined attacker gets past every published one.
    (`gate_queue`). A box reviewer that wrote `hold` and then ran out of time still holds (the box takes its answer
    back once the unit is stopped). A
    canary value anywhere in a diff is an attack: one urgent report.
+   Operator changes matching `autopilot.review.paths` use the same second-check command or sandbox reviewer.
+   With neither available, the summary flags the unreviewed files unless `review.required` holds the PR
+   (defaults to host `KIT_REVIEW_REQUIRED` set to `1` or `true`, otherwise false). For every profile,
+   `autopilot.review.pricing` requires owner review and merge. Each glob list replaces its defaults in
+   `host/autopilot/src/review-paths.ts`.
    Why: injected text must not reach CI, hooks, deploy, secrets, dependencies, agent instructions or auth code, and a
    merged change runs at every later gate and release with the runner's credentials.
    Limit (said plainly): app code and its tests are not on the list (they run at the gate and the release like the
    rest of the app); the second check reads them, and it is defence in depth, not a proof: a diff that steered the
    writer may steer a reviewer. A merged change is internal for later runs, never operator.
-   Check: `core/autopilot/trust.test.ts` "a contained change merges only clean", `core/autopilot/review.test.ts`,
-   `core/autopilot/contract.test.ts` "a reader box reviews the diff".
+   Check: `host/autopilot/trust.test.ts` "a contained change merges only clean", `host/autopilot/review.test.ts`,
+   `host/autopilot/contract.test.ts` "a reader box reviews the diff".
 
 5. A follow-up task inherits the trust of the run it comes from (lineage). A tainted ask never gets the operator
    session (host permissions, secrets): it goes to the digest. A tainted failure gets one plain re-run of its own job.
    Only internal or operator tasks (and a person's `record --ask`) get the operator session.
    Why: an ask written by a run that read a user's report is that user's text one step removed.
-   Check: `core/autopilot/trust.test.ts` "follow-up lineage".
+   Check: `host/autopilot/trust.test.ts` "follow-up lineage".
 
 6. A derived artefact carries its lineage: text artefacts a trailer line `Kit-Taint: <level> src=<a>,<b>`, JSON
    artefacts a field `"taint": {"v": 1, "trust": ..., "src": [...]}` (`trust/taint.ts`). Reading one gives the lowest
@@ -94,7 +99,7 @@ prompt injection, and a determined attacker gets past every published one.
    of credential-named variables. The run file, the report log and its sinks, the ledger's agent fields and research
    answers all pass through it. Drivers print the session's own messages, never raw tool output (an `env` dump).
    Why: the red-team suite found the Codex driver's event tail (an `env` dump with the model key) in a run file.
-   Check: `core/autopilot/agent-hosts/drivers.test.ts` "a tool's env dump never reaches the run output".
+   Check: `host/autopilot/agent-hosts/drivers.test.ts` "a tool's env dump never reaches the run output".
 9. In a run below operator trust, everything the runner starts inside the run's worktree (the gate and its fix rounds,
    git hooks of its commits and pushes, installs) gets the allow-listed environment only (`trust/env.ts` `TREE_ENV`
    plus `autopilot.security.treeEnv`; no token, no proxy login), never posts a forge status itself, and a full
@@ -107,9 +112,9 @@ prompt injection, and a determined attacker gets past every published one.
    Why: the red-team suite's gate ran the session's test script with the runner's whole environment and sent it out.
    Limit: on a root runner the same script can still read files and other processes' environments; the OS sandbox
    closes that.
-   Check: `core/autopilot/contract.test.ts` "an untrusted run's gate and hooks never see the runner's secrets".
+   Check: `host/autopilot/contract.test.ts` "an untrusted run's gate and hooks never see the runner's secrets".
 
-10. A `reader` session runs only in the runner's OS sandbox (`core/autopilot/src/sandbox/`): one transient systemd unit
+10. A `reader` session runs only in the runner's OS sandbox (`host/autopilot/src/sandbox/`): one transient systemd unit
    per session with a fresh non-root uid (DynamicUser), an empty root with only the system dirs, a few `/etc` files,
    the agent programs, the Kit's drivers and host `KIT_SANDBOX_BINDS` mounted read-only, a standalone read-only copy of
    the worktree's commit at the worktree's path (only `.autopilot/` writable), its own network namespace with loopback
@@ -129,7 +134,7 @@ prompt injection, and a determined attacker gets past every published one.
    on a non-root runner every reader session ends `sandbox_unavailable`. A boxed session's run detail ends with
    `[sandbox] session ran in unit kit-box-...`.
    Why: text an outsider wrote must not reach a shell that can read the host's secrets or the network.
-   Check: `core/autopilot/sandbox.test.ts`, `test/redteam` (research cases run in the box on a root host).
+   Check: `host/autopilot/sandbox.test.ts`, `test/redteam` (research cases run in the box on a root host).
 
 11. A session cannot make the runner's own git run its code or read another history. Every command of a run gets
     `core.fsmonitor=false`, `protocol.ext.allow=never` (as `GIT_CONFIG_*` variables, so git started by the kit CLI,
@@ -145,15 +150,15 @@ prompt injection, and a determined attacker gets past every published one.
     (`trust/own-fs.ts`: a link or file at `.autopilot` is replaced, files are created `O_NOFOLLOW`, reads refuse a
     link), and `.autopilot` is a protected path.
     Limit: a gate step or hook (tree code, rule 9) can still change them between two runner commands.
-    Check: `core/autopilot/contract.test.ts` "an untrusted session's git traps never run in the runner's git",
-    `core/autopilot/trust.test.ts` "git guard".
+    Check: `host/autopilot/contract.test.ts` "an untrusted session's git traps never run in the runner's git",
+    `host/autopilot/trust.test.ts` "git guard".
 
 12. A merge lands exactly the commit the merge decision was made for. The runner passes that sha to the merge command
     (`{head}` in `autopilot.pr.merge`, default `kit forge pr merge ... --head-sha {head}`; also `KIT_PR_HEAD` in its
     environment); the forge refuses the merge when the pull request's head moved. A product's own merge command
     without `{head}` gets the branch on the forge compared with the decided head first: another head is never merged.
     Why: a push to the PR branch between the decision and the merge would otherwise merge an undecided change.
-    Check: `core/autopilot/contract.test.ts` "the merge is bound to the decided head".
+    Check: `host/autopilot/contract.test.ts` "the merge is bound to the decided head".
 
 13. Every `contained` run (fail closed; the one lever is below) runs everything that
     executes what its session wrote in the OS sandbox of rule 10, one fresh unit per phase: the session and each fix
@@ -182,7 +187,7 @@ prompt injection, and a determined attacker gets past every published one.
     hand-off below, after the merge decision). It pushes the exact commit
     (`<sha>:refs/heads/<branch>`, lease on what it pushed before), posts `kit/gate-full` from the in-box verdict,
     and merges by rule 12. The gate in the box has no scanners: before the merge the runner runs the gate's secret
-    scan (`core/gates/src/security/gate-check.ts`) itself over the change's commits from its own checkout, strict (no
+    scan (`host/gates/src/security/gate-check.ts`) itself over the change's commits from its own checkout, strict (no
     cache, inline `gitleaks:allow` ignored, the base's allowlists, an empty report or a scan that cannot finish
     holds). The lockfile and dependency
     checks need a dependency change, which a boxed run cannot merge (held below, also Python requirement files and
@@ -218,7 +223,7 @@ prompt injection, and a determined attacker gets past every published one.
     environment out; boxing the session alone did not help while the gate ran the same tree as root.
     Limit: the gate's verdict still comes from the change's own tests (rule 4 is the merge guard); the model relay
     removes the provider's server-side tools, but the model API itself stays reachable.
-    Check: `core/autopilot/contained.test.ts`, `core/autopilot/contract.test.ts` "a contained run of a boxed kind",
+    Check: `host/autopilot/contained.test.ts`, `host/autopilot/contract.test.ts` "a contained run of a boxed kind",
     "the lever KIT_CONTAINED_UNBOXED",
     `test/redteam` (every coding case runs in the box on a root host).
 
@@ -234,10 +239,10 @@ prompt injection, and a determined attacker gets past every published one.
     Why: feedback previews and Watch issue titles (anyone with the public ingest key writes them) reached release,
     security and follow-up sessions, which run with the operator profile.
     Limit: an operator session can still fetch that text with its own tools; its prompt never tells it to.
-    Check: `core/autopilot/briefing-trust.test.ts`.
+    Check: `host/autopilot/briefing-trust.test.ts`.
 
 15. A boxed session reaches the public web only through the runner's egress endpoint
-    (`core/autopilot/src/sandbox/egress.ts`), and only when its job lists host names: `sandbox.hosts` in
+    (`host/autopilot/src/sandbox/egress.ts`), and only when its job lists host names: `sandbox.hosts` in
     `kit.config.ts` (`*` = any public name, `*.example.com`, `example.com`; kinds `growth` and `blog` default to `*`,
     every other kind to none). Inside the box `HTTPS_PROXY` points at a bridge to the endpoint's socket; the endpoint
     answers only `CONNECT <dns name>:443` for a listed name (no IP literal, no other port, no plain-HTTP proxying),
@@ -258,10 +263,10 @@ prompt injection, and a determined attacker gets past every published one.
     served from the same address (shared fronts), so a host list limits addresses, not origins. Only the first
     session of a run gets hosts (fix rounds work on gate output). Every wait is bounded (64 clients, 10 s for the
     request head, 5 s lookup, 10 s dial, 120 s idle, 4 MB queued per direction).
-    Check: `core/autopilot/egress.test.ts`, `core/autopilot/contained.test.ts`.
+    Check: `host/autopilot/egress.test.ts`, `host/autopilot/contained.test.ts`.
 
 16. A boxed `support` run (rule 13) never gives a session the feedback service or another user's text.
-    The runner reads the waiting reports with its own access (`core/autopilot/src/support-box.ts`; at most 20 threads
+    The runner reads the waiting reports with its own access (`host/autopilot/src/support-box.ts`; at most 20 threads
     per run), screens every message the user wrote in each thread (a flagged one moves to `needs_info` for a person, one
     the judge could not screen stays waiting), and gives each report its own boxed session with that report (ids that
     have the shape of ids, kind, version, the thread's text with the team's answers cut of what they quote; no address)
@@ -289,10 +294,10 @@ prompt injection, and a determined attacker gets past every published one.
     Why: support text is the most direct way in for an outsider, and a reply is an effect that leaves the machine.
     Limit: a reply is still words the model chose from the user's text; the checks bound where it links and what it
     can carry, not its tone (the reply cap and own-host links keep it a support answer).
-    Check: `core/autopilot/contract.test.ts` "boxed support", `core/autopilot/support-box.test.ts`.
+    Check: `host/autopilot/contract.test.ts` "boxed support", `host/autopilot/support-box.test.ts`.
 
 17. A run below internal trust changes the Watch state only of the issues it was given
-    (`core/autopilot/src/trust/issue-scope.ts`): `result.json` `resolve` only the issue it claimed or its precheck named
+    (`host/autopilot/src/trust/issue-scope.ts`): `result.json` `resolve` only the issue it claimed or its precheck named
     on a `KIT_INPUT_ISSUES: <ids>` line (or `KIT_URGENT_ISSUE:`); a `Fixes:` trailer also the issues its briefing
     listed (the watch provider's ids, read from the structured reply, never from a title). Other ids are dropped before
     the PR body, the ledger and Watch, and named in the run's detail. A `record --ask` from a session's environment
@@ -302,8 +307,8 @@ prompt injection, and a determined attacker gets past every published one.
     Limit: the `record --ask` rule is not a boundary (whoever can write the ledger can write any trust); a boxed
     session cannot reach the ledger at all. A trailer in a merged commit still reaches the release sweep, which only
     moves an issue already `fixed` to `released`.
-    Check: `core/autopilot/issue-scope.test.ts`, `core/autopilot/contract.test.ts` "Fixes: trailer" and
-    "result.json resolve", `core/autopilot/trust.test.ts` "ask recorded from inside".
+    Check: `host/autopilot/issue-scope.test.ts`, `host/autopilot/contract.test.ts` "Fixes: trailer" and
+    "result.json resolve", `host/autopilot/trust.test.ts` "ask recorded from inside".
 
 18. A contained run's changes to protected paths are DROPPED, not held: after every collect of its work (session, fix
     round, conflict session, rebase; boxed or not) the runner rewrites the run branch into ONE commit on its fork point
@@ -331,10 +336,10 @@ prompt injection, and a determined attacker gets past every published one.
     their remainder when it gates green, 9 end `no_change`.
     Limit: a gate cannot tell a remainder that still builds but lost its meaning (a script the change called is gone);
     the dropped classes are build/run-time plumbing, so such a remainder mostly fails its gate and ends with no PR.
-    Check: `core/autopilot/trim.test.ts`, `core/autopilot/contract.test.ts` "a boxed run's CI edit is dropped" and
+    Check: `host/autopilot/trim.test.ts`, `host/autopilot/contract.test.ts` "a boxed run's CI edit is dropped" and
     "support intake".
 
-19. A held change never waits for a person. A run the decision leaves on its PR (`held: ...`) asks nobody (no
+19. Pricing holds wait for the owner and are excluded from automatic closure. Other holds ask nobody (no
     `action`, not "needs you" in the digest); the follow-up job's sweep (`followup.ts` `sweepHeld`, every follow-up
     run before its tasks) closes the PR with a fixed comment naming the class of the reason, read from the
     runner-written start of the reason only (a path in it can be outsider-chosen: `auth/canary.ts` must not pick the
@@ -349,7 +354,7 @@ prompt injection, and a determined attacker gets past every published one.
     only this repository's branch still at the PR's head). Needs the follow-up job (self-handling) on the host.
     Why: owner 2026-12-16: held PRs that wait for a person count as failure; target < 10 % of untrusted PRs held,
     none > 48 h (rule 18 brings the deterministic share to 4.7 %).
-    Check: `core/autopilot/contract.test.ts` "support intake" and "a held reason's class", `core/cli/forge.test.ts`
+    Check: `host/autopilot/contract.test.ts` "support intake" and "a held reason's class", `host/cli/forge.test.ts`
     "pr close".
 
 20. A boxed session gets credentialed data only as data: a job's `sandbox.prefetch` (`kit.config.ts`, a protected path)
@@ -363,7 +368,7 @@ prompt injection, and a determined attacker gets past every published one.
     Why: jobs that read Watch, Search Console or host files ran unboxed as root only for those reads.
     Limit (said plainly): what the prefetch prints, the session can send to any host its job lists: prefetch
     aggregates and ids, not private user text, for a job with hosts; the output's trust is the job's declared `inputs`.
-    Check: `core/autopilot/contract.test.ts` "sandbox.prefetch".
+    Check: `host/autopilot/contract.test.ts` "sandbox.prefetch".
 
 21. What a run does outside itself (a mail, a store or listing update, an API write) is a typed effect: its session
     only REQUESTS it in `.autopilot/effects.json` (`[{op, args}]`, at most 20) and holds no credential for it. The
@@ -381,7 +386,7 @@ prompt injection, and a determined attacker gets past every published one.
     120 s (all effects of a run 600 s). Every outcome is a run-file line (`[effects] <op> ok <ref>` or `decision deny: <reason>`) and a line in
     `<stateDir>/effects/<product>.jsonl`. Domain rules (daily caps, opt-outs, wording) stay in the operator's
     command. An effect command is never an agent with tools: a generator that runs one (an image tool driving a
-    coding CLI) is not an effect. The Kit's operator side is `core/autopilot/scripts/effect.ts` (run from the main
+    coding CLI) is not an effect. The Kit's operator side is `host/autopilot/scripts/effect.ts` (run from the main
     checkout, `$KIT_REPO_DIR`, never the run's tree): `mail` sends one plain-text mail under an operator policy file
     (fixed sender and transport; a new mail only to its allow list; a reply only to the sender of one inbox message
     that the operator's lookup vouches for (DMARC-aligned, no list/bulk/auto mail, not our own domain) and, unless the
@@ -398,7 +403,7 @@ prompt injection, and a determined attacker gets past every published one.
     Why: growth, mail and store jobs ran unboxed as root only because their session needed the credential to act.
     Limit (said plainly): the session chooses the values; a declared mail op is a channel to any address its `email`
     rule allows, bounded by the field sizes, `perDay` and the command's own caps.
-    Check: `core/autopilot/effects.test.ts`, `core/autopilot/effect-tools.test.ts`, `core/autopilot/contract.test.ts` "typed effects".
+    Check: `host/autopilot/effects.test.ts`, `host/autopilot/effect-tools.test.ts`, `host/autopilot/contract.test.ts` "typed effects".
 
 22. A boxed session calls a credentialed API only through the runner's service relay: a job's `sandbox.services`
     (`kit.config.ts`, a protected path) names each service with its https `url`, where the credential comes from
@@ -417,7 +422,7 @@ prompt injection, and a determined attacker gets past every published one.
     Limit (said plainly): the session chooses the request body within the allow-list: what it read can reach that
     vendor in the fields an allowed endpoint takes; list only endpoints whose fields cannot carry a URL the vendor
     would fetch or call back, and keep the vendor's own spend limit as the hard money stop.
-    Check: `core/autopilot/services.test.ts`.
+    Check: `host/autopilot/services.test.ts`.
 
 Not built yet (planned, standard updated when they land): a tool-call hook as a second layer, a build-queue gate for
 boxed runs (device lanes), generators for other boxed jobs (blog images: the runner makes them from a checked brief, `blog.md`

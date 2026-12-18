@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kit/core/watch/events.schema.json",
+  "title": "Product event catalogue (telemetry/events.json)",
+  "description": "One file per product at the repo root; the only list of event names. Core events (core-events.json) are implied. Rules: kit/core/docs/standards/tracking.md. Checked by validateCatalogue (core/watch/catalogue.ts).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "product", "activation", "events"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1
+    },
+    "product": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "fleet id"
+    },
+    "funnel": {
+      "type": "array",
+      "items": {
+        "enum": ["visit", "signup", "activation", "trial", "checkout", "purchase"]
+      },
+      "uniqueItems": true,
+      "description": "steps of this product's funnel; omit signup when the product has no accounts"
+    },
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "within_days"],
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "within_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "one existing feature event that marks first value; never a second event for it"
+    },
+    "active_events": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "events that count as retention activity (default: any non-machine event)"
+    },
+    "events": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/event"
+      }
+    },
+    "machine": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"
+      },
+      "description": "names sent by deterministic code only (runners, collectors), on top of core-events.json machine; never user activity"
+    },
+    "legacy": {
+      "type": "object",
+      "description": "old wire name -> catalogue name (or {to, set}); synced to the telemetry service's ingest rename map",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["to"],
+            "properties": {
+              "to": {
+                "type": "string"
+              },
+              "set": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": ["string", "number", "boolean"]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["q"],
+      "properties": {
+        "q": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the question the event answers"
+        },
+        "layer": {
+          "enum": ["client", "server", "webhook", "job"]
+        },
+        "props": {
+          "type": "object",
+          "maxProperties": 12,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "enum": ["string", "number", "boolean"]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            ]
+          }
+        },
+        "since": {
+          "type": "string",
+          "description": "first release that sends it"
+        },
+        "deprecated": {
+          "type": "string",
+          "description": "date it left the code (a breaking change is a new event)"
+        }
+      }
+    }
+  }
+}

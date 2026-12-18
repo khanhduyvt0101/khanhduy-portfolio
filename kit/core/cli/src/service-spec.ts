@@ -6,6 +6,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { sha, walk } from "./fsx.ts";
+import { kitPath } from "./lanes.ts";
+import { type Hardening, HardeningError, hardeningLines, validateHardening } from "./service-hardening.ts";
 
 export const SERVICE_EXIT = { ok: 0, drift: 1, usage: 2, notInstalled: 3 } as const;
 
@@ -18,7 +20,7 @@ export interface Step {
 export interface ServiceSpec {
   name: string;
   kind: "systemd" | "command";
-  /** systemd: directories copied from the kit layout root (the directory holding `services/` and `core/`). */
+  /** systemd: directories copied from the kit layout root (the directory holding `services/` and `core/`), flat paths. */
   copy?: string[];
   /** Paths (relative to the layout root) never copied: local data, env files. */
   exclude?: string[];
@@ -40,15 +42,26 @@ export interface ServiceSpec {
   /** systemd: path on the service's port; command: a URL with {vars}. */
   health: string;
   memoryMax?: string;
-  /** Extra `[Service]` lines; `sandbox: false` drops the read-only file system lines (a build agent writes anywhere). */
+  /** Extra `[Service]` lines; `sandbox: false` drops the hardening profile (a build agent writes anywhere). */
   serviceLines?: string[];
   sandbox?: boolean;
+  /**
+   * systemd: the hardening profile (service-hardening.ts; strict by default, `readWritePaths` defaults to `{data}`).
+   * Relaxations (root, capabilities, writable system) need `exception: { reason, until }`.
+   */
+  hardening?: Hardening;
   /** command: site `vars` that must be set, and the steps of each verb (`cwd` relative to the service directory). */
   requires?: string[];
   install?: Step[];
   uninstall?: Step[];
   /** command: what a person must remove by hand when `uninstall` has no steps (stores that hold user data). */
   uninstallNote?: string;
+  /**
+   * What the `backup` verb hands to the host's vault-push tool (host/host-tools/vault-push): `sqlite` globs (online
+   * copies), `dump` commands ({argv, file}), `files` read directly, `exclude`, `every_h`, `critical`; {data} {etc}
+   * {app} {base} {bun} and the site `vars` are filled in. The site config's `vault` replaces it.
+   */
+  backup?: Record<string, unknown>;
 }
 
 export interface SiteConfig {
@@ -65,6 +78,8 @@ export interface SiteConfig {
   env?: Record<string, string>;
   vars?: Record<string, string>;
   healthWaitS?: number;
+  /** Replaces the spec's `backup` block for this site (same keys). */
+  vault?: Record<string, unknown>;
 }
 
 export interface Sys {
@@ -89,6 +104,8 @@ export interface Sys {
 export interface Options {
   specFile: string;
   config: SiteConfig;
+  /** The site config file (read by vault-push for its `vault` block). */
+  configFile?: string;
   /** Prefix of every path the installer writes (tests, review). */
   root?: string;
   /** Write the files only: no user, ownership, build or systemd call (what KIT_SERVICE_ROOT asks for). */
@@ -107,6 +124,14 @@ export function loadSpec(file: string): ServiceSpec {
   if (typeof spec.health !== "string") throw new UsageError(`${file}: "health" is required`);
   if (spec.kind === "systemd" && (!spec.exec?.length || !spec.copy?.length || !spec.port))
     throw new UsageError(`${file}: a systemd service needs "copy", "exec" and "port"`);
+  if (spec.hardening !== undefined)
+    try {
+      validateHardening(spec.hardening, file);
+      if (spec.hardening.user || spec.hardening.dynamicUser)
+        throw new HardeningError(`${file}: the installer owns the user`);
+    } catch (error) {
+      throw error instanceof HardeningError ? new UsageError(error.message) : error;
+    }
   return spec;
 }
 
@@ -215,9 +240,9 @@ export function renderUnit(spec: ServiceSpec, l: Layout, bun: string, extraEnv: 
     `ExecStart=${(spec.exec ?? []).map((a) => fill(a, vars)).join(" ")}`,
     "Restart=on-failure",
     "RestartSec=3",
-    "NoNewPrivileges=yes",
-    "PrivateTmp=yes",
-    ...(spec.sandbox === false ? [] : ["ProtectSystem=strict", "ProtectHome=yes", `ReadWritePaths=${l.data}`]),
+    ...(spec.sandbox === false
+      ? ["NoNewPrivileges=yes", "PrivateTmp=yes"]
+      : hardeningLines({ readWritePaths: ["{data}"], ...spec.hardening }, vars)),
     ...(spec.serviceLines ?? []),
     "",
     "[Install]",
@@ -245,10 +270,12 @@ export function appSource(spec: ServiceSpec, l: Layout): { files: [string, strin
     /(^|\/)(\.env|\.dev\.vars)$/.test(rel) || (spec.exclude ?? []).some((x) => rel === x || rel.startsWith(`${x}/`));
   const files: [string, string][] = [];
   for (const dir of spec.copy ?? []) {
-    if (!existsSync(join(l.kitRoot, dir))) throw new UsageError(`${dir} is missing under ${l.kitRoot}`);
-    for (const f of walk(join(l.kitRoot, dir))) {
+    // `copy` names the flat layout (`core/<id>`) the app runs in; in a kit checkout a module may sit in another lane
+    const from = kitPath(l.kitRoot, dir);
+    if (!existsSync(join(l.kitRoot, from))) throw new UsageError(`${dir} is missing under ${l.kitRoot}`);
+    for (const f of walk(join(l.kitRoot, from))) {
       const rel = `${dir}/${f}`;
-      if (!skip(rel) && !rel.endsWith(".site.json")) files.push([rel, join(l.kitRoot, dir, f)]);
+      if (!skip(rel) && !rel.endsWith(".site.json")) files.push([rel, join(l.kitRoot, from, f)]);
     }
   }
   const lines = files.map(([rel, abs]) => `${rel} ${sha(readFileSync(abs))}`);

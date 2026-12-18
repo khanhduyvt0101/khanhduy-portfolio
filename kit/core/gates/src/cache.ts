@@ -67,7 +67,7 @@ export function hasPass(root: string, key: string, dir = passDirectory(root)): b
 export function recordPass(
   root: string,
   key: string,
-  meta: { step: string; gate: string; seconds: number },
+  meta: { step: string; gate: string; seconds: number; proof?: object },
   dir = passDirectory(root),
 ): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });

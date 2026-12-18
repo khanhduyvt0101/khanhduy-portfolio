@@ -66,7 +66,7 @@ export const COMMANDS: CommandSpec[] = [
   {
     name: "update",
     usage:
-      "kit update --plan | --apply-pristine | --check | --set-upstream <url|path> | --update-check off|on | --done <id> | --skip <id> --reason <text> [--to <version>]",
+      "kit update --plan | --apply-pristine | --check | --set-upstream <url|path> | --update-check off|on | --done <id> | --skip <id> --reason <text> [--to <version>] [--vendor sdk|full]",
     summary: "Plan or apply a kit update; record agent-applied or skipped changes",
     options: [
       flag("--plan", "List releases, changes and file classes without writing"),
@@ -81,6 +81,10 @@ export const COMMANDS: CommandSpec[] = [
         "Record where this repo fetches kit updates from (git URL, path or bundle file); nothing else changes",
       ),
       opt("--update-check", "off: --check and doctor never ask the latest-release URL, kept across updates; on: undo"),
+      opt(
+        "--vendor",
+        "sdk: thin vendoring (runner, CLI, Kit docs and skills from the pinned revision; copies removed; gates, rollout and SDKs stay); full: undo. With --plan/--apply-pristine; at the installed commit add --to <commit>",
+      ),
       opt("--done", "Mark a change id as applied by the agent"),
       opt("--skip", "Mark a change id as skipped"),
       opt("--reason", "Why the change is skipped"),
@@ -88,7 +92,8 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     name: "doctor",
-    usage: "kit doctor [--fleet <fleet.json>] [--support] | kit doctor release [--job <id>]",
+    usage:
+      "kit doctor [--fleet <fleet.json>] [--support] [--score | --ratchet] [--baseline] | kit doctor release [--job <id>]",
     summary:
       "Cheap checks: drift per module, manifest, AGENTS.md size, long files, hooks, autopilot jobs; `release`: the release preflight (credentials, git, tools, disk, locks of this machine)",
     options: [
@@ -98,6 +103,12 @@ export const COMMANDS: CommandSpec[] = [
         "--support",
         "Print a report for a support message: OS, Bun, kit name/version/commit, packs, findings; no secrets, env values, host names or outside paths",
       ),
+      flag(
+        "--score",
+        "Print the scorecard: one JSON line, x/8 pillars pass, finding codes new vs legacy (display only)",
+      ),
+      flag("--baseline", "Record today's finding counts in .kit/doctor-baseline.json (they count as legacy)"),
+      flag("--ratchet", "Exit 5 when a finding id has more hits than the baseline (pre-push)"),
     ],
   },
   {
@@ -150,10 +161,22 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     name: "release",
-    usage: "kit release keys | verify <unpacked kit folder>",
+    usage:
+      "kit release plan [--job <id>] [--check [--strict]] | run [--job <id>] [--commit <sha>] [--wait <s>] [--dry-run] | reconcile [--clear <run> --live <ids>] | keys | verify <unpacked kit folder>",
     summary:
-      "Release signatures (standard crypto.md): keys = fingerprints of the Ed25519 + ML-DSA-65 release keys pinned in this CLI (empty = releases are not checked); verify = check an unpacked download before running anything from it, with THIS CLI's keys (exit 15 not a signed release of this kit). kit update and --kit sources are checked the same way",
-    options: [],
+      "The product's one release entry (standard release-contract.md rule 7): plan = what would run (level T0/T1/T2, command, proof, lock) as JSON, --check fails on a plan that cannot run (--strict: also on warnings); run = proof check, release lock, journal, the command with $KIT_RESULT (exit 0/3/4/5 count only with evidence, anything else holds the product), verify, Watch release events; reconcile = list holds, --clear one after matching the live ids. Release signatures (standard crypto.md): keys = fingerprints of the Ed25519 + ML-DSA-65 release keys pinned in this CLI (empty = releases are not checked); verify = check an unpacked download before running anything from it, with THIS CLI's keys (exit 15 not a signed release of this kit). kit update and --kit sources are checked the same way",
+    options: [
+      opt(
+        "--job",
+        "plan/run: the autopilot job whose deploy is the release (default: job release, else the first that deploys)",
+      ),
+      flag("--check", "plan: exit 5 when the plan cannot run (command or script missing, proof app without reason)"),
+      flag("--strict", "plan --check: warnings fail too (no reason on an own command, no timeoutS, no verify)"),
+      opt("--commit", "run: the commit to release (default HEAD of the repo)"),
+      opt("--wait", "run: seconds to wait for a running release of the product (default 1800)"),
+      opt("--clear", "reconcile: the run id of the hold to close"),
+      opt("--live", 'reconcile --clear: what is live now per target, e.g. "api=v42 website=7f3c"'),
+    ],
   },
   {
     name: "feedback",
@@ -178,6 +201,46 @@ export const COMMANDS: CommandSpec[] = [
     summary:
       "Off unless kit.json / the manifest configures `telemetry` AND you say yes: anonymous usage events of this CLI (install, first autopilot run, update result; version, OS family, step, error code, random install id; never code, paths, content or keys); status: what is decided and what would be sent",
     options: [flag("--anonymous", "on: without the licence link even when the kit's wording offers one")],
+  },
+  {
+    name: "events",
+    usage:
+      "kit events check [--base <ref>] [--update-baseline] | gen [--out a,b] [--check] | audit [--project P] [--days 30] [--report]",
+    summary:
+      "The product event catalogue telemetry/events.json (tracking.md): check = schema rules, breaking changes since the last release tag, text scans of track() names / raw analytics SDK imports / native enum names with a ratchet in telemetry/lint-baseline.json; gen = the typed events.gen.ts for TS packages (--check: fail when stale); audit = one daily Watch read: uncatalogued names and catalogue events with no event in the window (--report: warning issues telemetry/<kind>/<event>, resolved when gone)",
+    options: [
+      opt("--base", "check: git ref of the last release (default: newest tag reachable from HEAD with a catalogue)"),
+      flag(
+        "--update-baseline",
+        "check: write the current counts to telemetry/lint-baseline.json (raising needs --yes)",
+      ),
+      opt(
+        "--out",
+        "gen: comma list of generated files (default: every tracked events.gen.ts, else telemetry/events.gen.ts)",
+      ),
+      flag("--check", "gen: regenerate in memory and fail when a file differs"),
+      opt("--project", "audit: Watch project (default: the catalogue's product)"),
+      opt("--days", "audit: window in days (default 30)"),
+      flag("--report", "audit: open/resolve the warning issues on Watch (default: print only)"),
+    ],
+  },
+  {
+    name: "stripe",
+    usage:
+      "kit stripe catalog plan|apply [--spec stripe-catalog.ts] [--mode test|live] [--check] [--webhook-secret-out f] [--out f]",
+    summary:
+      "The product's Stripe catalogue (standard appcore.md, skill kit-billing) from its spec module (exports `catalog`: products by metadata tag, prices by lookup key, tax codes, portal, webhook endpoint) against its account, key from STRIPE_SECRET_KEY only: plan = the changes (0 = in sync; --check fails on any), apply = make them idempotently (a changed price is replaced and the lookup key moves; nothing deleted; live needs --yes)",
+    options: [
+      opt("--spec", "Spec module, relative to the repo (default stripe-catalog.ts)"),
+      opt("--mode", "test or live: refuse when the key is of the other mode (default: the key's mode)"),
+      opt("--api-version", "Stripe API version (default: the spec's webhook.apiVersion)"),
+      flag("--check", "plan: exit 5 when the account differs from the spec"),
+      opt(
+        "--webhook-secret-out",
+        "apply: file (mode 600) for a created endpoint's signing secret; without it none is created",
+      ),
+      opt("--out", "apply: write the price/portal/endpoint ids as JSON"),
+    ],
   },
   {
     name: "services",
@@ -314,12 +377,25 @@ export function parseArgs(argv: string[]): Args {
     }
     const [name = "", inline] = token.split(/=(.*)/s);
     const option = known.get(name);
-    if (!option) throw new KitError(`unknown option ${name} for "kit ${command}"`, 1, {}, [`kit ${command} --help`]);
+    if (!option)
+      throw new KitError(`unknown option ${name} for "kit ${command}"`, 1, { code: "unknown-option" }, [
+        `kit ${command} --help`,
+        "kit schema --json",
+      ]);
     const key = name.slice(2);
-    if (option.type === "boolean") flags[key] = true;
-    else {
+    if (option.type === "boolean") {
+      // `--yes=false` must never read as yes: a boolean flag takes no value
+      if (inline !== undefined)
+        throw new KitError(`option ${name} takes no value (got "${name}=${inline}")`, 1, {}, [`kit ${command} --help`]);
+      flags[key] = true;
+    } else {
       const value = inline ?? tail[++i];
       if (value === undefined) throw new KitError(`option ${name} needs a value`);
+      // `--description --dry-run` must not swallow the flag: a value that is an option needs `--description=--dry-run`
+      if (inline === undefined && known.has(value.split("=")[0] ?? ""))
+        throw new KitError(
+          `option ${name} needs a value (got the option ${value}; write ${name}=${value} for that text)`,
+        );
       // --platform may repeat: the values join into one comma list; --asset (file names) into one line list.
       const earlier = flags[key];
       const sep = name === "--platform" ? "," : name === "--asset" ? "\n" : "";

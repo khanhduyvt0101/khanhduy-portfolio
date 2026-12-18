@@ -41,7 +41,7 @@ captureHandled(error, { where: "export" });      // in a catch that does not ret
 await withCapture({ where: "import_job" }, run); // worker, node: report once, rethrow
 ```
 Core names: `../core-events.json`. `track` and `identifyUser` drop personal-data keys and email-like values. Browser:
-`setTrackingAllowed(false)` (opt-out), Do Not Track respected, replay (off by default) masks text, inputs, images.
+`setTrackingAllowed(false)` (opt-out), Do Not Track respected, replay (on through the kit entry with a named profile, rule 17; `mask-all` masks text, inputs, images).
 ## Workers: `@kit/watch/kit/worker`
 ```ts
 import { kitCron, withKitWatch } from "@kit/watch/kit/worker";

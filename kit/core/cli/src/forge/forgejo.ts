@@ -39,7 +39,14 @@ interface ApiPr {
   merge_commit_sha?: string | null;
 }
 
-const toPr = (p: ApiPr): PrInfo => ({
+const toPr = (p: ApiPr | null | undefined): PrInfo => {
+  // The API can answer 200 with `null` or a non-PR body (proxy page, odd versions): a clear error, not a TypeError.
+  if (!p || typeof p !== "object" || typeof p.number !== "number")
+    throw new ForgeError("forge-error", `the forge returned no pull request (got ${p === null ? "null" : typeof p})`);
+  return toPrInfo(p);
+};
+
+const toPrInfo = (p: ApiPr): PrInfo => ({
   number: p.number,
   url: p.html_url,
   state: p.merged ? "merged" : (p.state as PrState),

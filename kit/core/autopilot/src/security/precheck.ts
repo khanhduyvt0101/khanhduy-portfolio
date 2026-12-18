@@ -18,7 +18,8 @@
  *
  * Images: the host-security module's daily image scan (`KIT_SECURITY_VULNS_REPORT`, default its `vulns.json`) names
  * the images this product runs (compose project `<product>` / `<product>-*` or the host's `vulns.owners`); an image
- * with fixable High/Critical packages is one finding the agent fixes through the product's release (`images.ts`).
+ * with fixable High/Critical packages is one finding the agent fixes through the product's release (`images.ts`); an
+ * image older than KIT_SECURITY_IMAGE_MAX_AGE_DAYS (default 7, 0 = off) with none is a weekly `image rebuild` finding.
  *
  * Also applied by the job: same-major minor bumps for High/Critical advisories (held 72 h after the fixed version
  * was first offered, one package per run, 2 sessions per target in total, never code changes); majors stay a digest
@@ -38,7 +39,7 @@ import { hostSetting } from "../keywords.ts";
 import { Ledger } from "../ledger.ts";
 import { deliver, reportUrgent } from "../report.ts";
 import type { Settings } from "../types.ts";
-import { imageFindings, readVulnsReport, VULNS_REPORT } from "./images.ts";
+import { IMAGE_MAX_AGE_DAYS, imageFindings, readVulnsReport, VULNS_REPORT } from "./images.ts";
 import { type Finding, readState, writeReport, writeState } from "./state.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
@@ -400,7 +401,14 @@ export async function securityPrecheck(
   // 4. images this product runs (the host scan's report; nothing scanned here)
   {
     const file = hostSetting("KIT_SECURITY_VULNS_REPORT", env) ?? VULNS_REPORT;
-    const r = imageFindings(readVulnsReport(file), s.product, hostPart, now);
+    const age = Number(hostSetting("KIT_SECURITY_IMAGE_MAX_AGE_DAYS", env) ?? IMAGE_MAX_AGE_DAYS);
+    const r = imageFindings(
+      readVulnsReport(file),
+      s.product,
+      hostPart,
+      now,
+      Number.isFinite(age) ? age : IMAGE_MAX_AGE_DAYS,
+    );
     if (r.note) notes.push(`images: ${r.note}`);
     found.push(...r.findings);
   }
@@ -488,10 +496,11 @@ export async function securityPrecheck(
     notes,
   });
   writeState(s.stateDir, s.product, st);
-  const imageFixes = fixes.filter((f) => f.image).length;
-  const summary = `security precheck: ${found.length} finding(s), ${fresh.length} new, ${fixes.length - imageFixes} patch fix(es)${
+  const imageFixes = fixes.filter((f) => f.image && !f.image.rebuild).length;
+  const rebuilds = fixes.filter((f) => f.image?.rebuild).length;
+  const summary = `security precheck: ${found.length} finding(s), ${fresh.length} new, ${fixes.length - imageFixes - rebuilds} patch fix(es)${
     imageFixes ? `, ${imageFixes} image fix(es)` : ""
-  }${urgentSent ? `, ${urgentSent} LIVE secret(s) (urgent sent)` : ""}${
+  }${rebuilds ? `, ${rebuilds} image rebuild(s)` : ""}${urgentSent ? `, ${urgentSent} LIVE secret(s) (urgent sent)` : ""}${
     urgentHost ? `, ${urgentHost} urgent host item(s) sent` : ""
   }${notes.length ? `; ${notes.join("; ").slice(0, 200)}` : ""}`;
   return { code: fixes.length ? 0 : 1, line: summary };

@@ -67,9 +67,11 @@ export class RequestWatch {
   setTag(k: string, v: unknown) { this.scope.setTag(k, v) }
   setContext(k: string, v: Dict | null) { this.scope.setContext(k, v) }
   setUser(u: User | null) { this.scope.setUser(u); if (u?.id != null) this.distinctId ??= String(u.id) }
-  /** capture(event, props?, distinctId?) */
-  capture(event: string, props?: Dict, distinctId?: string, groups?: Record<string, string>) {
+  /** capture(event, props?, distinctId?, groups?, uuid?): `uuid` only for a fact with a stable id (a payment), so a
+   *  retried delivery is stored once */
+  capture(event: string, props?: Dict, distinctId?: string, groups?: Record<string, string>, uuid?: string) {
     const it = this.client.base("event")
+    if (uuid) it.uuid = uuid
     it.name = event
     it.props = { $lib: "watch-worker", ...props, ...(groups ? { $groups: groups } : {}) }
     if (distinctId ?? this.distinctId) it.distinct_id = distinctId ?? this.distinctId

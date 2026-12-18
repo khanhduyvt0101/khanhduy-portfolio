@@ -9,12 +9,12 @@
     "kit/core/*/*"
   ],
   "scripts": {
-    "kit": "bun kit/core/cli/src/main.ts",
-    "autopilot": "bun kit/core/autopilot/src/main.ts",
-    "gate:fast": "bun kit/core/cli/src/main.ts gate fast",
-    "gate:full": "bun kit/core/cli/src/main.ts gate full",
-    "gate:deploy": "bun kit/core/cli/src/main.ts gate deploy",
-    "gate:extended": "bun kit/core/cli/src/main.ts gate extended",
+    "kit": "bun kit/core/config/bin/kit.ts kit/core/cli/src/main.ts",
+    "autopilot": "bun kit/core/config/bin/kit.ts kit/core/autopilot/src/main.ts",
+    "gate:fast": "bun kit/core/config/bin/kit.ts kit/core/cli/src/main.ts gate fast",
+    "gate:full": "bun kit/core/config/bin/kit.ts kit/core/cli/src/main.ts gate full",
+    "gate:deploy": "bun kit/core/config/bin/kit.ts kit/core/cli/src/main.ts gate deploy",
+    "gate:extended": "bun kit/core/config/bin/kit.ts kit/core/cli/src/main.ts gate extended",
     "prepare": "bun kit/core/cli/scripts/hooks-install.ts"
   },
   "devDependencies": {
@@ -22,5 +22,6 @@
     "@types/bun": "^1.4.4",
     "lefthook": "^2.2.2",
     "typescript": "^7.0.2"
-  }
+  },
+  "trustedDependencies": []
 }

@@ -51,6 +51,61 @@ test("changedUnits: shared inputs, --all and every unknown base deploy the unit"
   expect(unknown[1]?.reason).toContain("not a known ancestor");
 });
 
+test("changedUnits: a root bun.lock/package.json change deploys only units whose dependency closure moved", () => {
+  // bun.lock text format (trailing commas); api reads @acme/util -> left-pad; web reads react
+  const lock = (leftPad: string, extra = "", trusted = "") => `{
+  "lockfileVersion": 1,${trusted}
+  "workspaces": {
+    "": { "name": "acme", },
+    "packages/server": { "name": "@acme/server", "dependencies": { "@acme/util": "workspace:*", }, },
+    "packages/util": { "name": "@acme/util", "dependencies": { "left-pad": "^1", }, },
+    "packages/website": { "name": "@acme/website", "devDependencies": { "react": "^19", }, },${extra}
+  },
+  "packages": {
+    "left-pad": ["left-pad@${leftPad}", "", {}, "sha"],
+    "react": ["react@19.0.0", "", { "dependencies": { "scheduler": "^1", }, }, "sha"],
+    "scheduler": ["scheduler@1.0.0", "", {}, "sha"],
+  },
+}`;
+  const manifest = (ws: string[], extra = "") =>
+    JSON.stringify({ name: "acme", workspaces: ws, ...(extra ? { overrides: { x: extra } } : {}) });
+  const files: Record<string, Record<string, string>> = {
+    a: { "bun.lock": lock("1.0.0"), "package.json": manifest(["packages/*"]) },
+    // a new workspace package nobody depends on (a Kit sync adding kit/core/security)
+    b: {
+      "bun.lock": lock("1.0.0", '\n    "kit/core/security": { "name": "@kit/security", "version": "0.1.0", },'),
+      "package.json": manifest(["packages/*", "kit/core/security"]).replace(/}$/, ', "trustedDependencies": []}'),
+    },
+    // left-pad moved: api (via @acme/util) changes, web does not
+    c: { "bun.lock": lock("1.0.1"), "package.json": manifest(["packages/*"]) },
+    // an override in the root manifest: every unit
+    d: { "bun.lock": lock("1.0.0"), "package.json": manifest(["packages/*"], "1") },
+  };
+  const plan = (head: string, changed: string[]) =>
+    changedUnits({
+      units: [
+        { name: "api", paths: ["packages/server"], deployed: "a", packages: ["packages/server"] },
+        { name: "web", paths: ["packages/website"], deployed: "a", packages: ["packages/website"] },
+      ],
+      shared: ["bun.lock", "package.json", "packages/util"],
+      head,
+      diff: () => changed,
+      show: (rev, file) => files[rev]?.[file] ?? null,
+    }).map((u) => u.changed);
+  expect(plan("b", ["bun.lock", "package.json"])).toEqual([false, false]);
+  expect(plan("c", ["bun.lock"])).toEqual([true, false]);
+  expect(plan("d", ["package.json"])).toEqual([true, true]);
+  // an unreadable lockfile stays a shared change
+  expect(
+    changedUnits({
+      units: [{ name: "web", paths: ["packages/website"], deployed: "a", packages: ["packages/website"] }],
+      shared: ["bun.lock"],
+      diff: () => ["bun.lock"],
+      show: () => "{ not json",
+    })[0]?.changed,
+  ).toBe(true);
+});
+
 test("gitChangedFiles: files since an ancestor; null for a non-ancestor or unknown sha", () => {
   const dir = mkdtempSync(join(tmpdir(), "kit-changes-"));
   const git = (...args: string[]) =>

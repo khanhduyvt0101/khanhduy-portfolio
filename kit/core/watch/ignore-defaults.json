@@ -1,0 +1,11 @@
+{
+  "comment": "Errors every wrapper drops before they become issues (tracking.md, grouping rule): browser noise that is never a product bug. Messages are substrings; frames are URL prefixes of the top in-app frame.",
+  "messages": [
+    "ResizeObserver loop",
+    "Script error.",
+    "AbortError: The user aborted a request",
+    "AbortError: signal is aborted without reason",
+    "NetworkError when attempting to fetch resource (navigation)"
+  ],
+  "frameUrlPrefixes": ["chrome-extension://", "moz-extension://", "safari-extension://", "safari-web-extension://"]
+}

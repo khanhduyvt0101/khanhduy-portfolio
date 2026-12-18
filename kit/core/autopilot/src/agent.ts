@@ -1,5 +1,6 @@
 import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { productKitCommand } from "../../gates/src/pin.ts";
 import { tagAction } from "./asks.ts";
 import { ownFolder, ownRead, ownWrite } from "./trust/own-fs.ts";
 import type { Exec, Job, Settings } from "./types.ts";
@@ -18,7 +19,12 @@ export interface Usage {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cost_usd: number;
+  cost_known: boolean;
   model: string | null;
+}
+
+export function driverLimits(command: string): { time: true; turns: boolean; usd: boolean } {
+  return { time: true, turns: command.includes("{max_turns}"), usd: command.includes("{max_budget_usd}") };
 }
 
 export interface AgentRun {
@@ -37,7 +43,7 @@ export interface AgentRun {
 }
 
 /** Names agent hosts use for the same numbers. A nested `usage` object is read too. */
-const ALIASES: Record<keyof Omit<Usage, "model">, string[]> = {
+const ALIASES: Record<keyof Omit<Usage, "model" | "cost_known">, string[]> = {
   turns: ["turns", "num_turns", "api_calls"],
   input_tokens: ["input_tokens"],
   output_tokens: ["output_tokens"],
@@ -64,6 +70,7 @@ export function parseUsage(text: string): Usage | null {
     cache_read_tokens: num(ALIASES.cache_read_tokens),
     cache_write_tokens: num(ALIASES.cache_write_tokens),
     cost_usd: num(ALIASES.cost_usd),
+    cost_known: ALIASES.cost_usd.some((key) => typeof j[key] === "number"),
     // A host that reports per-model usage (`modelUsage: { <model>: {...} }`) names the model only as a key. The
     // usage file is written inside the session's tree: only a model-id shape reaches the ledger and Watch.
     model: modelId(
@@ -252,7 +259,8 @@ export async function runAgent(s: Settings, exec: Exec, c: AgentCall): Promise<A
   ownWrite(files.prompt, c.prompt);
   rmSync(files.usage, { force: true });
   const command = agentCommand(s, c, files);
-  const r = await exec(shell(c.wrap ? c.wrap(command) : command), {
+  // unboxed: a driver the tree lacks (thin vendoring) is the pinned revision's; boxed: the box binds the runner's own
+  const r = await exec(shell(c.wrap ? c.wrap(command) : productKitCommand(command, process.env, c.dir)), {
     cwd: c.dir,
     env: {
       ...s.agent.env,
@@ -264,6 +272,11 @@ export async function runAgent(s: Settings, exec: Exec, c: AgentCall): Promise<A
       // only the caller that really started the session inside an OS sandbox says so (decision layer, security.md);
       // a value left in the runner's or the product's env must not relax the driver
       KIT_RUN_SANDBOXED: "",
+      // the session edits and tests its tree (vendored Kit included): the dispatcher's pin is for the runner's own code.
+      // KIT_HOME stays readable (the pinned revision's docs and skills; thin vendoring has no copy in the tree): without
+      // KIT_PIN nothing resolves Kit code through it, `kit/core/config/bin/kit.ts` launches the pin itself.
+      KIT_PIN: "",
+      KIT_HOME: process.env.KIT_PIN ? (process.env.KIT_HOME ?? "") : "",
       ...c.env,
     },
     // The host gets `{timeout_s}` and should stop first; this margin is the runner's hard stop of the whole tree.

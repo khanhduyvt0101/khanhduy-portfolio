@@ -116,6 +116,12 @@ export async function login(ctx: Ctx): Promise<Result> {
   const key = process.env[LICENSE_KEY_ENV]?.trim();
   if (!key) return fail(`no licence key: ${LICENSE_KEY_ENV} is not set`, 10, { state: "no-key" });
   const invite = str(ctx.args, "invite");
+  if (ctx.dryRun)
+    return ok(
+      { state: "dry-run", email, plan: [{ action: "send-code", target: email }] },
+      `dry run: would ask for a sign-in code for ${email}`,
+      [`kit login --email ${email}`],
+    );
   const start = await call(url, "/login/start", {
     body: { email, ...(invite ? { invite } : {}) },
     headers: { "x-license-key": key },
@@ -128,7 +134,9 @@ export async function login(ctx: Ctx): Promise<Result> {
   const challenge = start.body.challenge;
   mkdirSync(dirname(pendingFile()), { recursive: true, mode: 0o700 });
   writeFileSync(pendingFile(), JSON.stringify({ challenge, origin, at: seatDeps.now() }), { mode: 0o600 });
-  const typed = await loginIo.ask(`A code was sent to ${email} if it holds a seat. Code: `);
+  // an agent or script (--json, --yes, no terminal) never gets a prompt: it finishes with `kit login --code`
+  const typed =
+    ctx.json || ctx.yes ? null : await loginIo.ask(`A code was sent to ${email} if it holds a seat. Code: `);
   if (typed) return verify(url, origin, challenge, typed);
   return ok(
     { state: "code-sent", email },

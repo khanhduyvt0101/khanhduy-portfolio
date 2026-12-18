@@ -77,6 +77,10 @@
           "description": "false: the owner turned the update check off (kit update --update-check off); kept across updates.",
           "const": false
         },
+        "vendor": {
+          "description": "sdk: thin vendoring; runner, CLI, Kit docs and skills come from the host install of commit (kit/core/config/bin/kit.ts).",
+          "const": "sdk"
+        },
         "license": {
           "description": "Copied from the kit's kit.json when it configures a licence; absent otherwise.",
           "type": "object",

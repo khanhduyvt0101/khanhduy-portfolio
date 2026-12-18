@@ -39,17 +39,31 @@ export interface CoreEvents {
   page_viewed: { path?: string };
   signed_up: { method: string } & TouchProps;
   signed_in: { method: string };
+  /** A trial began (payment webhook; products with trials only). */
+  trial_started: { plan: string };
   checkout_started: { plan: string } & TouchProps;
-  /** `time_to_buy_s`: first touch -> payment; `signup_to_buy_s`: sign-up -> payment (seconds). */
+  /**
+   * The first payment only (payment webhook, uuid = `moneyUuid`). `kind`: new, trial_conversion, one_time, upgrade,
+   * usage. `time_to_buy_s`: first touch -> payment; `signup_to_buy_s`: sign-up -> payment (seconds).
+   */
   purchase_completed: {
     plan: string;
     amount_cents: number;
     currency: string;
     order_id?: string;
+    kind?: "new" | "trial_conversion" | "one_time" | "upgrade" | "usage";
+    provider?: string;
     time_to_buy_s?: number;
     signup_to_buy_s?: number;
   } & TouchProps;
+  /** A paid period after the first payment (payment webhook, uuid = `moneyUuid`). */
+  subscription_renewed: { order_id: string; amount_cents: number; currency: string; plan?: string };
+  /** Money back on an order, full or partial: this refund's amount (payment webhook, uuid = `moneyUuid`). */
+  purchase_refunded: { order_id: string; amount_cents: number; currency: string };
+  /** Auto-renew turned off (cancel intent); `reason` is a code. */
   subscription_cancelled: { plan: string; reason?: string };
+  /** Paid access ended (churn). */
+  subscription_ended: { plan: string; reason: "cancelled" | "payment_failed" | "refunded" };
   /** Free text is allowed here only: it goes through the feedback helper, which caps it. */
   feedback_sent: { kind: string; rating?: number; reason?: string; surface?: string };
 }
@@ -60,9 +74,13 @@ export const CORE_EVENT_NAMES: Record<keyof CoreEvents, string> = {
   page_viewed: "$pageview",
   signed_up: "signed_up",
   signed_in: "signed_in",
+  trial_started: "trial_started",
   checkout_started: "checkout_started",
   purchase_completed: "purchase_completed",
+  subscription_renewed: "subscription_renewed",
+  purchase_refunded: "purchase_refunded",
   subscription_cancelled: "subscription_cancelled",
+  subscription_ended: "subscription_ended",
   feedback_sent: "$feedback",
 };
 
@@ -93,14 +111,34 @@ export const BLOCKED_PROPS: readonly string[] = [
   "input",
 ];
 
-/** `track("name", props, distinctId?)`, typed from an event catalogue. Props are optional when none is required. */
+/**
+ * `track("name", props, distinctId?, uuid?)`, typed from an event catalogue. Props are optional when none is required.
+ * `uuid` only for a fact with a stable provider id (a payment, a refund: `moneyUuid`), so a retried delivery is stored
+ * once. The Worker and Node entries send it; the browser entry ignores it (money facts are server facts).
+ */
 export type Track<E> = <K extends keyof E & string>(
   name: K,
-  ...rest: {} extends E[K] ? [props?: E[K], distinctId?: string] : [props: E[K], distinctId?: string]
+  ...rest: {} extends E[K]
+    ? [props?: E[K], distinctId?: string, uuid?: string]
+    : [props: E[K], distinctId?: string, uuid?: string]
 ) => void;
 
+/**
+ * The event uuid of a money fact (tracking.md rule 3): a hash of product, provider, fact and the provider's
+ * transaction or refund id, shaped as a UUID. A payment delivered twice (or two deliveries naming the same payment)
+ * gives the same uuid, so Watch stores the fact once.
+ */
+export async function moneyUuid(product: string, provider: string, fact: string, providerId: string): Promise<string> {
+  const data = new TextEncoder().encode(`${product}:${provider}:${fact}:${providerId}`);
+  const hex = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 /** The untyped `track` each runtime entry exports; assign it to a `Track<Events>` in the product. */
-export type KitTrack = (name: string, props?: EventProps, distinctId?: string) => void;
+export type KitTrack = (name: string, props?: EventProps, distinctId?: string, uuid?: string) => void;
 
 export const wireName = (name: string): string => (CORE_EVENT_NAMES as Record<string, string>)[name] ?? name;
 
@@ -133,13 +171,13 @@ export type ErrorContext = { where: string } & Record<string, string | number | 
 /** Shared body of every runtime's `track`: map the name, scrub, send or (development) print. */
 export function trackWith(
   state: { enabled: boolean; devLog: boolean },
-  send: (wire: string, props: EventProps, distinctId?: string) => void,
+  send: (wire: string, props: EventProps, distinctId?: string, uuid?: string) => void,
 ): KitTrack {
-  return (name, props, distinctId) => {
+  return (name, props, distinctId, uuid) => {
     const clean = scrubProps(props, (key) => {
       if (state.devLog) console.warn(`[watch] dropped property "${key}" of ${name}: personal data or free text`);
     });
-    if (state.enabled) send(wireName(name), clean, distinctId);
+    if (state.enabled) send(wireName(name), clean, distinctId, uuid);
     else if (state.devLog) console.debug(`[watch off] event ${name}`, clean);
   };
 }

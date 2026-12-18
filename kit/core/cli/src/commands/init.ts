@@ -7,6 +7,7 @@ import { copyFile, isEmptyDir, tryReadJson, writeText } from "../fsx.ts";
 import { git, isRepo } from "../git.ts";
 import { installModule, installPack } from "../install.ts";
 import { type Kit, loadPack, moduleFiles, resolveKit, SOURCE_NOTE, selfKitRoot, serviceModule } from "../kitsource.ts";
+import { isLinked, templatesDir } from "../lanes.ts";
 import { kitLatestReleaseUrl, kitUpstream } from "../latest-release.ts";
 import { rememberLicenceOrigin } from "../licence-trust.ts";
 import { kitLicense, LICENSE_FILE, requireLicense } from "../license.ts";
@@ -14,6 +15,7 @@ import { syncManaged } from "../managed.ts";
 import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
 import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
+import { moduleRunnerImports } from "../thin.ts";
 import { copyTemplate, tokensFor } from "../tokens.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
 import { askOnInstall } from "./telemetry.ts";
@@ -150,7 +152,7 @@ async function install(
     product.name = str(ctx.args, "company") ?? id;
   const manifest = newManifest(ctx, kit, product, kind);
   at.step = "template";
-  const copied = copyTemplate(join(kit.root, "templates", kind), root, tokensFor(manifest.product), ctx.dryRun);
+  const copied = copyTemplate(join(templatesDir(kit.root), kind), root, tokensFor(manifest.product), ctx.dryRun);
   const modules = kind === "platform" ? kit.platformModules : kit.baseModules;
   let coreFiles = 0;
   at.step = "modules";
@@ -215,6 +217,17 @@ function addModules(ctx: Ctx, root: string, manifest: Manifest, kit: Kit, ids: s
     : [...(manifest.kind === "platform" ? kit.platformModules : kit.baseModules), ...required];
   // A service module brings the core modules its code imports (`module.json` `requires`), installed first.
   const wanted = asked.flatMap((id) => [...(serviceModule(kit, id)?.requires?.modules ?? []), id]);
+  // thin vendoring: every module to add (dependencies included) is checked before the first file is copied
+  if (manifest.kit.vendor === "sdk") {
+    const bad = [...new Set(wanted)]
+      .filter((id) => !manifest.modules[id] && !isLinked(manifest.kit.vendor, id))
+      .flatMap((id) => moduleRunnerImports(kit, id));
+    if (bad.length)
+      throw new KitError(
+        `thin vendoring: these modules import the Kit runner/CLI, which is not copied: ${bad.join(", ")}`,
+        1,
+      );
+  }
   const added: string[] = [];
   const present: string[] = [];
   let files = 0;
@@ -226,7 +239,7 @@ function addModules(ctx: Ctx, root: string, manifest: Manifest, kit: Kit, ids: s
       added.push(id);
     }
   }
-  const template = join(kit.root, "templates", manifest.kind === "platform" ? "platform" : "product");
+  const template = join(templatesDir(kit.root), manifest.kind === "platform" ? "platform" : "product");
   if (!ctx.dryRun) {
     saveManifest(root, manifest);
     writeText(join(root, SOURCE_NOTE), `${kit.root}\n`);
@@ -278,7 +291,7 @@ export async function add(ctx: Ctx): Promise<Result> {
   return ok(
     {
       platform: id,
-      version: pack.version,
+      version: kit.version,
       paths: installed.paths,
       files: installed.written.length,
       modulesAdded: installed.modulesAdded,
@@ -288,7 +301,7 @@ export async function add(ctx: Ctx): Promise<Result> {
       autopilot: pack.autopilot?.jobs ?? [],
       dryRun: ctx.dryRun,
     },
-    `added platform ${id} ${pack.version}: ${Object.values(installed.paths).join(", ")} (${installed.written.length} files)`,
+    `added platform ${id} ${kit.version}: ${Object.values(installed.paths).join(", ")} (${installed.written.length} files)`,
     ["bun install", "bun run kit map", "bun run kit gate fast --json"],
   );
 }

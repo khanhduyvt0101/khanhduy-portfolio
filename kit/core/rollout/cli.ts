@@ -24,6 +24,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { assertPin } from "../gates/src/pin.ts";
 import { workersDriver } from "./src/cloudflare.ts";
 import { composeDriver, observeSwitched } from "./src/compose.ts";
 import { checkHealth } from "./src/health.ts";
@@ -31,6 +32,8 @@ import { waitForIdentity } from "./src/identity.ts";
 import { rollout } from "./src/rollout.ts";
 import { errorsSince } from "./src/watch-errors.ts";
 
+// a pinned dispatch (KIT_PIN) runs only as that Kit revision (exit 78 otherwise)
+assertPin(import.meta.dir);
 const argv = process.argv.slice(2);
 const option = (name: string) => {
   const i = argv.indexOf(`--${name}`);

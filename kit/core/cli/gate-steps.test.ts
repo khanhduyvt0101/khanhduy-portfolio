@@ -89,3 +89,42 @@ test("a product step that calls docker gets wants: docker; one that declares hos
   expect(byId.get("lint")?.wants).toBeUndefined();
   expect(callerSteps(steps, ["linux", "docker"], false)).toEqual(["test", "e2e"]);
 });
+
+test("kit steps: release plan --check in fast and full (not deploy) with autopilot; compat replay with compat.json", async () => {
+  const dir = mkdtempSync(join(tmp, "kit-steps-"));
+  await Bun.write(
+    join(dir, "kit.config.ts"),
+    `export default { autopilot: { product: "acme", jobs: [{ id: "release", kind: "release", deploy: { run: "sh scripts/release.sh" } }] } };\n`,
+  );
+  const manifest = (modules: string[]): Manifest => ({
+    schema: 1,
+    kind: "product",
+    kit: { version: "0.1.0", upstream: kitRoot, tagPrefix: "acme-kit@", commit: "test" },
+    product: { id: "acme", name: "Acme" } as Manifest["product"],
+    modules: Object.fromEntries(modules.map((m) => [m, { files: {} }])) as Manifest["modules"],
+    platforms: {},
+    changes: { applied: [], skipped: {} },
+  });
+  const ids = async (m: Manifest, gate: "fast" | "full" | "deploy") =>
+    (await collectSteps(dir, m, gate)).steps.map((s) => s.id);
+  const full = (await collectSteps(dir, manifest(["cli", "autopilot", "rollout"]), "full")).steps;
+  const plan = full.find((s) => s.id === "kit:release-plan");
+  expect(plan?.run).toBe("bun kit/core/cli/src/main.ts release plan --check");
+  expect(plan?.inputs).toEqual(["kit.config.ts", "kit/core/autopilot/src/**", "scripts/release.sh"]);
+  expect(await ids(manifest(["cli", "autopilot"]), "fast")).toContain("kit:release-plan");
+  expect(await ids(manifest(["cli", "autopilot"]), "deploy")).not.toContain("kit:release-plan");
+  expect(await ids(manifest(["cli"]), "full")).not.toContain("kit:release-plan");
+  expect(full.map((s) => s.id)).not.toContain("kit:compat-replay");
+  mkdirSync(join(dir, "compat"));
+  await Bun.write(join(dir, "compat", "compat.json"), "{}");
+  expect(await ids(manifest(["cli", "rollout"]), "full")).toContain("kit:compat-replay");
+  expect(await ids(manifest(["cli", "rollout"]), "fast")).not.toContain("kit:compat-replay");
+  // the event catalogue step joins fast and full once telemetry/events.json exists
+  expect(await ids(manifest(["cli"]), "full")).not.toContain("kit:events");
+  mkdirSync(join(dir, "telemetry"));
+  await Bun.write(join(dir, "telemetry", "events.json"), "{}");
+  const events = (await collectSteps(dir, manifest(["cli"]), "fast")).steps.find((s) => s.id === "kit:events");
+  expect(events?.run).toBe(
+    "bun kit/core/cli/src/main.ts events check && bun kit/core/cli/src/main.ts events gen --check",
+  );
+});

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kit.example/schemas/release-note.schema.json",
-  "title": "Release note (releases/<version>/notes/<id>.json)",
+  "title": "Release note (notes/<id>.json; the id starts with the version)",
   "type": "object",
   "required": ["id", "title", "class", "modules", "platforms", "intent", "why", "verify", "risk", "touches", "optIn"],
   "additionalProperties": false,

@@ -6,7 +6,7 @@ import type { ProductInfo } from "./manifest.ts";
 export type Tokens = Record<string, string>;
 
 /** The tokens of docs/ARCHITECTURE.md section 10, derived from the product record in the manifest. */
-export function tokensFor(product: ProductInfo): Tokens {
+export function tokensFor(product: ProductInfo, vendor?: string): Tokens {
   const company = product.company ?? product.id;
   const bundlePrefix = product.bundlePrefix ?? `com.${company.replaceAll("-", "")}`;
   const module = product.name
@@ -16,6 +16,8 @@ export function tokensFor(product: ProductInfo): Tokens {
     .join("");
   return {
     __PRODUCT_ID__: product.id,
+    // Where the Kit docs are: the vendored copy, or the pinned revision with thin vendoring (`kit.vendor: "sdk"`).
+    __KIT_DOCS__: vendor === "sdk" ? "$KIT_HOME/docs" : "kit/core/docs",
     // Identifier forms: the id without hyphens (application ids, package names) and the name in PascalCase.
     __PRODUCT_IDENT__: product.id.replaceAll("-", ""),
     __PRODUCT_MODULE__: /^[A-Za-z]/.test(module) ? module : `App${module}`,

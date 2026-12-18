@@ -1,16 +1,28 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { copyFile, hashFile, isEmptyDir, tryReadJson } from "./fsx.ts";
-import { type Kit, loadPack, moduleFiles, type Pack } from "./kitsource.ts";
+import { copyFile, hashFile, isEmptyDir, tryReadJson, writeJson } from "./fsx.ts";
+import { type Kit, layerTemplate, loadPack, moduleFiles, type Pack, packLayers } from "./kitsource.ts";
+import { isLinked, packsDir, templatesDir } from "./lanes.ts";
 import type { Manifest } from "./manifest.ts";
 import { KitError } from "./result.ts";
+import { linkedFiles, moduleRunnerImports } from "./thin.ts";
 import { copyTemplate, tokensFor } from "./tokens.ts";
 
 /** Copies a core module into the repo and records the hash of every file. Core files are copied byte for byte. */
 export function installModule(kit: Kit, id: string, root: string, manifest: Manifest, dryRun: boolean): number {
   if (!kit.modules.includes(id)) throw new KitError(`unknown core module "${id}"`, 1, { available: kit.modules });
   const files: Record<string, string> = {};
-  for (const { rel, abs } of moduleFiles(kit, id)) {
+  // thin vendoring: a module whose code imports the runner or CLI cannot be installed (they are not in the repo)
+  if (manifest.kit.vendor === "sdk" && !isLinked(manifest.kit.vendor, id)) {
+    const bad = moduleRunnerImports(kit, id);
+    if (bad.length)
+      throw new KitError(
+        `module "${id}" imports the Kit runner/CLI, which thin vendoring does not copy: ${bad.join(", ")}`,
+        1,
+      );
+  }
+  // thin vendoring: a linked module installs only stubs at its entry points (the pinned revision provides the code)
+  for (const { rel, abs } of isLinked(manifest.kit.vendor, id) ? linkedFiles(kit, id) : moduleFiles(kit, id)) {
     files[rel] = hashFile(abs) ?? "";
     if (!dryRun) copyFile(abs, join(root, rel));
   }
@@ -50,6 +62,19 @@ export function installPack(
   if (unknown.length)
     throw new KitError(`pack "${id}" has no package "${unknown[0]}"`, 1, { packages: Object.keys(pack.packages) });
 
+  const missingPacks = (pack.requires?.packs ?? []).filter((need) => {
+    const [packId = "", key] = need.split(":");
+    const installed = manifest.platforms[packId];
+    return !installed || (key !== undefined && !installed.paths[key]);
+  });
+  if (missingPacks.length)
+    throw new KitError(`pack "${id}" needs ${missingPacks.join(", ")} installed first`, 1, { missing: missingPacks }, [
+      ...new Set(missingPacks.map((need) => `kit add platform ${need.split(":")[0]} --json`)),
+    ]);
+  const layers = packLayers(pack);
+  const unknownLayer = Object.values(layers).find((layer) => !existsSync(layerTemplate(kit, layer)));
+  if (unknownLayer) throw new KitError(`pack "${id}" extends unknown layer "${unknownLayer}"`, 1);
+
   const tokens = tokensFor(manifest.product);
   const paths: Record<string, string> = {};
   for (const [key, spec] of Object.entries(pack.packages)) paths[key] = overrides[key] ?? spec.default;
@@ -60,16 +85,21 @@ export function installPack(
     ]);
 
   const written: string[] = [];
-  const packDir = join(kit.root, "platforms", id);
+  const packDir = join(packsDir(kit.root), id);
   for (const [key, path] of Object.entries(paths)) {
+    // the pack's own template, then its layer fills the rest: a file in both is the pack's (copyTemplate keeps it)
     const copied = copyTemplate(join(packDir, "template", key), join(root, path), tokens, dryRun);
-    written.push(...copied.written.map((file) => `${path}/${file}`));
+    const layer = layers[key];
+    const base = layer ? copyTemplate(layerTemplate(kit, layer), join(root, path), tokens, dryRun).written : [];
+    written.push(...[...new Set([...copied.written, ...base])].map((file) => `${path}/${file}`));
     const notes = join(packDir, "AGENTS.md");
     if (existsSync(notes) && !copied.written.includes("AGENTS.md")) {
       if (!dryRun) copyFile(notes, join(root, path, "AGENTS.md"));
       written.push(`${path}/AGENTS.md`);
     }
   }
+
+  if (!dryRun) addCatalogEntries(kit, root, written);
 
   const modulesAdded: string[] = [];
   for (const moduleId of pack.requires?.modules ?? []) {
@@ -78,6 +108,44 @@ export function installPack(
     modulesAdded.push(moduleId);
   }
   if (!dryRun) copyFile(join(packDir, "pack.json"), join(root, packCopyPath(id)));
-  manifest.platforms[id] = { version: pack.version, paths };
+  manifest.platforms[id] = { version: kit.version, paths };
   return { pack, paths, written, modulesAdded };
+}
+
+/**
+ * Pack package.json files take shared tool versions from the root Bun catalog (`"wrangler": "catalog:"`;
+ * engineering.md 2.2): a template that names a catalog tool by range is rewritten to `catalog:` at install, and a
+ * root that does not list a name yet gets it from the product template's catalog, so adding a pack to an older
+ * product still installs. Existing catalog values are kept.
+ */
+function addCatalogEntries(kit: Kit, root: string, written: string[]): void {
+  const rootPkgPath = join(root, "package.json");
+  const rootPkg = tryReadJson<{ catalog?: Record<string, string> }>(rootPkgPath);
+  const template = tryReadJson<{ catalog?: Record<string, string> }>(
+    join(templatesDir(kit.root), "product", "package.json"),
+  );
+  if (!rootPkg || !template?.catalog) return;
+  const wanted = new Set<string>();
+  for (const file of written.filter((f) => f.endsWith("/package.json"))) {
+    const pkg = tryReadJson<Record<string, Record<string, string> | undefined>>(join(root, file));
+    if (!pkg) continue;
+    let changed = false;
+    for (const field of ["dependencies", "devDependencies"])
+      for (const [name, spec] of Object.entries(pkg[field] ?? {})) {
+        // a shared tool the template names by range joins the root catalog: one version per product
+        if (spec !== "catalog:" && template.catalog[name]) {
+          (pkg[field] as Record<string, string>)[name] = "catalog:";
+          changed = true;
+        }
+        if (spec === "catalog:" || template.catalog[name]) wanted.add(name);
+      }
+    if (changed) writeJson(join(root, file), pkg);
+  }
+  const missing = [...wanted].filter((name) => !rootPkg.catalog?.[name] && template.catalog?.[name]);
+  if (!missing.length) return;
+  rootPkg.catalog = {
+    ...rootPkg.catalog,
+    ...Object.fromEntries(missing.map((n) => [n, template.catalog?.[n] as string])),
+  };
+  writeJson(rootPkgPath, rootPkg);
 }

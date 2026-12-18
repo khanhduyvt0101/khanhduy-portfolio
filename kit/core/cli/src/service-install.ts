@@ -3,9 +3,11 @@
  * The service installer: one implementation of docs/standards/service-installers.md for the kit's self-hosted services.
  * A service ships a spec (`services/<name>/deploy/service.json`) and a two-line `install.sh` that calls this file:
  *
- *   install.sh [install]            install or update; idempotent, restarts only when something it owns changed
+ *   install.sh install              install or update; idempotent, restarts only when something it owns changed
  *   install.sh --check              drift + health, changes nothing: exit 0 healthy, 1 drift or unhealthy, 3 not installed
  *   install.sh uninstall [--purge]  stop and remove what install wrote; data, secrets and the user go only with --purge
+ *   install.sh backup               the spec's `backup` block -> vault-push (dump into its services dir, push to the vault)
+ *   install.sh restore-drill        restore the newest vault snapshot into a scratch dir, check it, print the time
  *
  * Site settings: `--config <file>` (or KIT_SERVICE_CONFIG, default `<spec>.site.json` next to the spec; all optional),
  * then the environment: KIT_SERVICE_PREFIX, KIT_SERVICE_PORT, KIT_SERVICE_HOST, KIT_SERVICE_ROOT (scratch prefix of
@@ -19,15 +21,17 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { connect } from "node:net";
-import { homedir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import { sha } from "./fsx.ts";
 import { launchdActivate, launchdRemove, launchdState, renderPlist } from "./service-launchd.ts";
 import {
@@ -122,7 +126,13 @@ async function installService(o: Options, spec: ServiceSpec): Promise<number> {
   }
   const source = appSource(spec, l);
   const marker = join(l.real(l.app), ".kit-app.json");
-  if ((existsSync(marker) ? JSON.parse(readFileSync(marker, "utf8")).hash : "") !== source.hash) {
+  // the Kit commit of this copy (null for a vendored kit; a scratch render calls no tool): --check compares against
+  // it, not against wherever the checkout is later
+  const commit = l.scratch ? null : kitCommit(o, l.kitRoot);
+  const appMarker = `${JSON.stringify(commit ? { hash: source.hash, commit } : { hash: source.hash })}\n`;
+  const had = existsSync(marker) ? JSON.parse(readFileSync(marker, "utf8")) : {};
+  if (had.hash === source.hash && (had.commit ?? null) !== commit) writeFileSync(marker, appMarker); // same code
+  if ((had.hash ?? "") !== source.hash) {
     const staged = `${l.opt}/app.new`;
     rmSync(l.real(staged), { recursive: true, force: true });
     for (const [rel, abs] of source.files) {
@@ -147,7 +157,7 @@ async function installService(o: Options, spec: ServiceSpec): Promise<number> {
         );
       rmSync(l.real(home), { recursive: true, force: true });
     }
-    writeFileSync(join(l.real(staged), ".kit-app.json"), `${JSON.stringify({ hash: source.hash })}\n`);
+    writeFileSync(join(l.real(staged), ".kit-app.json"), appMarker);
     own(staged, "root", true); // the service reads its code, it cannot rewrite it
     if (!l.scratch && l.owners) must(o, ["chmod", "-R", "u=rwX,go=rX", l.real(staged)]);
     rmSync(l.real(`${l.opt}/app.prev`), { recursive: true, force: true });
@@ -219,7 +229,79 @@ async function installService(o: Options, spec: ServiceSpec): Promise<number> {
   return SERVICE_EXIT.ok;
 }
 
+/**
+ * The Kit commit a checkout is at: the sha of a `kit-release` revision (KIT_RELEASE.json), else HEAD when the kit
+ * root is the top of its own git work tree. A kit vendored inside another repo has no commit of its own: null.
+ */
+export function kitCommit(o: Options, kitRoot: string): string | null {
+  const marker = join(kitRoot, "KIT_RELEASE.json");
+  if (existsSync(marker)) {
+    const sha = JSON.parse(readFileSync(marker, "utf8")).sha;
+    return typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  }
+  const r = o.sys.run(["git", "-C", kitRoot, "rev-parse", "--show-toplevel", "HEAD"], { capture: true, quiet: true });
+  const [top, head] = (r.out ?? "").trim().split("\n");
+  if (r.code !== 0 || !top || !head || !/^[0-9a-f]{40}$/.test(head)) return null;
+  return realpathSync(top) === realpathSync(kitRoot) ? head : null;
+}
+
+/**
+ * The tree of an installed Kit commit, to check against when the checkout has moved on: the host's `kit-release`
+ * revision (`KIT_RELEASE_ROOT`, default /opt/kit/releases), else `git archive` of that commit from the checkout into a
+ * temp dir (`cleanup` removes it). Null when neither has it (a commit the checkout never fetched).
+ */
+function pinnedTree(o: Options, kitRoot: string, commit: string): { root: string; cleanup: () => void } | null {
+  const release = join(process.env.KIT_RELEASE_ROOT || "/opt/kit/releases", commit);
+  if (existsSync(join(release, "KIT_RELEASE.json")) && kitCommit(o, release) === commit)
+    return { root: release, cleanup: () => {} };
+  const dir = mkdtempSync(join(tmpdir(), "kit-service-pin-"));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  const tar = join(dir, "tree.tar");
+  const ok =
+    o.sys.run(["git", "-C", kitRoot, "archive", "-o", tar, commit], { quiet: true }).code === 0 &&
+    existsSync(tar) &&
+    o.sys.run(["tar", "-xf", tar, "-C", dir], { quiet: true }).code === 0;
+  if (!ok) {
+    cleanup();
+    return null;
+  }
+  rmSync(tar, { force: true });
+  return { root: dir, cleanup };
+}
+
 async function checkService(o: Options, spec: ServiceSpec): Promise<number> {
+  // Check against what is INSTALLED, not against wherever the checkout is now: a checkout that follows main would
+  // call every unrelated Kit merge drift. The app marker names the Kit commit it was installed from; when the
+  // checkout is at another commit, the check runs against that commit's tree (same site config) and only says the
+  // checkout is ahead. An edited copy or an edited unit still differs from its own commit's tree: that is drift.
+  const l0 = layout(o, spec);
+  const markerFile = l0.real(`${l0.app}/.kit-app.json`);
+  const installed = existsSync(markerFile) ? (JSON.parse(readFileSync(markerFile, "utf8")).commit ?? null) : null;
+  const head = installed ? kitCommit(o, l0.kitRoot) : null;
+  if (typeof installed === "string" && head && installed !== head) {
+    const tree = pinnedTree(o, l0.kitRoot, installed);
+    if (!tree) {
+      o.sys.log(`differs: ${l0.app} (installed from Kit ${installed.slice(0, 12)}, a commit this checkout lacks)`);
+      return SERVICE_EXIT.drift;
+    }
+    try {
+      const specFile = join(tree.root, relative(l0.kitRoot, o.specFile));
+      if (!existsSync(specFile)) {
+        o.sys.log(`differs: ${l0.app} (Kit ${installed.slice(0, 12)} has no ${relative(l0.kitRoot, o.specFile)})`);
+        return SERVICE_EXIT.drift;
+      }
+      o.sys.log(
+        `${spec.name}: installed Kit ${installed.slice(0, 12)}, checkout at ${head.slice(0, 12)}: checked against the installed one`,
+      );
+      return await checkInstalled({ ...o, specFile }, loadSpec(specFile));
+    } finally {
+      tree.cleanup();
+    }
+  }
+  return await checkInstalled(o, spec);
+}
+
+async function checkInstalled(o: Options, spec: ServiceSpec): Promise<number> {
   const l = layout(o, spec);
   const { sys } = o;
   const launchd = l.init === "launchd";
@@ -307,7 +389,7 @@ function uninstallService(o: Options, spec: ServiceSpec, purge: boolean): number
 }
 
 /** A hosted service (a Worker): the verbs run the spec's own deploy commands with the site `vars`. */
-async function command(o: Options, spec: ServiceSpec, verb: Verb): Promise<number> {
+async function command(o: Options, spec: ServiceSpec, verb: "install" | "check" | "uninstall"): Promise<number> {
   const vars: Record<string, string> = { ...o.config.vars };
   const missing = (spec.requires ?? []).filter((k) => !vars[k]);
   if (missing.length) {
@@ -343,11 +425,43 @@ async function command(o: Options, spec: ServiceSpec, verb: Verb): Promise<numbe
   return ok ? SERVICE_EXIT.ok : SERVICE_EXIT.drift;
 }
 
-export type Verb = "install" | "check" | "uninstall";
+export type Verb = "install" | "check" | "uninstall" | "backup" | "restore-drill";
+
+/**
+ * `backup`: the spec's `backup` block (or the site's `vault`) goes to the host's vault-push tool, which dumps it into
+ * its services dir (default /var/backups/vault/<name>/) and pushes it to the vault; from then on its hourly run does.
+ * `restore-drill`: vault-push restores the newest snapshot into a scratch dir, checks it and prints the time.
+ */
+export function vaultVerb(o: Options, spec: ServiceSpec, verb: "backup" | "restore-drill"): number {
+  const tool = process.env.VAULT_PUSH || "vault-push";
+  let argv = [tool, "restore-drill", spec.name];
+  if (verb === "backup") {
+    if (!spec.backup && !o.config.vault) {
+      o.sys.log(`${spec.name}: no backup block in ${o.specFile} and no site "vault"`);
+      return SERVICE_EXIT.usage;
+    }
+    const vars: Record<string, string> = { ...o.config.vars, bun: o.sys.bun };
+    if (spec.kind === "systemd") {
+      const l = layout(o, spec);
+      Object.assign(vars, { data: l.data, etc: l.etc, app: l.app, base: l.base });
+    }
+    argv = [tool, "backup", spec.name, "--spec", o.specFile];
+    if (o.configFile) argv.push("--site", o.configFile);
+    for (const [k, v] of Object.entries(vars)) argv.push("--set", `${k}=${v}`);
+  }
+  // vault-push prints its own result and errors (never a dump's output or an env value): pass them through
+  const r = o.sys.run(argv, {});
+  if (r.code === 127) {
+    o.sys.log(`${spec.name}: ${verb} needs the vault-push host tool (host-tools module) on PATH or in VAULT_PUSH`);
+    return SERVICE_EXIT.usage;
+  }
+  return r.code === 0 ? SERVICE_EXIT.ok : r.code === 2 ? SERVICE_EXIT.usage : SERVICE_EXIT.drift;
+}
 
 export async function serviceInstaller(verb: Verb, o: Options, flags: { purge?: boolean } = {}): Promise<number> {
   try {
     const spec = loadSpec(o.specFile);
+    if (verb === "backup" || verb === "restore-drill") return vaultVerb(o, spec, verb);
     if (spec.kind === "command") return await command(o, spec, verb);
     if (verb === "check") return await checkService(o, spec);
     return verb === "install" ? await installService(o, spec) : uninstallService(o, spec, flags.purge === true);
@@ -358,11 +472,12 @@ export async function serviceInstaller(verb: Verb, o: Options, flags: { purge?: 
   }
 }
 
-const USAGE = "usage: install.sh [install | --check | uninstall [--purge]] [--config <site.json>]";
+const USAGE =
+  "usage: install.sh install | --check | uninstall [--purge] | backup | restore-drill [--config <site.json>]";
 
 /** argv of the wrapper -> what to do; `env` carries the KIT_SERVICE_* overrides. */
 export function parseCli(argv: string[], env: Record<string, string | undefined>) {
-  let verb: Verb = "install";
+  let verb: Verb | null = null;
   let specFile = "";
   let configFile = env.KIT_SERVICE_CONFIG ?? "";
   let purge = false;
@@ -373,10 +488,12 @@ export function parseCli(argv: string[], env: Record<string, string | undefined>
     else if (a === "install") verb = "install";
     else if (a === "--check" || a === "check") verb = "check";
     else if (a === "uninstall" || a === "--uninstall") verb = "uninstall";
+    else if (a === "backup" || a === "restore-drill") verb = a;
     else if (a === "--purge") purge = true;
     else throw new UsageError(USAGE);
   }
-  if (!specFile) throw new UsageError(USAGE);
+  // a mutating verb is always named: no verb (even with --config) prints the usage and changes nothing (cli.md 14)
+  if (!specFile || verb === null) throw new UsageError(USAGE);
   specFile = resolve(specFile);
   const explicit = configFile !== "";
   if (!explicit) configFile = specFile.replace(/\.json$/, ".site.json");
@@ -386,7 +503,15 @@ export function parseCli(argv: string[], env: Record<string, string | undefined>
   if (env.KIT_SERVICE_PORT) config.port = Number(env.KIT_SERVICE_PORT);
   if (env.KIT_SERVICE_HOST) config.host = env.KIT_SERVICE_HOST;
   const root = env.KIT_SERVICE_ROOT || undefined;
-  return { verb, purge, specFile, config, root, render: root !== undefined };
+  return {
+    verb,
+    purge,
+    specFile,
+    config,
+    configFile: existsSync(configFile) ? configFile : undefined,
+    root,
+    render: root !== undefined,
+  };
 }
 
 function realSys(): Sys {

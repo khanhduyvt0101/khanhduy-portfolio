@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { productEnv } from "../../gates/src/pin.ts";
 import { parseFixes } from "./issues.ts";
 import { ownFolder, ownWrite } from "./trust/own-fs.ts";
 import type { Exec, Job, Settings } from "./types.ts";
@@ -19,19 +20,34 @@ async function out(exec: Exec, cmd: string[], cwd: string, timeoutS = 300): Prom
 }
 
 /**
- * `git push` that says WHY the forge refused it. With `--quiet` git printed only "error: failed to push some refs",
+ * `git push` that says WHY it was refused. With `--quiet` git printed only "error: failed to push some refs",
  * so a refused run branch (stale lease, non-fast-forward, a forge hook) failed as runner_error with no cause
  * (a blog run). Without it the ref status (` ! [rejected] ... (stale info)`, `remote:` hook
  * lines) goes to stderr; those lines lead the error, before git's hints can push them out of the 300-char tail.
+ * A refusal with no ref status at all came from the LOCAL pre-push hook (the product's hook runner prints its steps
+ * on stdout): that output's tail goes into the error too (two blog runs failed with nothing but "failed to push some
+ * refs"), and such a push is tried once more: the tree was gated already, nothing reached the forge, and a hook that
+ * failed on a loaded host must not fail a finished run.
  */
-export async function push(exec: Exec, args: string[], cwd: string, timeoutS = 300): Promise<void> {
-  const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS });
-  if (r.code === 0) return;
-  const all = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trimEnd());
-  const why = all.filter((l) => /^(!|\s*!\s|remote: )/.test(l) && !/^remote:\s*$/.test(l)).map((l) => l.trim());
-  const err = all.filter((l) => /^(error|fatal):/.test(l));
-  const text = [...new Set([...why, ...err])].join(" | ") || (r.stderr || r.stdout).trim();
-  throw new Error(`git push: exit ${r.code}: ${text.slice(0, 600)}`);
+export async function push(exec: Exec, args: string[], cwd: string, timeoutS = 300, retries = 1): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS });
+    if (r.code === 0) return;
+    const all = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trimEnd());
+    const why = all.filter((l) => /^(!|\s*!\s|remote: )/.test(l) && !/^remote:\s*$/.test(l)).map((l) => l.trim());
+    const err = all.filter((l) => /^(error|fatal):/.test(l));
+    const local = why.length === 0;
+    if (local && attempt < retries) continue;
+    const hook = local
+      ? all
+          .map((l) => l.trim())
+          .filter((l) => l && !/^(hint|error|fatal):/.test(l) && !/^To /.test(l) && l !== "Done")
+          .slice(-8)
+          .map((l) => `hook: ${l}`)
+      : [];
+    const text = [...new Set([...why, ...err, ...hook])].join(" | ") || (r.stderr || r.stdout).trim();
+    throw new Error(`git push: exit ${r.code}${attempt ? ` (after ${attempt + 1} tries)` : ""}: ${text.slice(0, 900)}`);
+  }
 }
 
 export interface Worktree {
@@ -217,7 +233,7 @@ export async function addWorktree(
   };
   try {
     if (s.warmCommand) {
-      const r = await exec(shell(s.warmCommand), { cwd: dir, timeoutS: 1800 });
+      const r = await exec(shell(s.warmCommand), { cwd: dir, env: productEnv({}), timeoutS: 1800 });
       if (r.code !== 0) throw new Error(`warm command failed (exit ${r.code}): ${r.stderr.trim().slice(-300)}`);
     }
     await tree.handOver();

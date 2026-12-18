@@ -1,7 +1,6 @@
 {
   "$schema": "../../schemas/pack.schema.json",
   "id": "web",
-  "version": "0.1.0",
   "title": "Web app on Cloudflare Workers",
   "packages": {
     "util": {
@@ -30,6 +29,7 @@
       "gates",
       "config",
       "rollout",
+      "security",
       "attribution",
       "support-chat"
     ]
@@ -55,6 +55,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -72,6 +73,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -151,6 +153,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -168,6 +171,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -184,6 +188,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -310,6 +315,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -377,6 +383,7 @@
           "{util}/**",
           "kit/core/watch/js/**",
           "kit/core/cashbook/**",
+          "kit/core/security/**",
           "kit/core/rollout/**",
           "kit/core/feedback/**",
           "kit/core/support-chat/**",
@@ -393,6 +400,10 @@
   },
   "wire": {
     "env": [
+      { "name": "SECURITY_POLICY_URL", "kind": "var", "required": false, "package": "website" },
+      { "name": "SECURITY_CONTACT", "kind": "var", "required": false, "package": "website" },
+      { "name": "TURNSTILE_SITE_KEY", "kind": "var", "required": false, "package": "website" },
+      { "name": "TURNSTILE_SECRET", "kind": "secret", "required": false, "package": "server" },
       {
         "name": "WATCH_KEY",
         "kind": "var",

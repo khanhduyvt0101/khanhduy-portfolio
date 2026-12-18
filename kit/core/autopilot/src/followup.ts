@@ -413,7 +413,7 @@ export async function sweepHeld(
   const done: string[] = [];
   for (const r of runs) {
     if (synthetic(r) || r.status !== "ok" || r.outcome !== "pr_open" || !isHeld(r.detail) || !r.pr_url) continue;
-    if (ids.has(`${r.run_id}.closed`) || !PR_URL.test(r.pr_url)) continue;
+    if (askOf(r) === "owner" || ids.has(`${r.run_id}.closed`) || !PR_URL.test(r.pr_url)) continue;
     // a newer run on the same PR (a resume, still going or done) speaks for it: this row is history
     const newer = runs.some((x) => !synthetic(x) && x.pr_url === r.pr_url && x.started_at > r.started_at);
     if (newer) {

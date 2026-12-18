@@ -7,7 +7,6 @@ import {
   cachedSteps,
   changedFiles,
   declaredOnly,
-  fileHash,
   formatResults,
   type GateName,
   type GateOptions,
@@ -22,11 +21,11 @@ import {
   recordPass,
   recordPasses,
   runGate,
-  sha256,
   stopSteps,
   unproven,
   verdict,
 } from "../../../gates/src/index.ts";
+import { isSha, kitPath } from "../../../gates/src/pin.ts";
 import { gateSecurity } from "../../../gates/src/security/gate-check.ts";
 import { quoteArg, shellArgv } from "../../../gates/src/shell.ts";
 import { agentsOverBudget } from "../agents-budget.ts";
@@ -49,7 +48,9 @@ import { installedPacks } from "../install.ts";
 import { installedServiceModule, moduleDir } from "../kitsource.ts";
 import { lockfileDrift } from "../lockfile.ts";
 import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
+import { proofKey, proofParts, treeHash } from "../proof.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
+import { commandNeeds } from "./doctor-release.ts";
 
 const GATES: GateName[] = ["fast", "full", "deploy", "extended"];
 // Existing client diagnostics; no extra polling and no streaming of the remote command's ordinary output.
@@ -159,6 +160,32 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
       return spec?.gates ? [{ id, gates: spec.gates, dir: moduleDir(id, manifest) }] : [];
     });
   const own = new Set<ResolvedStep>();
+  // Own release commands named in the config (string jobs and kind defaults deploy through the pack: no script).
+  const jobs = config.autopilot?.jobs ?? [];
+  const deployRuns = jobs.flatMap((j) =>
+    typeof j === "object" && typeof j.deploy === "object" && j.deploy && "run" in j.deploy ? [j.deploy.run] : [],
+  );
+  // Kit's own steps (release plan, csp, events, compat replay) run the Kit that runs this gate: under a pin the
+  // installed revision (`kitPath`), never the product's vendored copy, whose CLI may lack what this Kit calls
+  const releasePlanStep =
+    gate !== "deploy" && manifest.modules.autopilot && manifest.modules.cli && jobs.length
+      ? (from: GateName) =>
+          resolveStep(
+            root,
+            {
+              id: "kit:release-plan",
+              run: `bun ${kitPath(`${moduleDir("cli", manifest)}/src/main.ts`)} release plan --check`,
+              cwd: ".",
+              inputs: [
+                "kit.config.ts",
+                `${moduleDir("autopilot", manifest)}/src/**`,
+                ...new Set(deployRuns.flatMap((run) => commandNeeds(run).scripts.filter((f) => !f.startsWith("/")))),
+              ],
+            },
+            from,
+            {},
+          )
+      : null;
   const gather = (sources: GateName[]) => {
     const steps: ResolvedStep[] = [];
     for (const from of sources) {
@@ -176,10 +203,48 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         steps.push(
           resolveStep(
             root,
-            { id: "csp", run: `bun ${moduleDir("support-chat", manifest)}/src/csp-check.ts`, cwd: "." },
+            { id: "csp", run: `bun ${kitPath(`${moduleDir("support-chat", manifest)}/src/csp-check.ts`)}`, cwd: "." },
             from,
             {},
             "support-chat",
+          ),
+        );
+      // `kit release plan --check` (standard release-contract.md rule 7): a kit or config change that breaks the
+      // release plan fails before it is merged. Keyed by the config, the runner and the scripts the release names.
+      if ((from === "fast" || from === "full") && releasePlanStep) steps.push(releasePlanStep(from));
+      // Event catalogue (tracking.md R39): `kit events check` + `gen --check` once a product has telemetry/events.json.
+      if (
+        (from === "fast" || from === "full") &&
+        manifest.modules.cli &&
+        existsSync(join(root, "telemetry", "events.json"))
+      ) {
+        const cli = `bun ${kitPath(`${moduleDir("cli", manifest)}/src/main.ts`)} events`;
+        steps.push(
+          resolveStep(
+            root,
+            {
+              id: "kit:events",
+              run: `${cli} check && ${cli} gen --check`,
+              cwd: ".",
+              inputs: ["**/*.{ts,tsx,js,jsx,mjs,cjs,swift,kt,py,json}"],
+            },
+            from,
+            {},
+          ),
+        );
+      }
+      // Compat replay (deploy.md rule 19): recorded requests of every shipped client against the candidate server.
+      if (from === "full" && manifest.modules.rollout && existsSync(join(root, "compat", "compat.json")))
+        steps.push(
+          resolveStep(
+            root,
+            {
+              id: "kit:compat-replay",
+              run: `bun ${kitPath(`${moduleDir("rollout", manifest)}/compat-replay.ts`)} compat/compat.json`,
+              cwd: ".",
+            },
+            from,
+            {},
           ),
         );
       for (const step of config.gates?.[from] ?? []) {
@@ -316,14 +381,41 @@ export function offloadEnv(env: Record<string, string | undefined> = process.env
   return { ...host, ...Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)) };
 }
 
-/** Fingerprint of the whole working tree (every non-ignored file, committed or not) for gate proofs. */
+/**
+ * Proof key of a gate on this working tree (every non-ignored file, committed or not), bound to the gate config,
+ * lockfile, this machine's toolchain and the Kit version (proof.ts): a pass of another toolchain never stands for it.
+ */
 export function treeKey(root: string, gate: string, tree = treeHash(root)): string {
-  return sha256(`gate-proof\n${gate}\n${tree}`);
+  return proofKey(proofParts(root, gate, tree));
 }
 
-function treeHash(root: string): string {
-  const files = listFiles(root).sort();
-  return sha256(files.map((f) => `${f} ${fileHash(root, f)}`).join("\n"));
+/**
+ * The kit call an offloaded gate job runs. The repo's own CLI by its path in the repo; a pinned CLI (run from the
+ * installed revision `KIT_HOME` under `KIT_PIN`) calls the same installed revision on the build machine, and the job
+ * fails with 78 when that machine does not have it (never the tree's vendored CLI: no fallback to another Kit).
+ * Null: the CLI lives outside the repo and is not a pinned revision (it cannot be called on another machine).
+ */
+export function offloadKitCall(
+  root: string,
+  argv: string[],
+  gate: string,
+  env: Record<string, string | undefined>,
+): string | null {
+  const args = forwardedArgs(argv.slice(2), gate).map((a) => quoteArg(a));
+  const main = relative(root, argv[1] ?? "");
+  if (main && !main.startsWith("..")) return ["bun", quoteArg(main), ...args].join(" ");
+  const pin = env.KIT_PIN;
+  const home = env.KIT_HOME;
+  if (!isSha(pin) || !home || relative(home, argv[1] ?? "").startsWith("..")) return null;
+  // one simple command (the caller puts `NAME=value` assignments in front of it): bash checks the install, then runs it.
+  // No word of it may read as a deploy to run-heavy (`deploy_class`: release/deploy/rollout/publish as a word part),
+  // else run-heavy keeps the whole gate on the busy host: the CLI's own pin guard checks the revision marker (78).
+  const script = [
+    `r="\${KIT_RELEASES_DIR:-/opt/kit/releases}/$0"`,
+    `[ -f "$r/host/cli/src/main.ts" ] || { echo "kit gate: Kit $0 is not installed on this build machine: $r is missing" >&2; exit 78; }`,
+    `KIT_PIN="$0" KIT_HOME="$r" exec bun "$r/host/cli/src/main.ts" "$@"`,
+  ].join("; ");
+  return ["bash", "-c", quoteArg(script), pin, ...args].join(" ");
 }
 
 /**
@@ -379,9 +471,8 @@ export async function offloadGate(
   }
   const room = Bun.spawnSync(shellArgv(check), { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   if (room.exitCode === 0) return null;
-  const main = relative(root, process.argv[1] ?? "");
-  if (!main || main.startsWith("..")) return null; // a kit outside the repo cannot be called on another machine
-  const kitCall = ["bun", main, ...forwardedArgs(process.argv.slice(2), gate)].map((a) => quoteArg(a)).join(" ");
+  const kitCall = offloadKitCall(root, process.argv, gate, env);
+  if (!kitCall) return null; // a kit outside the repo cannot be called on another machine
   const leave = callerSteps.length ? `KIT_GATE_CALLER_STEPS=${quoteArg(callerSteps.join(","))} ` : "";
   const strict = opts.complete ? "KIT_GATE_REQUIRE_COMPLETE=1 " : "";
   const setup = json ? "" : `printf '%s\\n' 'kit gate: installing workspace dependencies' >&2; `;
@@ -538,7 +629,8 @@ export function noteJobSummary(
 }
 
 function recordGateProof(root: string, key: string, gate: string): void {
-  recordPass(root, key, { step: `gate-proof:${gate}`, gate, seconds: 0 });
+  // the parts go with the record: `kit release plan` names the part that differs when a later tree has no proof
+  recordPass(root, key, { step: `gate-proof:${gate}`, gate, seconds: 0, proof: proofParts(root, gate) });
 }
 
 const capsOf = (step: ResolvedStep): string[] =>
@@ -934,6 +1026,13 @@ export async function gate(ctx: Ctx): Promise<Result> {
   } else outcome = await runGate(gateOptions(steps));
   const seconds = Math.round((performance.now() - started) / 100) / 10;
   for (const line of formatResults(outcome.results)) ctx.print(line);
+  // engineering.md 4.2: one wall-time line per run (budgets are measured from the runner ledger, this is the hint)
+  const slowest = outcome.results.reduce<(typeof outcome.results)[number] | undefined>(
+    (top, r) => (r.status !== "cached" && r.seconds > (top?.seconds ?? -1) ? r : top),
+    undefined,
+  );
+  const wall = { seconds, slowest: slowest ? { id: slowest.id, seconds: slowest.seconds } : null };
+  ctx.print(`wall ${seconds}s, slowest ${slowest ? `${slowest.id} ${slowest.seconds}s` : "none"}`);
 
   const count = (status: string) => outcome.results.filter((r) => r.status === status).length;
   const counts = { ok: count("ok"), cached: count("cached"), skipped: count("skipped"), failed: count("failed") };
@@ -948,6 +1047,7 @@ export async function gate(ctx: Ctx): Promise<Result> {
     incomplete,
     needs,
     seconds,
+    wall,
     counts,
     host,
     needsHost,

@@ -54,7 +54,8 @@ class GuardBlockedError extends Error { call: CostCall; result: GuardResult }
   production the guard stays on and cost goes under that environment's tag, never into production counters. A
   missing value or an alias (`prod`) is `unknown`. Under a test runner nothing is sent unless `url` is loopback.
 - **Revenue**: `recordRevenue` sends `/v1/op` `revenue` (`{ id, project, env, vendor, amount_minor, currency,
-  occurred_at, refund }`), idempotent on the provider id; never throws, no retry; an older server: `unsupported`.
+  occurred_at, refund }`, plus `amount_micros` when `amountMicros` is given: an amount below one cent, summed
+  exactly), idempotent on the provider id; never throws, no retry; an older server: `unsupported`.
 
 ## Wire
 Old names on the wire: headers `x-spend-*` (the server also reads `x-cashbook-*`), environments `prod`, `staging`,

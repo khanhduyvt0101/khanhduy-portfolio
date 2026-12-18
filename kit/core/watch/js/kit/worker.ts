@@ -26,11 +26,14 @@ import {
   scrubProps,
   trackWith,
 } from "./events.ts";
+import { watchIdsFrom } from "./headers.ts";
 
 export type { Feedback, FeedbackKind, RequestWatch, WorkerOptions } from "@kit/watch/worker";
 export { capture, captureException, feedback, log } from "@kit/watch/worker";
 export type { KitMonitor, KitWatchConfig } from "./config.ts";
 export type { CoreEvents, ErrorContext, Track } from "./events.ts";
+export { moneyUuid } from "./events.ts";
+export { WATCH_ID_HEADER, WATCH_SESSION_HEADER, type WatchIds, watchIdsFrom } from "./headers.ts";
 
 /** Flush budget (ms) of scheduled, queue, email and tail invocations. */
 export const BACKGROUND_FLUSH_TIMEOUT = 15_000;
@@ -89,6 +92,7 @@ export function kitWorkerOptions(
  * escape are captured and rethrown, and the queue is flushed before the invocation ends.
  */
 export function withKitWatch<E, H extends KitHandler<E>>(config: (env: E) => KitWorkerConfig, handler: H): H {
+  const inner = labelRequests(handler);
   const wrap = (background: boolean) =>
     withWatch<E, KitHandler<E>>((env) => {
       const given = config(env);
@@ -97,11 +101,32 @@ export function withKitWatch<E, H extends KitHandler<E>>(config: (env: E) => Kit
       // The isolate's global scope is merged into every invocation: errors and logs carry the product id.
       getGlobalScope().setTag("product", resolved.productId);
       return kitWorkerOptions(given, background, resolved);
-    }, handler);
+    }, inner);
   const out = wrap(false);
   const slow = wrap(true);
   for (const key of BACKGROUND) if (typeof handler[key] === "function") out[key] = slow[key];
   return out as H;
+}
+
+/**
+ * A request from the product's own client carries its anonymous id and session (`watchHeaders()` in the browser
+ * seam): events and errors of that request use them until the handler identifies a user. Never merges persons.
+ */
+function labelRequests<E, H extends KitHandler<E>>(handler: H): H {
+  const fetch = handler.fetch;
+  if (typeof fetch !== "function") return handler;
+  const out = Object.create(handler) as H;
+  for (const key of Object.keys(handler)) (out as KitHandler<E>)[key] = handler[key];
+  out.fetch = function (this: unknown, request: Request, env: E, ctx: KitContext) {
+    const watch = ctx.watch;
+    if (watch) {
+      const ids = watchIdsFrom(request.headers);
+      if (ids.distinctId) watch.distinctId ??= ids.distinctId;
+      if (ids.sessionId) watch.scope.setTag("session_id", ids.sessionId);
+    }
+    return fetch.call(this ?? handler, request, env, ctx);
+  };
+  return out;
 }
 
 /** This invocation's client, or null when telemetry is off or outside an invocation. */
@@ -114,8 +139,13 @@ let devLog = false;
 const state = () => ({ enabled: kitWatch() !== null, devLog });
 
 /** Typed through the product catalogue (`Track<Events>`): maps core names, strips personal data, sends in production. */
-export const track: KitTrack = (name, props, distinctId) =>
-  trackWith(state(), (wire, clean, id) => void current()?.capture(wire, clean, id))(name, props, distinctId);
+export const track: KitTrack = (name, props, distinctId, uuid) =>
+  trackWith(state(), (wire, clean, id, key) => void current()?.capture(wire, clean, id, undefined, key))(
+    name,
+    props,
+    distinctId,
+    uuid,
+  );
 
 /** Identity rule, server side: this invocation's events and errors belong to `userId` (the same id as in the apps). */
 export const identifyUser = (userId: string, anonymousId?: string, person?: EventProps): void =>

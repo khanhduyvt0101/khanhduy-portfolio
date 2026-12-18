@@ -20,7 +20,10 @@ reason (`STACK.md`, Git host row; `.kit/customizations.md`).
 3. Branch protection of the default branch MUST require commit status `kit/gate-full`, forbid force pushes and
    deletion, and let only the owners and the bot's team merge. Merges are squash merges of a pull request.
    Why: the status is the proof that the full gate passed on that exact commit (`gates.md`); without protection
-   requiring it, an agent's merge of an ungated head goes through.
+   requiring it, an agent's merge of an ungated head goes through. The Kit's own merge paths check it too, whatever
+   the protection says: `kit forge pr merge` (also with `--no-gate`, which only skips running the gate there) and
+   the autopilot runner read `kit/gate-full` back on the exact head and hold the merge when it is missing, red or
+   unreadable; a job that merges (`merge: auto|controller`) cannot set `gate: "none"`.
    Check: `bun run kit doctor --json` has no `forge-protection` finding; `bun run kit forge repo protection --json`
    lists `kit/gate-full`. A repo whose gate posts another context sets `forge.requiredStatus` in `kit.config.ts`.
 
@@ -39,7 +42,7 @@ reason (`STACK.md`, Git host row; `.kit/customizations.md`).
 6. Forge CI runners SHOULD NOT be used. Gates run from code on the company's machines (hooks, `kit gate`, the build
    queue) and the forge only receives the verdict as `kit/gate-full`. Add runners only for outside contributors
    whose pull requests need a forge-side run; the kit repo ships an optional template for that
-   (`extras/forge-ci/gate.yml`, never copied into a product).
+   (`host/forge-ci/gate.yml`, never copied into a product).
    Why: measured, a runner calling the same gate added about 2-3 s per run and no speed, but a second scheduler and
    secret store on every build host to maintain, and workflows agents write that run unreviewed.
    Check: Actions are off in the forge config (`infra/forgejo/app.ini.tmpl`).
