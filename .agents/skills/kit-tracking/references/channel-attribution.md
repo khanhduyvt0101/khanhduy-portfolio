@@ -16,7 +16,9 @@ channel (`tracking.md` rule 11). All values lowercase, short codes:
    `kit/core/attribution` (both `/go` and `/touch`; Node adapter `src/node.ts`) instead of porting the routes.
    A short code `/go/<code>` (one lowercase word, not a channel like `yt`) is tagged by the handler itself
    (`utm_source=video`, `utm_content`/`ref` = code, `codes.campaign` option) and every click sends `link_clicked`.
-2. Test traffic uses `utm_source=qa-test`: the growth funnel and the real-users filter drop it.
+2. Test traffic uses `utm_source=qa-test`: the growth funnel and the real-users filter drop it. Links between the
+   product's own pages and hosts (blog CTAs, banners, nav, the app's sign-up) never carry `utm_*`: a tagged own-site
+   click replaces the visitor's real search or referral touch (`site-health.ts` reports `internal-utm`).
 3. Store buttons: Apple `ct=<source>-<campaign>` (with the team's provider token `pt`), Google Play
    `&referrer=utm_source%3D...`. Installs from a store lose the web tag otherwise.
 4. Nothing to add for sign-up and purchase: the web pack keeps the first and the last touch in first-party

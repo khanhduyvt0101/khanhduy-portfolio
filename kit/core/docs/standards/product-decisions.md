@@ -39,10 +39,10 @@ How users are answered: `support.md`. Procedure: skill `kit-support`. Counting r
    A request is merged into an existing item instead of added twice.
 
 8. Second opinion, only where it changes the outcome. A host may offer a stronger advisor model (`KIT_ADVISOR_CMD`
-   in the host file; the prompt of a feature, growth or opted-in marketing job names it with this week's use). Ask
-   it when a judgement decides what users get: ranking two or more open requests or choosing an own idea, a
-   synthesis of many feedback items or churn reasons, positioning, a launch or channel plan, user-facing copy or a
-   creative before it ships. Give it the facts it cannot read itself (counts, quotes, current copy, the numbers
+   in the host file; the prompt of a feature, growth, blog or opted-in marketing job names it with this week's use).
+   Ask it when a judgement decides what users get: ranking two or more open requests or choosing an own idea, a
+   synthesis of many feedback items or churn reasons, positioning, a launch or channel plan, user-facing copy, a
+   creative or a new or rewritten page (`blog.md` rule 13) before it ships. Give it the facts it cannot read itself (counts, quotes, current copy, the numbers
    behind the plan, file paths it may read) and one clear question. Never for routine work: a single obvious
    request, fixes, tests, data pulls, re-asking a question already answered this week (the prompt shows the job's
    last call), or anything a rule above already decides. Its answer is advice: check every claim against the data,

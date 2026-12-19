@@ -32,7 +32,7 @@ import {
 } from "./src/from-pin.ts";
 import { hashFile } from "./src/fsx.ts";
 import { loadKit } from "./src/kitsource.ts";
-import type { Manifest } from "./src/manifest.ts";
+import { type Manifest, manifestErrors } from "./src/manifest.ts";
 import { buildPlan } from "./src/plan.ts";
 import { relativeImportsInto, trimmedRefs, vendoredFiles } from "./src/thin.ts";
 
@@ -296,6 +296,18 @@ test("from-pin: product paths into a removed copy, or through the link into a co
   );
   put(product, "ops/a.sh", "bun kit/core/config/bin/kit.ts kit/core/watch/js/src/cli.ts\n");
   put(product, "README.md", "see kit/core/mobile/ios\n");
+  put(
+    product,
+    "server/a.ts",
+    "/** Live chat (kit/core/mobile/ios): a comment */\nexport const a = 1; // kit/core/mobile/ios\n",
+  );
+  put(product, "ops/b.sh", "# kit/core/mobile/ios is documented here\ntrue\n");
+  // a dependency on a pinned package is rewritten by the switch; a workspace glob is no path
+  put(
+    product,
+    "web/package.json",
+    JSON.stringify({ workspaces: ["kit/core/*"], dependencies: { "@kit/watch": "file:../kit/core/watch/js" } }),
+  );
   git(product, "init", "-q");
   expect(pinPathProblems(product, kit, ["mobile/ios", "watch/js"], [])).toEqual([
     "apps/ios/project.yml (names kit/core/mobile/ios)",
@@ -496,4 +508,12 @@ test("from-pin: a pin move changes the pass key of steps that read through the l
   expect(after[1]).not.toBe(before[1]);
   expect(after[2]).not.toBe(before[2]);
   expect(after[3]).toBe(before[3]);
+});
+
+test("from-pin: kit.fromPin is a manifest property (schema)", () => {
+  const m = manifestOf(fixtureKit("kit-schema"), ["watch/js", "mobile/ios"]);
+  const without = { ...m, kit: { ...m.kit, fromPin: undefined } };
+  const errs = (x: unknown) => manifestErrors(JSON.parse(JSON.stringify(x)));
+  expect(errs(m)).toEqual(errs(without));
+  expect(errs({ ...m, kit: { ...m.kit, fromPin: ["Bad Id"] } }).length).toBeGreaterThan(errs(without).length);
 });

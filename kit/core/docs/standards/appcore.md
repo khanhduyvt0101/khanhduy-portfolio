@@ -93,6 +93,9 @@ and money events are `tracking.md`.
     Check: `core/email` (`sendMail` over `cfBindingTransport` / `resendTransport` / `captureTransport`, RFC 8058
     pair and suppression enforced for `category: "marketing"`, `unsubscribeToken`, `isOneClickPost`,
     `suppressionOf` for the provider webhook). Templates stay in the product.
+    Every mail has a plain-text part, and no mail shows raw markdown (`**`, `#`, `[x](y)`, backticks, `- ` bullets in
+    HTML): text written in markdown (notes, answers, replies) is rendered with `core/email` `markdownToHtml` /
+    `markdownToText`. Check: a test renders a sample with markdown and asserts `hasRawMarkdown` is false.
 
 ## Flags, config, i18n, content
 

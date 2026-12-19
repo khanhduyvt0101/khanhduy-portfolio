@@ -31,6 +31,13 @@ Guardrails (all blocking, the builder checks them before publishing):
 - No competitor logos, no screenshots of their product, no use of their brand in our ads or titles beyond the plain
   name. Our screenshots only.
 - Verdict first (when theirs wins, then when ours does), a table, how we tested, says which product is ours.
+- The title and H1 hold the searched phrase ("<competitor> alternative", "<a> vs <b>", "<category> compared:
+  A, B, C"); a clever title that names no product misses the query.
+- Source links sit on the page next to each fact ("checked <date> at <link>"), not only in a private claims file.
+  "Not listed on their pricing page (checked <date>)" instead of "does not have"; no "we did not check" cells.
+- Tables: a labelled first column (`Feature`), row labels as `<th scope="row">`, Yes/No cells keep the word.
+- Markup `Article` + `BreadcrumbList`; never `Product`/`AggregateRating` (no real ratings). Link sibling comparison
+  pages to each other and from the pricing page.
 - Markup, links and the pre-publish checklist: `blog.md` (comparison rows). A fact found wrong later: fix within
   the next run; a competitor that changed prices: the growth job's competitor read triggers the refresh.
 

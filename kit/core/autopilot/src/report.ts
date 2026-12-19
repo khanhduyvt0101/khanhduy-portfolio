@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { cap, deliver as deliverTo, type ReportIo, reportMail } from "../../config/src/report.ts";
@@ -201,13 +202,18 @@ export function stageRunReport(
       scrub(`${text}\n\n${whole}\n\n${facts}\n\n${r.detail}\n\n${output}\n`),
     );
   }
-  if (end && urgent?.owner) {
-    const row = { id: r.run_id, product: r.product, job: "urgent", key: `${r.product}|urgent|outcome` };
+  // the incident's owner run sends the outcome; any run of it that ends on an owner money ask sends it too (a money
+  // ask always reaches the owner, even from the second issue of an open incident)
+  if (end && (urgent?.owner || (waitsForOwner(r) && end.severity === "needs you"))) {
+    const key = `${r.product}|urgent|outcome|${digestOf(urgent?.title ?? "")}${waitsForOwner(r) ? `|ask:${digestOf(r.action)}` : ""}`;
+    const row = { id: r.run_id, product: r.product, job: "urgent", key };
     storeReport(ledger, s, { ...row, severity: end.severity, text, created_at: now, sent_at: null, repeats: 0 });
     return { lane: "held", text };
   }
   if (!severity) return { lane: "silent", text };
-  const key = `${r.product}|${r.job}|${r.outcome}`;
+  // an owner money ask is its own item: two different asks of one job and outcome are two notices, the same ask
+  // repeated is one (reporting.md rule 7)
+  const key = `${r.product}|${r.job}|${r.outcome}${waitsForOwner(r) ? `|ask:${digestOf(r.action)}` : ""}`;
   const prior = severity === "ok" ? null : ledger.lastReport(key, now - s.report.dedupeWindowH * 3600_000);
   if (prior) {
     ledger.bumpRepeat(prior.id);
@@ -217,6 +223,9 @@ export function stageRunReport(
   storeReport(ledger, s, { ...row, repeats: 0 });
   return { lane: "held", text };
 }
+
+/** Short stable id of a whole text (case and digits kept): keys compare it, never the shortened chat line. */
+const digestOf = (text: string) => createHash("sha256").update(text.trim()).digest("hex").slice(0, 16);
 
 const urgentHead = (s: Settings, title: string) => `[${s.product}] urgent · ${one(title || "urgent issue", 120)}`;
 
@@ -232,13 +241,20 @@ export function urgentOutcome(s: Settings, r: RunRecord, title: string): { text:
   else if (r.status === "skipped") {
     what = `stopped: ${t(s, r.outcome)}`;
     severity = "failed";
+  } else if (r.outcome === "pr_open" && r.pr_url && !waitsForOwner(r)) {
+    // the fix waits only for its merge, which the autopilot does (no human review, reporting.md rule 15): not an
+    // owner page; a PR still open past its SLA reaches the owner through the item SLA, not this message
+    what = `not fixed yet: fix waits for its merge (${r.pr_url})`;
+    severity = "failed";
   } else if (r.handoff === "retry" || r.handoff === "followup") {
     // self-handling: the follow-up job re-runs or finishes it; the owner is not asked
     what = `not fixed yet: the follow-up job takes it (${one(r.action || t(s, r.outcome), 160)})`;
     severity = "failed";
   } else {
     severity = "needs you";
-    what = `not fixed: needs you (${one(r.pr_url && r.outcome === "pr_open" ? `${t(s, "review_do")} ${r.pr_url}` : r.action || t(s, r.outcome), 160)})`;
+    // an owner-tagged ask names what the owner must do; a PR to review is never his (no human review)
+    const ask = waitsForOwner(r) && r.action ? r.action : null;
+    what = `not fixed: needs you (${one(ask ?? (r.pr_url && r.outcome === "pr_open" ? `${t(s, "review_do")} ${r.pr_url}` : r.action || t(s, r.outcome)), 160)})`;
   }
   const details = `${t(s, "details")}: ${r.pr_url ?? detailPath(s, r.product, r.run_id)}`;
   return { text: cap(`${urgentHead(s, title)}: ${one(what, 240)}\n${details}`, s.report.maxChars), severity };
@@ -260,7 +276,8 @@ export async function reportUrgent(
   const win = (s.trigger?.cooldownMin ?? 10) * 60_000;
   const prefix = `${s.product}|urgent|`;
   if (ledger.reports(s.product, now - win).some((x) => x.key.startsWith(prefix))) return false;
-  const key = `${prefix}${u.kind}`;
+  // a no-start is one per reason AND issue: two issues blocked by quota hours apart are two incidents
+  const key = u.kind === "start" ? `${prefix}${u.kind}` : `${prefix}${u.kind}|${digestOf(u.title)}`;
   if (u.kind !== "start" && ledger.lastReport(key, now - s.report.dedupeWindowH * 3600_000)) return false;
   const text = cap(`${urgentHead(s, u.title)}: ${one(u.what, 240)}`, s.report.maxChars);
   const severity: Severity = u.kind === "start" ? "ok" : "failed";

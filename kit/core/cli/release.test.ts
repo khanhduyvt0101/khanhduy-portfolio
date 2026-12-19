@@ -114,6 +114,13 @@ test("no evidence, a lying 5, exit 1 or a timeout hold the product until reconci
     });
     const cleared = await reconcile({ root: dir, clear: r.run_id, live: "web=v1" });
     expect(cleared).toMatchObject({ code: 0, cleared: r.run_id });
+    // the hold's failed run is settled by the same proof: no failed run left open in the ledger (item SLA, hub)
+    const settled = Ledger.open(state);
+    expect(settled.getRun(`${r.run_id}.closed`)).toMatchObject({
+      status: "ok",
+      summary: "kit release reconcile: live web=v1",
+    });
+    settled.close();
     const again = await runRelease({ root: dir, dryRun: false, gate: gateOk, env: { ...process.env, STUB: "ok" } });
     expect(again.outcome).toBe("released");
   }

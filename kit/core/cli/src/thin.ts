@@ -551,6 +551,18 @@ const LAUNCH_ANY = new RegExp(
 /** Text with every launcher operand replaced by the launcher itself (a launcher run reads the pinned revision). */
 export const stripLaunches = (text: string): string => text.replace(LAUNCH_ANY, launchedOnly);
 
+/**
+ * A product file's text without its documentation: TS/JS comments (Bun's transpiler), `#` comment lines of shell,
+ * YAML, TOML... and JSONC comments; Markdown is all prose (empty). Line structure is not kept for TS/JS.
+ */
+export function withoutComments(f: string, raw: string): string {
+  if (/\.(md|mdx)$/.test(f)) return "";
+  if (SOURCE.test(f)) return codeWithoutComments(f, raw);
+  if (JSONC.test(f)) return stripJsonComments(raw);
+  if (HASH_COMMENTS.test(f)) return raw.replace(/^\s*#[^\n]*/gm, "");
+  return raw;
+}
+
 /** Every kit/core path a pack names (gate steps, wire checks, inputs): never left out of a thin copy. */
 function packPaths(kit: Kit): Set<string> {
   const out = new Set<string>();

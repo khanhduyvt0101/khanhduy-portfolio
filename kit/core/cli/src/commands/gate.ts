@@ -49,6 +49,7 @@ import { installedPacks } from "../install.ts";
 import { installedServiceModule, moduleDir } from "../kitsource.ts";
 import { lockfileDrift } from "../lockfile.ts";
 import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
+import { hasPinnedPackages, installPinnedWorkspace } from "../pinned-bun-install.ts";
 import { proofKey, proofParts, treeHash } from "../proof.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { commandNeeds } from "./doctor-release.ts";
@@ -494,7 +495,8 @@ export async function offloadGate(
   const setup = json ? "" : `printf '%s\\n' 'kit gate: installing workspace dependencies' >&2; `;
   const checks = json ? "" : `printf '%s\\n' 'kit gate: starting checks' >&2; `;
   const install = `if [ -f package.json ]; then ${setup}bun install --frozen-lockfile >/dev/null || exit $?; fi; `;
-  const cmd = `${install}${checks}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
+  const prepare = hasPinnedPackages(root) ? "KIT_GATE_PREPARE_PINNED=1 " : `${install}${checks}`;
+  const cmd = `${prepare}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
   let line = template.replaceAll("{root}", quoteArg(root)).replaceAll("{cmd}", quoteArg(cmd));
   // The job's output is copied (people stream it, so it is not held back): its counts go into a split gate's
   // verdict (else the status reads "0 ran" for a change the job did check) and its step lines are the passes to keep.
@@ -819,6 +821,16 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const name = ctx.args.positionals[0] as GateName;
   if (!GATES.includes(name)) throw new KitError("usage: kit gate fast|full|deploy|extended");
   const root = findRoot(ctx.args);
+  if (
+    process.env.KIT_GATE_OFFLOADED === "1" &&
+    process.env.KIT_GATE_PREPARE_PINNED === "1" &&
+    !ctx.dryRun &&
+    ctx.args.flags.plan !== true
+  ) {
+    delete process.env.KIT_GATE_PREPARE_PINNED;
+    const code = await installPinnedWorkspace(root, ctx.json);
+    if (code !== 0) return fail("kit gate: frozen workspace install failed", code, { step: "workspace-install" });
+  }
   const manifest = loadManifest(root);
   const collected = await collectSteps(root, manifest, name);
   const { jobs, remoteWaitSec, unknownOverrides } = collected;

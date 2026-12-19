@@ -81,6 +81,12 @@
           "description": "sdk: thin vendoring; runner, CLI, Kit docs and skills come from the host install of commit (kit/core/config/bin/kit.ts).",
           "const": "sdk"
         },
+        "fromPin": {
+          "description": "Thin vendoring only: Kit modules taken from the pinned revision through the .kit/pin link (no copy; host/cli/src/from-pin.ts). Set by kit update --from-pin.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9/-]*$" },
+          "uniqueItems": true
+        },
         "license": {
           "description": "Copied from the kit's kit.json when it configures a licence; absent otherwise.",
           "type": "object",

@@ -9,7 +9,7 @@ import { PIN_ROOT, pinLinkProblem } from "../from-pin.ts";
 import { readText, tryReadJson } from "../fsx.ts";
 import { installedPacks } from "../install.ts";
 import type { Manifest, ModuleDrift } from "../manifest.ts";
-import { CONTRACT_TEST } from "../thin.ts";
+import { CONTRACT_TEST, PATH_MODULE } from "../thin.ts";
 import { rootDeviations, stepDeviations } from "./adopt.ts";
 import { type Deviation, repoDeviations } from "./adopt-checks.ts";
 import type { Finding } from "./doctor.ts";
@@ -155,6 +155,16 @@ export function checkPinLink(root: string, manifest: Manifest, findings: Finding
 }
 
 /**
+ * A file of a native SDK module (thin.ts PATH_MODULE: watch/kotlin, watch/swift, ...) whose whole directory a thin copy
+ * left out because the product's build does not name it (the product ships its own SDK copy): its contract test belongs
+ * to the pin, not to the product.
+ */
+export function thinDroppedNative(root: string, check: string): boolean {
+  const module = /^kit\/core\/([a-z0-9-]+\/[a-z0-9-]+)\//.exec(check)?.[1];
+  return !!module && PATH_MODULE.test(module) && !existsSync(join(root, "kit/core", module));
+}
+
+/**
  * A wiring check under a module from the pin: it exists in the pinned revision (read through `.kit/pin`), or that
  * revision is not installed here (checkPinLink warns once for that).
  */
@@ -177,7 +187,7 @@ export function checkWiring(root: string, manifest: Manifest, files: string[], f
     for (const check of pack.wire?.checks ?? [])
       if (
         !existsSync(join(root, check)) &&
-        !(manifest.kit.vendor === "sdk" && CONTRACT_TEST.test(check)) &&
+        !(manifest.kit.vendor === "sdk" && (CONTRACT_TEST.test(check) || thinDroppedNative(root, check))) &&
         !pinnedCheck(root, manifest, check)
       )
         findings.push({

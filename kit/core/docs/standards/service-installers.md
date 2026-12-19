@@ -84,6 +84,22 @@ the host tools) follows the same rules.
    Why: one way to back up and to prove a restore for every service, instead of one per service (8 before).
    Check: `install.sh backup` then `vault-push status` lists the service; `install.sh restore-drill` exits 0.
 
+11. A host's installers MUST follow the company platform repo by themselves: the platform declares every installer
+   in one manifest (argv, `install`/`--check` args, the repo paths it reads, its restart class and downtime), and
+   the nightly fleet sync (`kit-fleet-sync`, config `installers`) runs, after the platform's merge, each installer
+   whose paths changed from a staged tree of the new commit: `install`, then `--check`, and on a failure the previous
+   commit's `install` + `--check` with one owner report line. Only installers that restart nothing, or one company
+   service for at most 60 s, run unattended; one that restarts a production product or the agent host, or needs a
+   person, is reported with a pending item and never run. A company service released by its own deploy command
+   (staged build, health check, switch only when the new release is ready, its own rollback) follows the same way:
+   its `install` runs that command and a `rollback` verb, run from the new tree, puts back the release that ran
+   before when the new one is live (a no-op when the deploy already restored it), so a failure costs one switch,
+   not a rebuild; the owner hears only failures. A daily `kit-fleet-sync drift` (Watch check-in) runs every
+   installer's `--check` and reports new drift once.
+   Why: a merged platform change otherwise reached the host only when someone remembered to run the installer, and a
+   host that silently drifts from its repo turns the next install into a surprise.
+   Check: `kit-fleet-sync reinstall --dry-run` names the installers a change picks; `kit-fleet-sync drift` exits 0.
+
 ## The shared installer
 
 `services/<name>/deploy/install.sh` calls `host/cli/src/service-install.ts --spec deploy/service.json`. It owns, with

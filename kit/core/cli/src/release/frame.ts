@@ -800,6 +800,7 @@ export async function reconcile(o: ReconcileOptions): Promise<{
   const s = await ap.config.loadSettings(o.root);
   if (!existsSync(join(s.stateDir, "ledger.db"))) return { code: 0, why: "", holds: [], cleared: null };
   const ledger = ap.ledger.Ledger.open(s.stateDir);
+  let keepOpen = false;
   try {
     const job = releaseJob(s);
     const lookup = job?.verify?.url
@@ -863,11 +864,32 @@ export async function reconcile(o: ReconcileOptions): Promise<{
           host: s.host,
           target: row.target ?? "",
         });
+      // The hold's failed run is settled by the same proof (the live ids a person matched): without its `.closed`
+      // row the run stays failed in the ledger, the item SLA and the hub until some later run of the job hides it.
+      const run = ledger.getRun(o.clear);
+      if (run && run.status !== "ok" && !ledger.getRun(`${o.clear}.closed`))
+        ap.outbox.closeDecision(
+          ledger,
+          s,
+          o.clear,
+          `kit release reconcile: live ${o.live.trim()}${commit ? ` at ${commit.slice(0, 12)}` : ""}`,
+        );
     } finally {
       unlock();
     }
+    // the hub reads Watch: deliver the closing event now, bounded (the runner's next flush retries what is left)
+    if (!ap.outbox.eventBlocker(s)) {
+      const sent = await Promise.race([
+        ap.outbox.flushOutbox(ledger, s).then(
+          () => true,
+          () => true,
+        ),
+        Bun.sleep(5000).then(() => false),
+      ]);
+      if (!sent) keepOpen = true;
+    }
     return { code: 0, why: "", holds: holds.filter((h) => h.run_id !== o.clear), cleared: o.clear };
   } finally {
-    ledger.close();
+    if (!keepOpen) ledger.close();
   }
 }

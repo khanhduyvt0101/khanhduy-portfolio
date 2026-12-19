@@ -39,6 +39,23 @@ not slow. So every unit of work has a visible age, a budget and a named owner wh
    measured peak, give children a no-progress cap of their own (the agent host's child inactivity setting), and queue
    work when the pool is nearly full (`kit-stuck` reports `pool`).
 
+9. Item SLA: every item an autopilot works (a watch issue, a user report, a build-queue feedback item, a failed or
+   held run, a live-chat escalation, a `ROOTFIX-NEEDED` line in a run log) has an age budget by state: open 24 h, in
+   progress 12 h, waiting on the reporter 7 days. In progress with no activity for 6 h is **stalled**: a `kit-stuck`
+   probe item whose safe fix is the source's re-queue (back to the state its job reads). Past the budget, or stalled
+   again after the re-queue, it is **escalated**: a fresh, stronger agent run (the escalation job, pre-run script
+   `kit-sla lead-gate`) gets the full history with a root-cause prompt, must try a different approach and may change
+   the Kit. Still open 12 h later: ONE owner digest line with the reason (the run's last `kit-sla note`), never an
+   at-once message, and the item stays on the Hub until it is settled. An item is never silent: every card on the Hub
+   shows its open items' age and SLA state, items past their budget are a card reason, and the `sla` check-in turns red
+   when a breached item has waited 1 h for its escalation. A person or agent who owns an item says so with `kit-sla
+   ack <id> "<who>: <why>"` (24 h at most); there is no permanent silence. The host tool
+   [`kit-sla`](../../host/host-tools/kit-sla/README.md) enforces it.
+   Why: items the normal job did not settle sat "in progress" for days (a build-queue feedback item 2 days, user
+   reports 4 days) while every dashboard said green: the job that owned them was paused, its precheck filtered them,
+   or it claimed them and never came back. Open counts were deliberately never attention, so nothing ever escalated.
+   Check: `python3 -B host/host-tools/kit-sla/test_kit_sla.py`; `kit-sla status`.
+
 ## Default table
 
 | Class | Progress signal | Budget (learned / default) | Automatic fix | Then |

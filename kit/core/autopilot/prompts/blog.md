@@ -50,6 +50,12 @@ Do ONE task that most improves how searchers find the product's site, then stop.
    - **"none":** real screenshots or real outputs and the site's OG image only, alt text on each; this never fails
      the run.
    Build the site package once to check the page renders.
+   Second look (`blog.md` rule 13): when "This run" names a second-opinion advisor, ask it once for a critique of the
+   draft (does the title match the query's intent, does the first screen answer it, unsourced claims, missing
+   internal links), apply what holds after you checked it, and rate the call. Markup and links: one JSON-LD graph
+   (`kit/core/site` `articleGraphLd`, author = the person's author page), sitemap `lastmod` = the Updated date, no
+   `utm_*` on own-site links. When the briefing lists `site-health` lines for a page you touched (`meta`,
+   `headings`, `images`, `client-nav`), fix them in this run.
 5. Commit as `content: <slug>` (new or rewritten page), `content: merge <slug>` or `content: remove <slug>`.
    In `.autopilot/result.json` `summary` name the task, the page and the number that chose it ("CTR 0.4% on
    1,200 impressions", or "queue: no search numbers").

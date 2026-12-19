@@ -80,6 +80,15 @@ describe("mail effect", () => {
     expect(log).not.toContain("hello");
   });
 
+  test("a body written in markdown goes out as clean plain text", async () => {
+    const d = temp();
+    const f = fake();
+    const body = "**Hi** there,\n\n- See [our page](https://acme.test/p) and run `acme go`.";
+    const ok = await sendMail(policy(d), { to: "ops@dir.partner.example", subject: "Listing", body }, ctx(f.exec));
+    expect(ok.ok).toBe(true);
+    expect(f.sent[0]).toContain("\r\n\r\nHi there,\r\n\r\n- See our page (https://acme.test/p) and run acme go.\r\n");
+  });
+
   test("a reply goes to the sender of the operator's message, never to an address the session names", async () => {
     const d = temp();
     const f = fake({
