@@ -5,9 +5,11 @@ import type { KitConfig } from "../../../config/src/index.ts";
 import { gitEnv } from "../../../gates/src/git-env.ts";
 import { HOOK_MARKER, hooksDir } from "../../scripts/hooks-install.ts";
 import { companyBlock } from "../company.ts";
+import { PIN_ROOT, pinLinkProblem } from "../from-pin.ts";
 import { readText, tryReadJson } from "../fsx.ts";
 import { installedPacks } from "../install.ts";
 import type { Manifest, ModuleDrift } from "../manifest.ts";
+import { CONTRACT_TEST } from "../thin.ts";
 import { rootDeviations, stepDeviations } from "./adopt.ts";
 import { type Deviation, repoDeviations } from "./adopt-checks.ts";
 import type { Finding } from "./doctor.ts";
@@ -129,11 +131,55 @@ export function checkWatchKeys(root: string, manifest: Manifest, files: string[]
   }
 }
 
+/**
+ * Modules from the pin (from-pin.ts): `.kit/pin` points at exactly the pinned revision, and that revision is
+ * installed here (a warning: a build on this host would not find the code).
+ */
+export function checkPinLink(root: string, manifest: Manifest, findings: Finding[]): void {
+  const problem = pinLinkProblem(root, manifest);
+  if (problem) findings.push({ id: "pin-link", severity: "error", path: ".kit/pin", message: problem });
+  else if (manifest.kit.fromPin?.length && !existsSync(join(PIN_ROOT, manifest.kit.commit, "KIT_RELEASE.json")))
+    findings.push({
+      id: "pin-link-not-installed",
+      severity: "warn",
+      path: ".kit/pin",
+      message: `the pinned revision is not installed at ${PIN_ROOT}/${manifest.kit.commit}: builds here cannot read the modules from the pin (kit-release install --repo .)`,
+    });
+  else if (manifest.kit.fromPin?.length && !existsSync(join(PIN_ROOT, manifest.kit.commit, "packages")))
+    findings.push({
+      id: "pin-link-no-packages",
+      severity: "warn",
+      path: ".kit/pin",
+      message: `the pinned revision at ${PIN_ROOT}/${manifest.kit.commit} has no packages/ (installed by an older kit-release): run kit-release install --repo . with a kit-release that lists the feature "packages"`,
+    });
+}
+
+/**
+ * A wiring check under a module from the pin: it exists in the pinned revision (read through `.kit/pin`), or that
+ * revision is not installed here (checkPinLink warns once for that).
+ */
+function pinnedCheck(root: string, manifest: Manifest, check: string): boolean {
+  const ids = manifest.kit.vendor === "sdk" ? (manifest.kit.fromPin ?? []) : [];
+  // the module that holds the path: the longest installed id (watch/swift, not watch)
+  const id = Object.keys(manifest.modules)
+    .sort((a, b) => b.length - a.length)
+    .find((m) => check.startsWith(`kit/core/${m}/`));
+  if (!id || !ids.includes(id)) return false;
+  if (!existsSync(join(PIN_ROOT, manifest.kit.commit, "KIT_RELEASE.json"))) return true;
+  return existsSync(join(root, ".kit/pin/core", check.slice("kit/core/".length)));
+}
+
 /** What a pack declares and is cheap to verify: its contract tests exist, package notes stay short. */
 export function checkWiring(root: string, manifest: Manifest, files: string[], findings: Finding[]): void {
   for (const pack of installedPacks(root, manifest)) {
+    // thin vendoring: contract tests run from the pinned revision (gates run.ts pinnedContract), also those of a module
+    // from the pin
     for (const check of pack.wire?.checks ?? [])
-      if (!existsSync(join(root, check)))
+      if (
+        !existsSync(join(root, check)) &&
+        !(manifest.kit.vendor === "sdk" && CONTRACT_TEST.test(check)) &&
+        !pinnedCheck(root, manifest, check)
+      )
         findings.push({
           id: "wire-check-missing",
           severity: "error",

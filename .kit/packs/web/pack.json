@@ -533,7 +533,14 @@
         "kind": "secret",
         "required": false,
         "package": "server",
-        "description": "Shared with the product's own processes (the Discord bot's SERVICE_TOKEN) for service procedures (`lib/service-auth.ts`); unset = none accepted. At least 32 random bytes"
+        "description": "Legacy single service token (caller `service`); prefer SERVICE_TOKENS. Unset = not accepted. At least 32 random bytes"
+      },
+      {
+        "name": "SERVICE_TOKENS",
+        "kind": "secret",
+        "required": false,
+        "package": "server",
+        "description": "One token per calling process of the product, `bot=<token>,worker=<token>` (each the caller's own SERVICE_TOKEN), for service procedures (`lib/service-auth.ts`); unset = none accepted. Each at least 32 random bytes"
       },
       {
         "name": "GOOGLE_CLIENT_ID",

@@ -1,9 +1,10 @@
 /** Compat replay (src/compat.ts): recorded requests of shipped clients against candidate servers. */
 import { afterAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, loadRecorded, pick, runCompat } from "./src/compat.ts";
+import { check, loadRecorded, pick, releaseSha, runCompat } from "./src/compat.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "kit-compat-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -112,3 +113,82 @@ test("serve starts the server and stops it; bad fixtures and a dead server fail"
     ),
   ).toBe("down");
 }, 40_000);
+
+test("releaseSha reads <name>@<sha>, a sha or nothing", () => {
+  expect(releaseSha("api@a9b9962c6411")).toBe("a9b9962c6411");
+  expect(releaseSha("A9B9962C6411")).toBe("a9b9962c6411");
+  expect(releaseSha("api@main")).toBe("");
+  expect(releaseSha(null)).toBe("");
+});
+
+/**
+ * The previous target serves the LIVE commit's tree: with history from the checkout, without history (a gate copy)
+ * shallow-fetched from the repo; an unreadable release or a missing commit fails, never the current tree.
+ */
+test("previous runs the live commit's server, fetched when the checkout lacks it; unavailable fails", async () => {
+  const sh = (cmd: string, cwd: string) => {
+    const r = spawnSync("/bin/sh", ["-c", cmd], { cwd, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`${cmd}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const repo = join(dir, "repo");
+  fixtures(join(repo, "compat"));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const server = (field: string) =>
+    `Bun.serve({port:Number(process.env.P),hostname:"127.0.0.1",fetch:(r)=>new URL(r.url).pathname==="/healthz"?new Response("ok"):Response.json({${field}:[{name:"a"}],got:{a:1}})});\n`;
+  writeFileSync(join(repo, "server.ts"), server("items"));
+  sh("git init -q -b main && git add -A && git -c user.email=t@t -c user.name=t commit -qm old", repo);
+  const old = sh("git rev-parse HEAD", repo);
+  writeFileSync(join(repo, "server.ts"), server("entries"));
+  sh("git -c user.email=t@t -c user.name=t commit -qam new", repo);
+  let release = `api@${old.slice(0, 12)}`;
+  const live = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => (release ? Response.json({ release }) : new Response("down", { status: 503 })),
+  });
+  const config = (extra: Record<string, unknown>) =>
+    JSON.stringify({
+      targets: [
+        {
+          name: "previous",
+          previous: { live: `http://127.0.0.1:${live.port}/health`, ...extra },
+          serve: `P=${port} exec bun server.ts`,
+          url: `http://127.0.0.1:${port}`,
+          ready: "/healthz",
+          readyS: 20,
+        },
+      ],
+    });
+  const cwd = process.cwd();
+  const prevEnv = process.env.KIT_COMPAT_PREVIOUS;
+  delete process.env.KIT_COMPAT_PREVIOUS;
+  process.env.COMPAT_TOKEN = "t0k";
+  try {
+    // 1. with history: the old commit's server (items) serves app@1.0; the new tree (entries) would not
+    writeFileSync(join(repo, "compat", "compat.json"), config({}));
+    process.chdir(repo);
+    expect((await runCompat(join(repo, "compat", "compat.json"))).failures).toEqual([]);
+    // 2. a copy without history: shallow-fetched from the repo
+    const copy = join(dir, "copy");
+    sh(`mkdir -p ${copy} && git -C ${repo} archive HEAD | tar -x -C ${copy}`, dir);
+    writeFileSync(join(copy, "compat", "compat.json"), config({ repo }));
+    process.chdir(copy);
+    expect((await runCompat(join(copy, "compat", "compat.json"))).failures).toEqual([]);
+    // 3. no repo to fetch from: fails (the copy's own tree never stands in)
+    writeFileSync(join(copy, "compat", "compat.json"), config({}));
+    const noRepo = await runCompat(join(copy, "compat", "compat.json"));
+    expect(noRepo.failures.map((f) => f.target)).toEqual(["previous"]);
+    expect(noRepo.failures[0]?.why).toContain("no repo to fetch it from");
+    // 4. a live release that is not a commit of the repo, and an unreadable live release: both fail
+    writeFileSync(join(copy, "compat", "compat.json"), config({ repo }));
+    release = "api@0123456789ab";
+    expect((await runCompat(join(copy, "compat", "compat.json"))).failures[0]?.why).toContain("not a commit");
+    release = "";
+    expect((await runCompat(join(copy, "compat", "compat.json"))).failures[0]?.why).toContain("unreadable");
+  } finally {
+    process.chdir(cwd);
+    if (prevEnv !== undefined) process.env.KIT_COMPAT_PREVIOUS = prevEnv;
+    live.stop(true);
+  }
+}, 60_000);

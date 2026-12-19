@@ -62,7 +62,7 @@ Environment rules: `standards/environments.md`.
 - `.kit/manifest.json`: installed kit version, per core file the hash the kit shipped, package paths per platform.
 - `.kit/packs/<id>/pack.json`: copy of each installed pack's contract (gate steps, wiring).
 - `.kit/managed.json`: which text blocks and JSON keys the kit rewrites on update.
-- `.kit/update-pending.json`: what an update left for the agent (customized files, scaffold changes). Gone when done.
+- `.kit/manifest.json` `changes.pending`: what an update left for the agent (customized files, scaffold changes). Gone when done (an old `.kit/update-pending.json` is folded in and deleted by the next update command).
 - `.kit/map.md`, `.kit/cache/` (ignored by git).
 
 ## Update
@@ -73,7 +73,7 @@ CLI, run the target checkout’s CLI with `update --plan --kit <target> --dir <p
 For every customized file the agent must merge, the CLI gives three repo-relative paths: `ours` (the product
 file), `base` (the file at the installed kit version, `.kit/cache/upstream/<installed>/core/...`) and `theirs`
 (at the target version, `.kit/cache/upstream/<target>/core/...`). `--plan`: in `data.merge[<path>]`. After
-`--apply-pristine`: in `data.left.customized[]` and `.kit/update-pending.json`. No upstream clone is needed.
+`--apply-pristine`: in `data.left.customized[]` and the manifest's `changes.pending`. No upstream clone is needed.
 
 `data.left` also holds `deleted` files, `changes` (intent + verify commands), `optional` (opt-in packs) and
 `human`. Re-apply each intent, run its `verify` commands, then `kit update --done <id>`. A change with `touches.db`,

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { cpus, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { GateStep } from "../../../config/src/index.ts";
-import { GLOBAL_INPUTS } from "../../../gates/src/cache.ts";
+import { touches } from "../../../gates/src/cache.ts";
 import {
   cachedSteps,
   changedFiles,
@@ -21,6 +21,7 @@ import {
   recordPass,
   recordPasses,
   runGate,
+  skippedRequired,
   stopSteps,
   unproven,
   verdict,
@@ -234,19 +235,22 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         );
       }
       // Compat replay (deploy.md rule 19): recorded requests of every shipped client against the candidate server.
-      if (from === "full" && manifest.modules.rollout && existsSync(join(root, "compat", "compat.json")))
-        steps.push(
-          resolveStep(
-            root,
-            {
-              id: "kit:compat-replay",
-              run: `bun ${kitPath(`${moduleDir("rollout", manifest)}/compat-replay.ts`)} compat/compat.json`,
-              cwd: ".",
-            },
-            from,
-            {},
-          ),
+      if (from === "full" && manifest.modules.rollout && existsSync(join(root, "compat", "compat.json"))) {
+        const compat = resolveStep(
+          root,
+          {
+            id: "kit:compat-replay",
+            run: `bun ${kitPath(`${moduleDir("rollout", manifest)}/compat-replay.ts`)} compat/compat.json`,
+            cwd: ".",
+          },
+          from,
+          {},
         );
+        // A `previous` target needs this checkout's git (history or origin) to get the live commit's tree: an
+        // offloaded gate copy has none, so the calling machine runs the step.
+        if (compatHasPrevious(join(root, "compat", "compat.json"))) compat.dispatch = true;
+        steps.push(compat);
+      }
       for (const step of config.gates?.[from] ?? []) {
         const resolved = resolveStep(root, step, from, allPaths);
         // `local`: an offloaded gate runs it on the calling machine (callerSteps), like a product-placed remote job.
@@ -327,15 +331,17 @@ export function docsOnly(changed: string[] | null): boolean {
 }
 
 /**
- * Steps an `--affected` run selects: those without `inputs` (always run) and those whose inputs or the global inputs
- * match a changed file. `changed` null = everything (no usable base).
+ * Steps an `--affected` run selects: those without `inputs` (always run) and those whose inputs, the product globals
+ * or the Kit modules they reach (kit-reach.ts) hold a changed file. `changed` null = everything (no usable base).
  */
-export function selectedSteps(steps: ResolvedStep[], changed: string[] | null): ResolvedStep[] {
+export function selectedSteps(
+  steps: ResolvedStep[],
+  changed: string[] | null,
+  root = ".",
+  files: string[] = [],
+): ResolvedStep[] {
   if (!changed) return steps;
-  return steps.filter(
-    (step) =>
-      !step.inputs?.length || changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS)),
-  );
+  return steps.filter((step) => touches(root, step, files, changed));
 }
 
 export type Coverage =
@@ -368,12 +374,22 @@ function noStepsDetail(changed: string[] | null): string {
   return `0 steps ran for a change outside docs (${code.slice(0, 3).join(", ")}${code.length > 3 ? ", ..." : ""})`;
 }
 
+/** compat.json declares a previous-server target (`previous`, src/compat.ts of the rollout module). */
+export function compatHasPrevious(file: string): boolean {
+  try {
+    const c = JSON.parse(readFileSync(file, "utf8")) as { targets?: { previous?: unknown }[] };
+    return (c.targets ?? []).some((t) => t.previous !== undefined);
+  } catch {
+    return false;
+  }
+}
+
 /** Gate offload settings: the environment, else the host file `KIT_HOST_ENV` (default /etc/kit/host.env, KEY=VALUE
  * lines), so git hooks and agent shells that never saw a profile get the same host policy. */
 export function offloadEnv(env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
   const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
   const host: Record<string, string> = {};
-  if (existsSync(file))
+  if (hostFile(file))
     for (const line of readFileSync(file, "utf8").split("\n")) {
       const m = /^\s*(KIT_GATE_OFFLOAD(?:_CHECK)?)\s*=\s*(.*?)\s*$/.exec(line);
       if (m?.[1] && m[2] !== undefined) host[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
@@ -815,11 +831,18 @@ export async function gate(ctx: Ctx): Promise<Result> {
   if (unknown.length) throw new KitError(`--platform ${unknown.join(", ")}: not a platform of this product`);
   // Declared (KIT_HOST_CAPS) or detected: only what the steps ask for is probed.
   const host = hostCaps(steps.flatMap((step) => [step.host ?? [], step.wants ?? []].flat()));
-  if (ctx.args.flags.plan === true || ctx.dryRun)
+  if (ctx.args.flags.plan === true || ctx.dryRun) {
+    // `proven`: a keyed step (inputs) already passed on exactly this tree (the same pass records and content keys as
+    // a run): the public way for product scripts to skip work the gate proved (never import the gate internals)
+    const proven = new Set(
+      cachedSteps({ root, gate: name, files: listFiles(root), changed: null, hosts: host.caps }, steps),
+    );
+    const planned = steps.map((st) => ({ ...st, proven: proven.has(st.id) }));
     return ok(
-      { gate: name, host, steps, ...(unknownOverrides.length ? { unknownOverrides } : {}) },
+      { gate: name, host, steps: planned, ...(unknownOverrides.length ? { unknownOverrides } : {}) },
       `gate ${name}: ${steps.map((s) => s.id).join(", ") || "no steps"}`,
     );
+  }
 
   // Every gate (pre-commit, pre-push, fleet sync) refuses an AGENTS.md over its budget: products landed prose that
   // pushed it past 4096 B and only the next kit sync noticed (4502 B and 4376 B).
@@ -917,7 +940,7 @@ export async function gate(ctx: Ctx): Promise<Result> {
   const affectedOnly = (name === "fast" || ctx.args.flags.affected === true) && ctx.args.flags.all !== true;
   const base = str(ctx.args, "base");
   const changed = affectedOnly ? changedFiles(root, base) : null;
-  const noSelectedSteps = selectedSteps(steps, changed).length === 0;
+  const noSelectedSteps = selectedSteps(steps, changed, root, changed ? listFiles(root) : []).length === 0;
   // Decided before anything runs or offloads: an --affected run whose change no step's inputs cover.
   if (requireComplete && !leftToCaller.length && noSelectedSteps) {
     const files = changed ?? changedFiles(root, base);
@@ -1066,6 +1089,25 @@ export async function gate(ctx: Ctx): Promise<Result> {
       `kit gate ${name} --json`,
     ]);
   }
+  // A run placed for a capability (a build-queue job sent with `--cap chrome`) that skipped a step needing it: the
+  // step the caller asked for never ran here. A failed check, not "passed, incomplete" with exit 0.
+  const required = skippedRequired(outcome.results);
+  if (required.length) {
+    const list = required.map((r) => `${r.id} (${r.reason})`).join(", ");
+    const head = `gate ${name} failed: required step not run on this machine (placed for ${[
+      ...new Set(required.flatMap((r) => r.needs ?? [])),
+    ].join(", ")}): ${list}`;
+    noteJobSummary(
+      name,
+      required[0]?.id,
+      EXIT.checks,
+      required.map((r) => r.id),
+    );
+    const status = await publish("failure", `${head}; ${took()}`);
+    return fail(head, EXIT.checks, { ...data, required: required.map((r) => r.id), ...(status ? { status } : {}) }, [
+      `kit gate ${name} --json`,
+    ]);
+  }
   // A split gate: the build-queue job's counts first, then this machine's (its steps are often unaffected native
   // lanes, and a bare "0 ran" read like a pass that checked nothing).
   const here = `${counts.ok} ran, ${counts.cached} cached, ${counts.skipped} skipped`;
@@ -1112,4 +1154,14 @@ export async function gate(ctx: Ctx): Promise<Result> {
     { ...data, ...(docs ? { docsOnly: true } : {}), ...(status ? { status } : {}) },
     incomplete ? `${summary}; not run on this machine: ${needsHost.join(", ")}` : summary,
   );
+}
+
+/** The host settings file is read only when it is a regular file: a directory or an unreadable path (a test's
+ * "/nonexistent" that a stray `HOME=/nonexistent` run created) means "no host settings", never a throw. */
+function hostFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }

@@ -1,8 +1,34 @@
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
 import { findRoot } from "../manifest.ts";
 import { fingerprint, pinnedKeys, RELEASE_EXIT, verifyTree } from "../release-sign.ts";
 import { actionRequired, fail, KitError, ok, type Result } from "../result.ts";
+
+/**
+ * `kit release smoke [--staging] [--flow <id>]`: the critical flows of `release.smoke` in a headless Chrome now
+ * (release-contract.md rule 9), against production or, with `--staging`, the staging hosts: a release command runs it
+ * between its staging and production steps. Exit 0 = every flow passed (or none ran: `data.ran` false), 1 = a flow failed.
+ */
+async function smoke(ctx: Ctx): Promise<Result> {
+  const root = findRoot(ctx.args);
+  const { runSmoke, smokeLines } = await import("../release/smoke.ts");
+  const raw = (await import(`${root}/kit.config.ts`).catch(() => ({ default: {} }))) as {
+    default?: { release?: { smoke?: import("../release/smoke.ts").SmokeConfig } };
+  };
+  const flow = str(ctx.args, "flow");
+  const r = await runSmoke(raw.default?.release?.smoke, {
+    env: process.env,
+    staging: ctx.args.flags.staging === true,
+    ...(flow ? { only: flow } : {}),
+    // never inside the repo: a screenshot must not land in a commit
+    evidenceDir: join(tmpdir(), "kit-smoke", basename(root)),
+  });
+  const lines = smokeLines(r);
+  if (!r.ok) return fail(`kit release smoke: ${r.why}`.slice(0, 900), 1, { ...r }, [], lines.join("\n"));
+  return ok({ ...r }, lines.length ? lines.join("\n") : `kit release smoke: nothing ran (${r.why})`);
+}
 
 /**
  * `kit release plan | run | reconcile`: the product's one release entry (release/frame.ts, standard
@@ -12,6 +38,7 @@ import { actionRequired, fail, KitError, ok, type Result } from "../result.ts";
 export async function release(ctx: Ctx): Promise<Result> {
   const [verb, dir] = ctx.args.positionals;
   if (verb === "plan" || verb === "run" || verb === "reconcile") return productRelease(ctx, verb);
+  if (verb === "smoke") return smoke(ctx);
   const keys = pinnedKeys();
   const prints = keys.map(fingerprint);
   if (verb === "keys")
@@ -32,7 +59,7 @@ export async function release(ctx: Ctx): Promise<Result> {
 }
 
 const USAGE =
-  'usage: kit release plan [--job <id>] [--check [--strict]] | run [--job <id>] [--commit <sha>] [--wait <s>] [--dry-run] | reconcile [--clear <run> --live "<target>=<id> ..."] | keys | verify <unpacked kit folder>';
+  'usage: kit release plan [--job <id>] [--check [--strict]] | smoke [--staging] [--flow <id>] | run [--job <id>] [--commit <sha>] [--wait <s>] [--dry-run] | reconcile [--clear <run> --live "<target>=<id> ..." [--commit <live sha>]] | keys | verify <unpacked kit folder>';
 
 async function productRelease(ctx: Ctx, verb: "plan" | "run" | "reconcile"): Promise<Result> {
   const root = findRoot(ctx.args);
@@ -63,6 +90,7 @@ async function productRelease(ctx: Ctx, verb: "plan" | "run" | "reconcile"): Pro
       dryRun: ctx.dryRun,
       clear: str(ctx.args, "clear"),
       live: str(ctx.args, "live"),
+      commit: str(ctx.args, "commit"),
     });
     const list = r.holds.map(
       (h) => `${h.state} ${h.run_id} ${h.commit.slice(0, 12)}: ${h.detail} | look up: ${h.lookup}`,

@@ -12,8 +12,14 @@ import { render, shell } from "./util.ts";
  * worktree itself (three git commands) because the gate, the merge and the deploy must run on exactly the tree
  * the agent produced, at a path the runner knows. PR commands come from `autopilot.pr` (config.ts has defaults).
  */
-async function out(exec: Exec, cmd: string[], cwd: string, timeoutS = 300): Promise<string> {
-  const r = await exec(cmd, { cwd, timeoutS });
+async function out(
+  exec: Exec,
+  cmd: string[],
+  cwd: string,
+  timeoutS = 300,
+  env?: Record<string, string>,
+): Promise<string> {
+  const r = await exec(cmd, env ? { cwd, timeoutS, env } : { cwd, timeoutS });
   if (r.code !== 0)
     throw new Error(`${cmd.slice(0, 3).join(" ")}: exit ${r.code}: ${(r.stderr || r.stdout).trim().slice(-300)}`);
   return r.stdout.trim();
@@ -31,7 +37,8 @@ async function out(exec: Exec, cmd: string[], cwd: string, timeoutS = 300): Prom
  */
 export async function push(exec: Exec, args: string[], cwd: string, timeoutS = 300, retries = 1): Promise<void> {
   for (let attempt = 0; ; attempt++) {
-    const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS });
+    // the push runs the product's pre-push hook (its vendored Kit gate): never with the dispatch pin (pin.ts productEnv)
+    const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS, env: productEnv({}) });
     if (r.code === 0) return;
     const all = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trimEnd());
     const why = all.filter((l) => /^(!|\s*!\s|remote: )/.test(l) && !/^remote:\s*$/.test(l)).map((l) => l.trim());
@@ -292,7 +299,8 @@ export async function collectWork(
 ): Promise<Work> {
   if (ref === "HEAD" && (await out(exec, ["git", "status", "--porcelain"], dir))) {
     await out(exec, ["git", "add", "-A"], dir);
-    await out(exec, ["git", "commit", "--quiet", "-m", `autopilot(${job.id}): uncommitted work of run ${runId}`], dir);
+    const msg = `autopilot(${job.id}): uncommitted work of run ${runId}`;
+    await out(exec, ["git", "commit", "--quiet", "-m", msg], dir, 300, productEnv({}));
   }
   const has = await exec(["git", "rev-parse", "--verify", "--quiet", `origin/${s.baseBranch}`], { cwd: dir });
   const range = `${has.code === 0 ? `origin/${s.baseBranch}` : s.baseBranch}..${ref}`;

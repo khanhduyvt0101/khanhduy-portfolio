@@ -16,6 +16,13 @@ shared telemetry events or the update gate. Rules: `kit/core/docs/standards/appc
 - Android: the template's `settings.gradle.kts` includes the build; `implementation("kit.mobile:kitmobile")`, plus
   `kit.mobile:kitmobile-play` for Play Billing. A product that includes modules by `projectDir` adds
   `include(":kitmobile")` with `projectDir = file("<repo>/kit/core/mobile/android/kitmobile")`.
+- Module from the pin (`kit.fromPin` lists `mobile/ios`/`mobile/android`, docs/ARCHITECTURE.md "Modules from the
+  pin"): no copy under `kit/core`; XcodeGen `path: ../../.kit/pin/core/mobile/ios`. Gradle refuses a read-only
+  `projectDir` ("can't be written to"): the build script copies the revision's `core/watch` + `core/mobile/android`
+  once per revision to `$BUILD_ROOT/kit-pin/<sha>` (tmp dir + mv, keep 3) and exports `KIT_PIN_GRADLE`;
+  settings.gradle.kts uses `file((System.getenv("KIT_PIN_GRADLE") ?: "../../.kit/pin") + "/core/mobile/android/kitmobile")`.
+  Copy `core/watch` whole: the Kotlin contract test reads `../../core-events.json`. Name the pin path in the native
+  gate steps' inputs as `.kit/pin`; `swift test` of a pinned package needs `--scratch-path`.
 - Telemetry: implement `TelemetrySink` once on top of the app's telemetry client and pass `KitTelemetry(sink)`.
   Keep existing event names the app already sends: a rename breaks funnels.
 

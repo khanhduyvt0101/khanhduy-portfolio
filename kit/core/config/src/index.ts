@@ -108,6 +108,15 @@ export interface StoreDecl {
   ref: string;
 }
 
+/** One step of a `release.smoke` flow (exactly one key). */
+export type SmokeStep =
+  | { goto: string }
+  | { fill: string; value: string }
+  | { click: string }
+  | { url: string }
+  | { text: string }
+  | { eval: string };
+
 export interface KitConfig {
   /** Every data store of the product (`[{ id, kind, ref }]`): the backup vault reads this list. */
   stores?: StoreDecl[];
@@ -147,7 +156,7 @@ export interface KitConfig {
   autopilot?: AutopilotConfig;
   context?: { providers?: ContextProviderRef[] };
   /**
-   * Funnel of the `growth` job briefing (`kit/core/autopilot/src/growth.ts`): `site` (production URL, its own
+   * Funnel of the `growth` job briefing (`kit/core/config/src/growth.ts`): `site` (production URL, its own
    * domain is no referrer channel), `visit` events (default page view), `stages` after the visit as
    * `[label, events]` (default signed_up, checkout_started, purchase_completed), `days` (default 28).
    */
@@ -184,10 +193,29 @@ export interface KitConfig {
     tier?: "A" | "B";
     /** Tier A: fresh backup / PITR point before every release (exit 0 = taken). */
     backup?: string;
-    /** Tier A: put the previous version back (run by `kit release` when the probe fails 30 s in a row). */
+    /**
+     * Put the previous version back: tier A when the probe fails 30 s in a row, every tier when a `smoke` flow fails
+     * after the release (gets `KIT_SMOKE_FAILED` and `KIT_ROLLBACK_TARGETS`, the release's targets as JSON).
+     */
     rollback?: string;
     /** Tier A: the rollback path tested before every release (a dry run or a staging run of `rollback`). */
     rollbackCheck?: string;
+    /**
+     * Critical user flows (1-3: sign-in, sign-up, checkout start) driven in a headless Chrome after every release that
+     * put something live; a flow failing twice runs `rollback` (release-contract.md rule 9). Steps: `goto`, `fill` +
+     * `value`, `click` (CSS or `text=<label>`), `url` (regex), `text`, `eval`; `{host}` from `hosts` (`staging` for
+     * `kit release smoke --staging`), `$VAR` from the release env (test account secrets), `{run}` a unique id.
+     */
+    smoke?: {
+      hosts?: Record<string, string>;
+      staging?: Record<string, string>;
+      flows?: {
+        id: string;
+        steps: SmokeStep[];
+        cleanup?: SmokeStep[];
+        timeoutMs?: number;
+      }[];
+    };
   };
   update?: {
     /** Kit platforms this repo implements itself without their pack. Route their change notes for manual review. */

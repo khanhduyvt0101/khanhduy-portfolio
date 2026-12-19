@@ -133,4 +133,5 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
     Check: the upgrade-over-production proof in skill `kit-release` ("Client apps") passes; review of removed paths;
     with recorded client requests in `compat/` (`compat/compat.json` + `compat/clients/<client>@<version>/*.json`,
     `kit/core/rollout/src/compat.ts`), `gate full` step `kit:compat-replay` replays every shipped client version
-    against the candidate server and, as a second target, the previous one.
+    against the candidate server and, as a second target, the previous one: the commit the live release names
+    (`previous.live`/`previous.command`), shallow-fetched when the checkout lacks it, else the step fails.

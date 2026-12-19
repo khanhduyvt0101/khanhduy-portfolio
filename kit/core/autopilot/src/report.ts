@@ -1,13 +1,16 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { cap, deliver as deliverTo, type ReportIo, reportMail } from "../../config/src/report.ts";
 import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { waitsForOwner } from "./asks.ts";
 import { Ledger, type ReportRow } from "./ledger.ts";
 import { digestLines } from "./security/state.ts";
 import { ATTEMPT_CAP, cappedSince, TO_DIGEST } from "./signal.ts";
 import { unboxedLines } from "./trust/unboxed.ts";
-import type { Exec, RunRecord, Settings } from "./types.ts";
-import { realExec, scrub, shell, writeAtomic } from "./util.ts";
+import type { RunRecord, Settings } from "./types.ts";
+import { realExec, scrub, writeAtomic } from "./util.ts";
+
+export { cap, type ReportIo, reportMail };
 
 /**
  * Messages to the owner (docs/standards/reporting.md). The runner composes every message from run data, so it
@@ -76,18 +79,6 @@ const one = (text: string, max: number) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-/** Hard cap: at most `maxLines` lines and `max` characters. The first line (the project) is never shortened. */
-export function cap(text: string, max: number, maxLines = 6): string {
-  const lines = text.split("\n").filter(Boolean).slice(0, maxLines);
-  for (let over = lines.join("\n").length - max; over > 0; over = lines.join("\n").length - max) {
-    const i = lines.reduce((best, l, n) => (n > 0 && l.length > (lines[best]?.length ?? 0) ? n : best), 1);
-    const line = lines[i] ?? "";
-    if (lines.length < 2 || line.length <= 24) break;
-    lines[i] = `${line.slice(0, Math.max(23, line.length - over - 1))}…`;
-  }
-  return lines.join("\n").slice(0, max);
-}
-
 /** Who must hear about this run now. `null` = nobody: it is routine and at most a number in the digest. */
 export function classify(r: RunRecord): Severity | null {
   // A spend cap stops every run of the product until the window moves on: the owner hears it once a day.
@@ -124,64 +115,9 @@ function inQuietHours(s: Settings, now: number): boolean {
   return from <= to ? cur >= from && cur < to : cur >= from || cur < to;
 }
 
-/** The mail body of a report for a `mail` sink: the first line as subject, the text as is and as escaped HTML. */
-export function reportMail(to: string, row: Pick<ReportRow, "text">) {
-  const esc = (text: string) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c] ?? c);
-  const subject = (row.text.split("\n")[0] ?? "").trim().slice(0, 200) || "report";
-  return { to, subject, text: row.text, html: `<pre style="font:inherit;white-space:pre-wrap">${esc(row.text)}</pre>` };
-}
-
-export interface ReportIo {
-  exec?: Exec;
-  /** Stand-in for the network in tests. */
-  fetch?: typeof fetch;
-  env?: Record<string, string | undefined>;
-  now?: number;
-}
-
-/** The one seam every message leaves through. True when every configured sink took it. */
-export async function deliver(s: Settings, row: ReportRow, io: ReportIo = {}): Promise<boolean> {
-  const env = io.env ?? process.env;
-  let ok = true;
-  for (const sink of s.report.sinks) {
-    try {
-      if (sink.type === "webhook") {
-        const url = env[sink.urlEnv];
-        if (!url) throw new Error(`${sink.urlEnv} is not set`);
-        const body = { text: row.text, content: row.text, product: row.product, job: row.job, severity: row.severity };
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      } else if (sink.type === "mail") {
-        const url = env[sink.urlEnv];
-        if (!url) throw new Error(`${sink.urlEnv} is not set`);
-        const secret = sink.secretEnv ? env[sink.secretEnv] : undefined;
-        if (sink.secretEnv && !secret) throw new Error(`${sink.secretEnv} is not set`);
-        const res = await (io.fetch ?? fetch)(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(secret ? { authorization: `Bearer ${secret}`, "x-watch-relay-secret": secret } : {}),
-          },
-          body: JSON.stringify(reportMail(sink.to, row)),
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      } else {
-        const vars = { KIT_REPORT_PRODUCT: row.product, KIT_REPORT_JOB: row.job, KIT_REPORT_SEVERITY: row.severity };
-        const r = await (io.exec ?? realExec)(shell(sink.run), { stdin: row.text, env: vars, timeoutS: 60 });
-        if (r.code !== 0) throw new Error(`exit ${r.code}`);
-      }
-    } catch {
-      ok = false;
-    }
-  }
-  return ok;
-}
+/** Delivery through the runner's own exec (logging, process groups) unless the caller passes one. */
+export const deliver = (s: Settings, row: ReportRow, io: ReportIo = {}): Promise<boolean> =>
+  deliverTo(s, row, { exec: realExec, ...io });
 
 /** Send what is held (quiet hours, a sink that was down). Messages older than 3 days are not sent any more. */
 export async function flushReports(ledger: Ledger, s: Settings, product: string, io: ReportIo = {}): Promise<number> {

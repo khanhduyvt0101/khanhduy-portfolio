@@ -18,6 +18,7 @@ Announcing: demo videos and marketing have included, optional tools (`STACK.md`,
 `kit/core/docs/INCLUDED-TOOLS.md`): ask the user; if wanted, follow that file. Growth
 work in general: skill `kit-growth`.
 Store and desktop apps (signing, notarization, testers, review, phased rollout, update feeds): `kit-app-release`.
+Sign-in, sign-up or checkout: critical flows after every release and their rollback: `references/critical-flows.md`.
 
 ## Cadence, order and client apps
 
@@ -41,8 +42,8 @@ runner's release lock, the proof check, a journal row before anything changes, t
 3. An own command writes its outcome to `$KIT_RESULT` (`writeResult` in `kit/core/rollout/src/release-result.ts`):
    live/previous ids per target. Without that evidence the exit does not count and the product is held.
 4. A hold (exit 1): look up what is live per target (`kit release reconcile` prints where), then
-   `bun run kit release reconcile --clear <run> --live "<target>=<id>"`. Never clear a hold without that lookup and
-   never roll back on top of the command's own restore.
+   `bun run kit release reconcile --clear <run> --live "<target>=<id>" --commit <live sha>`. Never clear without that
+   lookup, over a split target (restore it first) or by rolling back on top of the command's own restore.
 
 ## Steps
 

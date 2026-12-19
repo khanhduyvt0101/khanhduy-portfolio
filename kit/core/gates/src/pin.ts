@@ -242,6 +242,17 @@ export const releaseUrgency = (env: Env = process.env): { BUILDQ_URGENT: string 
 });
 
 /**
+ * Build-queue class of a gate the runner starts. The deploy gate qualifies a release: urgent like the release command
+ * (`releaseUrgency`). A change's fast/full gate is normal work, stated explicitly: never urgent because the runner
+ * inherited `BUILDQ_URGENT`/`BUILDQ_CLASS`, never background by a dispatcher default (detached, class rules).
+ */
+export const gateClass = (
+  name: "fast" | "full" | "deploy",
+  env: Env = process.env,
+): { BUILDQ_URGENT: string; BUILDQ_CLASS?: string } =>
+  name === "deploy" ? releaseUrgency(env) : { BUILDQ_URGENT: "0", BUILDQ_CLASS: "normal" };
+
+/**
  * The pin Kit files of a product command resolve against: this process's (`kit-release exec` sets KIT_PIN/KIT_HOME),
  * or, without one (a gate step: product env), the installed revision this code itself runs from (`.manifest` marker
  * of kit-release install). None in a Kit checkout or a vendored product's copy.

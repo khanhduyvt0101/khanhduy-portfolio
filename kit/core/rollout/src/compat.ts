@@ -9,20 +9,46 @@
  *     { "name": "...", "method": "POST", "path": "/v1/x", "headers": {..}, "json": {..} | "body": "..",
  *       "expect": { "status": 200 | [200, 201], "json": { "a.b": "value" }, "keys": ["id", "items.0.name"] } }
  *
- * `serve` starts the server (stopped after the replay); without it `url` must already answer. The gate runs
+ * `serve` starts the server (stopped after the replay); without it `url` must already answer.
+ *
+ * The previous server (the one live now: it serves everyone again after a rollback) is a target with `previous`:
+ *
+ *   { "name": "previous", "previous": { "live": "https://api.example.com/health", "field": "release" },
+ *     "serve": "<same command as the candidate, other port>", "url": "http://127.0.0.1:<port>" }
+ *
+ * Its commit comes from the release record, in this order: `$KIT_COMPAT_PREVIOUS` (a sha or ref, set by hand), the
+ * output of `previous.command`, else the JSON field `previous.field` (default `release`, `<name>@<sha>` or a sha) of
+ * `previous.live`. That commit's tree is taken from this checkout when it has the commit, else shallow-fetched from
+ * `previous.repo` (default: this checkout's `origin`) into a temp dir, and `serve` runs there. A commit that cannot be
+ * resolved or fetched fails the target: the current tree never stands in for the previous server.
+ *
+ * The gate runs
  * `bun kit/core/rollout/compat-replay.ts compat/compat.json` as step `kit:compat-replay` of `gate full` when
  * `compat/compat.json` exists. Header values may name an environment variable as `$NAME` (never a literal secret).
  */
-import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export interface CompatTarget {
   name: string;
   serve?: string;
+  /** The previous (live) server: `serve` runs in that commit's tree (see the header). */
+  previous?: PreviousSpec;
   url: string;
   ready?: string;
   readyS?: number;
+}
+export interface PreviousSpec {
+  /** URL answering JSON with the live release (`<name>@<sha>` or a sha) in `field`. */
+  live?: string;
+  /** JSON field of `live` (dotted path, default `release`). */
+  field?: string;
+  /** Command printing the live sha (a release record); wins over `live`. */
+  command?: string;
+  /** Git remote to shallow-fetch the commit from when this checkout lacks it (default: `origin`). */
+  repo?: string;
 }
 export interface CompatRequest {
   name?: string;
@@ -171,6 +197,104 @@ export async function withServer<T>(target: CompatTarget, cwd: string, body: () 
   }
 }
 
+type Git = (args: string[], cwd: string) => { code: number; out: string; err: string };
+const git: Git = (args, cwd) => {
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 300_000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim() };
+};
+
+/** The commit in a release value: `<name>@<sha>`, `<sha>` or a ref given by hand (`$KIT_COMPAT_PREVIOUS`). Pure. */
+export function releaseSha(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const m = value.trim().match(/(?:^|@)([0-9a-f]{7,40})$/i);
+  return m?.[1]?.toLowerCase() ?? "";
+}
+
+/** The previous server's commit (sha or, from `$KIT_COMPAT_PREVIOUS`, a ref) and where it came from; throws. */
+export async function resolvePrevious(
+  spec: PreviousSpec,
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ rev: string; from: string }> {
+  const given = env.KIT_COMPAT_PREVIOUS?.trim();
+  if (given) return { rev: given, from: "$KIT_COMPAT_PREVIOUS" };
+  if (spec.command) {
+    const r = spawnSync("/bin/sh", ["-c", spec.command], { cwd, encoding: "utf8", timeout: 60_000 });
+    const sha = releaseSha((r.stdout ?? "").trim().split("\n").pop());
+    if (r.status !== 0 || !sha)
+      throw new Error(`previous.command printed no sha (exit ${r.status}): ${(r.stderr ?? "").trim().slice(0, 200)}`);
+    return { rev: sha, from: `previous.command` };
+  }
+  if (spec.live) {
+    const field = spec.field ?? "release";
+    let value: unknown;
+    try {
+      const res = await fetch(spec.live, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      value = pick(await res.json(), field);
+    } catch (e) {
+      throw new Error(`live release unreadable at ${spec.live}: ${(e as Error).message}`);
+    }
+    const sha = releaseSha(value);
+    if (!sha) throw new Error(`${spec.live} ${field} = ${JSON.stringify(value)}: no commit in it`);
+    return { rev: sha, from: spec.live };
+  }
+  throw new Error("previous needs live, command or $KIT_COMPAT_PREVIOUS");
+}
+
+/**
+ * That commit's tree in a new temp dir: from this checkout when it has the commit, else shallow-fetched from the
+ * remote (a short sha is first resolved against the remote's branches, commits only). Throws when unavailable.
+ */
+export function previousTree(
+  rev: string,
+  cwd: string,
+  repo: string | undefined,
+  run: Git = git,
+): { dir: string; sha: string; how: string } {
+  const dir = mkdtempSync(join(tmpdir(), "kit-compat-previous-"));
+  try {
+    const local = run(["rev-parse", "-q", "--verify", `${rev}^{commit}`], cwd);
+    let src = cwd;
+    let sha = local.code === 0 ? local.out : "";
+    let how = "this checkout";
+    if (!sha) {
+      const origin = run(["remote", "get-url", "origin"], cwd);
+      const remote = repo ?? (origin.code === 0 ? origin.out : "");
+      if (!remote)
+        throw new Error(`${rev} is not in this checkout and there is no repo to fetch it from (previous.repo)`);
+      src = join(dir, ".git-previous");
+      mkdirSync(src);
+      if (run(["init", "-q", "--bare"], src).code !== 0) throw new Error("git init failed");
+      if (!/^[0-9a-f]{40}$/.test(rev)) {
+        const f = run(
+          ["fetch", "-q", "--filter=tree:0", remote, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
+          src,
+        );
+        if (f.code !== 0) throw new Error(`fetching ${remote} failed: ${f.err.slice(0, 200)}`);
+      }
+      const full = /^[0-9a-f]{40}$/.test(rev) ? rev : run(["rev-parse", "-q", "--verify", `${rev}^{commit}`], src).out;
+      if (!full) throw new Error(`${rev} is not a commit of ${remote}`);
+      const f = run(["fetch", "-q", "--depth", "1", remote, full], src);
+      if (f.code !== 0) throw new Error(`shallow fetch of ${full} from ${remote} failed: ${f.err.slice(0, 200)}`);
+      sha = full;
+      how = `fetched from ${remote}`;
+    }
+    const a = spawnSync("/bin/sh", ["-c", `git archive ${sha} | tar -x -C "$0"`, dir], { cwd: src, encoding: "utf8" });
+    if (a.status !== 0) throw new Error(`git archive ${sha} failed: ${(a.stderr ?? "").trim().slice(0, 200)}`);
+    rmSync(join(dir, ".git-previous"), { recursive: true, force: true });
+    return { dir, sha, how };
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+}
+
 /** The whole step: every target of `compat.json`, every recorded client. */
 export async function runCompat(
   configFile: string,
@@ -182,10 +306,19 @@ export async function runCompat(
   if (!config.targets?.length) failures.push({ target: "-", client: "-", file: configFile, why: "no targets" });
   if (!recorded.length) failures.push({ target: "-", client: "-", file: dir, why: "no recorded requests" });
   for (const target of config.targets ?? []) {
+    let tree: { dir: string; sha: string; how: string } | undefined;
     try {
-      failures.push(...(await withServer(target, process.cwd(), () => replay(target, recorded))));
+      if (target.previous) {
+        const { rev, from } = await resolvePrevious(target.previous, process.cwd());
+        tree = previousTree(rev, process.cwd(), target.previous.repo);
+        console.error(`compat ${target.name}: ${tree.sha.slice(0, 12)} (release from ${from}; tree ${tree.how})`);
+      }
+      const t = target;
+      failures.push(...(await withServer(t, tree?.dir ?? process.cwd(), () => replay(t, recorded))));
     } catch (e) {
       failures.push({ target: target.name, client: "-", file: "", why: (e as Error).message });
+    } finally {
+      if (tree) rmSync(tree.dir, { recursive: true, force: true });
     }
   }
   return { clients: [...new Set(recorded.map((r) => r.client))], requests: recorded.length, failures };

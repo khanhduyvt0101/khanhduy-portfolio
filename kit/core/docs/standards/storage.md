@@ -66,5 +66,7 @@ column filtered with `eq()` in a `where` that no index, unique constraint or pri
 
 Check: `obj check` (host-tools; the installer's `--check` runs it): `unlisted` bucket at a provider, `missing` bucket,
 `delete-all` lifecycle on a durable prefix, `lifecycle-drift` against the registry, `key-overreach` (a key that can
-list a bucket the registry does not give it); `unchecked` lines name what could not be read.
+list a bucket the registry does not give it), `name` (a non-standard name without a written `nameException`),
+`lifecycle-unset` (an entry without its `lifecycle` list); `unchecked` lines name what could not be read. It runs daily
+(`obj-check.timer`). R2's inventory is read with a read-only Cloudflare API token as the provider's `lister`.
 

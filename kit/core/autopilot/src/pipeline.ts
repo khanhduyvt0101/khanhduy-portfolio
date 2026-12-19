@@ -106,7 +106,7 @@ import {
   runPageUrl,
 } from "./kit.ts";
 import { noteFirstRun } from "./kit-telemetry.ts";
-import { Ledger } from "./ledger.ts";
+import { Ledger, releaseTarget } from "./ledger.ts";
 import {
   closeDecision,
   type FlushResult,
@@ -1153,7 +1153,8 @@ async function locked(
           KIT_REPO_DIR: s.repoDir,
           // The last commit released from this machine: what to deploy is the difference from it, never from the
           // release checkout's previous HEAD (from-main-checkout.sh prefers it for KIT_RELEASE_FROM).
-          KIT_LAST_DEPLOYED: ledger.lastDeployed(s.product) ?? "",
+          // Per release path (`releaseTarget`): an app release's commit never stands for what the web release shipped.
+          KIT_LAST_DEPLOYED: ledger.lastDeployed(s.product, releaseTarget(job.deploy)) ?? "",
           // The holder of the product release lock: the kit pre-push hook lets this release's own pushes through.
           KIT_RELEASE_HOLDER: String(process.pid),
           ...(delegated ? { KIT_PR_HEAD: head } : {}),
@@ -1241,6 +1242,7 @@ async function locked(
               commit_sha: rec.commit || head,
               level: "T2",
               command,
+              target: releaseTarget(job.deploy),
               host: s.host,
               pid: process.pid,
               opened_at: Date.now(),
@@ -1401,6 +1403,43 @@ async function locked(
             });
           throw e;
         }
+        // Critical-flow smoke (release-contract.md rule 9): a release whose result shows something went live (the
+        // contract's journal row, counted `released`) is driven through its declared flows in a real browser; a
+        // failing flow runs release.rollback once. Without that evidence nothing is rolled back.
+        const relSmoke = (await releaseConfig(s.repoDir)) as { smoke?: { flows?: unknown[] }; rollback?: string };
+        if (journal && relSmoke.smoke?.flows?.length && counted.outcome === "released") {
+          const { smokeAfterRelease } = await import("../../cli/src/release/smoke.ts");
+          const sm = await smokeAfterRelease(relSmoke as never, {
+            env: { ...process.env, ...facts },
+            evidenceDir: join(s.stateDir, "smoke", s.product),
+            targets: (() => {
+              try {
+                return (JSON.parse(counted.result || "{}") as { targets?: unknown[] }).targets ?? [];
+              } catch {
+                return [];
+              }
+            })(),
+            runRollback: async (cmd, extra) =>
+              (
+                await exec(shell(productKitCommand(cmd, process.env, tree.dir)), {
+                  cwd: tree.dir,
+                  env: productEnv({ ...facts, ...extra }),
+                  timeoutS: 900,
+                })
+              ).code,
+          });
+          if (sm.failed) {
+            output = `${output}\n${sm.why}`.slice(-20_000);
+            ledger.closeRelease(journal, sm.restored ? "closed" : "hold", {
+              exit_code: sm.restored ? 5 : 0,
+              outcome: sm.restored ? "rolled_back" : "unknown",
+              detail: sm.restored ? `rolled_back: ${sm.why}`.slice(0, 2000) : `hold: ${sm.why}`.slice(0, 2000),
+              result: sm.restored ? restoredResult(counted.result) : counted.result,
+            });
+            refused = delegated;
+            throw new Stop("failed", "verify_failed", sm.why.slice(0, 300));
+          }
+        }
         if (journal) {
           const { outcome } = counted;
           if (rec.commit && rec.commit !== head) ledger.releaseCommit(journal, rec.commit);
@@ -1430,7 +1469,14 @@ async function locked(
     rec.release = rec.commit?.slice(0, 12) || null;
     // what is live now: the next release diffs from it (KIT_LAST_DEPLOYED)
     if (rec.commit && /^[0-9a-f]{40}$/.test(rec.commit))
-      ledger.recordReleased({ run_id: runId, product: s.product, job: job.id, commit_sha: rec.commit, host: s.host });
+      ledger.recordReleased({
+        run_id: runId,
+        product: s.product,
+        job: job.id,
+        commit_sha: rec.commit,
+        host: s.host,
+        target: releaseTarget(job.deploy),
+      });
     for (const id of rec.issues)
       queueTransition(ledger, s, rec, id, "released", { commit: rec.commit ?? "", release: rec.release });
     // The release also ships every earlier fix still `fixed` on Watch (merged by another job, by hand, or by a squash
@@ -2050,7 +2096,7 @@ async function locked(
             changed: () => trackedChanges(exec, tree.dir),
             regenerate: async (msg) => {
               await exec(["git", "add", "-u"], { cwd: tree.dir });
-              await exec(["git", "commit", "--quiet", "-m", msg], { cwd: tree.dir });
+              await exec(["git", "commit", "--quiet", "-m", msg], { cwd: tree.dir, env: productEnv({}) });
             },
             collect,
           }
@@ -2784,7 +2830,7 @@ async function gateWithFixes(
     changed: () => trackedChanges(exec, dir),
     regenerate: async (msg) => {
       await exec(["git", "add", "-u"], { cwd: dir });
-      await exec(["git", "commit", "--quiet", "-m", msg], { cwd: dir });
+      await exec(["git", "commit", "--quiet", "-m", msg], { cwd: dir, env: productEnv({}) });
     },
     collect: () => collectWork(s, exec, dir, job, runId),
   },
@@ -3422,4 +3468,18 @@ async function followupSettle(
   for (const p of prove.filter((x) => !ran.has(x.job) && !heldIds.has(x.job)))
     markUnsettled(ledger, s, p.task, `fix not proven (${p.note}): no time left to re-run ${p.job}`);
   await flushOutbox(ledger, s, env).catch(() => null);
+}
+
+/** A release result after a smoke rollback (exit 0 of release.rollback): every target back on its previous id. */
+export function restoredResult(result: string): string {
+  try {
+    const r = JSON.parse(result || "{}") as { targets?: { previous?: string | null }[] };
+    return JSON.stringify({
+      ...r,
+      state: "restored",
+      targets: (r.targets ?? []).map((t) => ({ ...t, restored: t.previous ?? null })),
+    });
+  } catch {
+    return result;
+  }
 }

@@ -86,6 +86,18 @@ test("engineering: essential flows, smoke, compat, catalog drift, local Biome ru
   }
 });
 
+test("engineering: recorded cases in compat/clients/<client>@<version>/ count as compat cases", () => {
+  const files = { "compat/clients/app-ios@1.2.0/config.json": "{}", "compat/compat.json": "{}" };
+  const root = repo(files);
+  try {
+    const found: Finding[] = [];
+    checkEngineering(root, manifest({ ios: { app: "packages/app" } }), Object.keys(files), [], found);
+    expect(found.map((f) => f.id)).not.toContain("compat-missing");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("engineering: the kit's own root and nested Biome configs pass; the closed docs/ list", () => {
   const kit = join(import.meta.dir, "..", "..");
   const read = (p: string) => readFileSync(join(kit, p), "utf8");

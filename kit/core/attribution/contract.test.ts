@@ -123,9 +123,8 @@ test("coming back from checkout, billing or sign-in is never a touch; own hosts 
   expect(touchFrom("https://demo.example/", "https://paddle.com/", own, NOW, { returnHosts: [] })).toMatchObject({
     channel: "paddle.com",
   });
-  // the growth funnel's copy of the list stays the same list
-  // the runner's copy of the list (thin vendoring has no runner in the product: checked in the Kit only)
-  const growth = new URL("../autopilot/src/growth.ts", import.meta.url).pathname;
+  // the growth funnel's copy of the list stays the same list (core/config; checked where config is installed)
+  const growth = new URL("../config/src/growth.ts", import.meta.url).pathname;
   if (existsSync(growth)) {
     const { RETURN_REFERRER_HOSTS } = (await import(growth)) as { RETURN_REFERRER_HOSTS: readonly string[] };
     expect([...RETURN_REFERRER_HOSTS]).toEqual([...RETURN_HOSTS]);

@@ -83,7 +83,9 @@ export function forward(given: string, args: string[], optional = false, pinOnly
   const launcher = process.env.KIT_RELEASE_LAUNCHER || Bun.which("kit-release") || undefined;
   if (!launcher) {
     // a box: the pinned revision bound read-only at its install path (never another revision)
-    const rel = /^[0-9a-f]{40}$/.test(pin) ? join(process.env.KIT_RELEASE_ROOT || "/opt/kit/releases", pin) : "";
+    // KIT_RELEASES_DIR: where a build VM mounts the host's releases (the gate's own pin check reads it too)
+    const releases = process.env.KIT_RELEASE_ROOT || process.env.KIT_RELEASES_DIR || "/opt/kit/releases";
+    const rel = /^[0-9a-f]{40}$/.test(pin) ? join(releases, pin) : "";
     // its marker must name exactly the pin (as kit-release resolve_installed checks)
     const marker = (() => {
       try {

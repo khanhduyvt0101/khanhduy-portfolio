@@ -38,7 +38,7 @@ only where the product was customized or swapped a stack layer.
    Exit 3 means a change has `touches.db`, `touches.env` or `touches.secrets`: see "Stop and ask".
 5. `bun run kit update --apply-pristine --json`. Verify: pristine core files and managed blocks are replaced
    and the manifest advanced; do not edit those files afterwards.
-   - Your work list is `data.left` (also saved in `.kit/update-pending.json`): `customized[]` and `deleted[]`
+   - Your work list is `data.left` (also saved in `.kit/manifest.json` `changes.pending`): `customized[]` and `deleted[]`
      with `ours` / `base` / `theirs`, `changes[]` (id, title, class, intent, verify), `optional[]`, `human[]`.
    - `data.company.state` reports the `company` block of `AGENTS.md`: `updated`, `unchanged`, `missing` or
      `not-configured` (no platform checkout known: `platform` in `kit.config.ts`, env `KIT_PLATFORM`, or the `fleet` directory).
@@ -96,7 +96,7 @@ heavy or weak one with a lighter one or own code only when the replacement is cl
 
 ## Done when
 
-- `bun run kit check --json` reports no newer version, and `.kit/update-pending.json` is gone.
+- `bun run kit check --json` reports no newer version, and `.kit/manifest.json` has no `changes.pending`.
 - Every change id is in `changes.applied` or `changes.skipped` (with a reason) in the manifest.
 - All `verify` commands, the contract tests and `bun run kit gate full` pass.
 - The PR is open with the report table.

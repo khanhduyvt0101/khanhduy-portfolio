@@ -7,6 +7,13 @@
  *   bun kit/core/rollout/release-targets-cli.ts run <targets.json>             the release command
  *   bun kit/core/rollout/release-targets-cli.ts rollback <targets.json>        `release.rollback`
  *   bun kit/core/rollout/release-targets-cli.ts rollback --check <targets.json>  `release.rollbackCheck`
+ *   bun kit/core/rollout/release-targets-cli.ts wrap -- <command ...>       a product's own release command
+ *
+ * wrap: the command releases by itself and only reports what it did; the Kit writes `$KIT_RESULT` and the exit. It
+ * gets `KIT_TARGETS` (append one line per target: `<id>\t<previous>\t<current or empty>\t<rollback>`; an empty
+ * current = not proven out) and `KIT_NOTE` (one line for the record); `KIT_RESULT` is not passed on. Exit 0 + no
+ * target = 0 `noop`; exit 0 + every current = 0 `live`; exit 4 = 4 `unchanged` (refused or failed before any
+ * switch); anything else, or a target without current = 1 (held for a person, Kit rule 8).
  *
  * targets.json:
  *   { "state": "<file: the previous ids of the last release>",
@@ -29,8 +36,9 @@
  * failure. Without `$KIT_RESULT` nothing is written and the exit table stays the same.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { assertPin } from "../gates/src/pin.ts";
 import { type ReleaseTarget, writeResult } from "./src/release-result.ts";
 
@@ -219,6 +227,61 @@ async function release(c: TargetsConfig): Promise<number> {
   return 0;
 }
 
+/** One `KIT_TARGETS` line -> a result target; null for a blank or malformed line. Pure. */
+export function parseTargetLine(line: string): ReleaseTarget | null {
+  const [id, previous, current, rollback] = line.split("\t");
+  if (!id?.trim()) return null;
+  const rb = rollback?.trim();
+  return {
+    id: id.trim(),
+    previous: previous?.trim() || null,
+    current: current?.trim() || null,
+    rollback: rb === "pointer" || rb === "republish" || rb === "rereview" ? rb : "republish",
+  };
+}
+
+/** State + exit of a wrapped command from its exit code and reported targets. Pure. */
+export function wrapVerdict(
+  code: number,
+  targets: ReleaseTarget[],
+): { exit: 0 | 1 | 4; state: "live" | "noop" | "unchanged" } {
+  if (code === 4) return { exit: 4, state: "unchanged" };
+  if (code === 0 && !targets.length) return { exit: 0, state: "noop" };
+  if (code === 0 && targets.every((t) => t.current)) return { exit: 0, state: "live" };
+  return { exit: 1, state: "live" };
+}
+
+async function wrap(cmd: string[]): Promise<number> {
+  const dir = mkdtempSync(join(tmpdir(), "kit-wrap-"));
+  const tf = join(dir, "targets"),
+    nf = join(dir, "note");
+  writeFileSync(tf, "");
+  const t0 = Date.now();
+  const env = { ...process.env, KIT_TARGETS: tf, KIT_NOTE: nf } as Record<string, string>;
+  delete env.KIT_RESULT;
+  const code = await new Promise<number>((done) => {
+    const p = spawn(cmd[0] ?? "false", cmd.slice(1), { stdio: "inherit", env });
+    p.on("error", () => done(127));
+    p.on("close", (c: number | null) => done(c ?? 1));
+  });
+  const targets = readFileSync(tf, "utf8")
+    .split("\n")
+    .map(parseTargetLine)
+    .filter((t): t is ReleaseTarget => !!t);
+  const note = existsSync(nf) ? readFileSync(nf, "utf8").trim().split("\n").pop() : "";
+  const v = wrapVerdict(code, targets);
+  writeResult({
+    state: v.state,
+    targets: v.state === "unchanged" ? [] : targets,
+    phases: { release: Math.round((Date.now() - t0) / 1000) },
+    ...(note || code !== v.exit
+      ? { note: `${note || ""}${code !== v.exit ? ` (command exit ${code})` : ""}`.trim() }
+      : {}),
+  });
+  rmSync(dir, { recursive: true, force: true });
+  return v.exit;
+}
+
 function rollback(c: TargetsConfig, check: boolean): number {
   if (check) {
     for (const t of c.targets) {
@@ -256,10 +319,18 @@ if (import.meta.main) {
   assertPin(import.meta.dir);
   const args = process.argv.slice(2);
   const verb = args[0];
+  if (verb === "wrap") {
+    const cmd = args.slice(args[1] === "--" ? 2 : 1);
+    if (!cmd.length) {
+      console.error("usage: release-targets-cli.ts wrap -- <command ...>");
+      process.exit(2);
+    }
+    process.exit(await wrap(cmd));
+  }
   const checkOnly = args.includes("--check");
   const file = args.filter((a) => !a.startsWith("--"))[1];
   if (!file || (verb !== "run" && verb !== "rollback")) {
-    console.error("usage: release-targets-cli.ts run|rollback [--check] <targets.json>");
+    console.error("usage: release-targets-cli.ts run|rollback [--check] <targets.json> | wrap -- <command ...>");
     process.exit(2);
   }
   const cfg = parseConfig(readFileSync(file, "utf8"));

@@ -3,9 +3,11 @@
 One adapter per store under `packs/channels/<id>/adapter.ts`, run with
 `<publish|status|rollback> --dir <product> [--dry-run] [--json]`. The product's pack lists the channel
 (`pack.json` `channels[]`); a product whose pack copy predates channels gets it from the kit's pack via the manifest.
-A product's release command runs its own copy: `kit add modules channels` vendors them as `kit/packs/channels/`
-(kept current by `kit update` like any module), so the release job calls
-`bun kit/packs/channels/<id>/adapter.ts publish --dir .` from its checkout, on the release host or in the signing job.
+A product's release command runs them through its Kit CLI: `bun kit/core/cli/src/main.ts channel <id> publish --dir .`
+(`kit channel`), on the release host or in the signing job. With thin vendoring (`kit.vendor: "sdk"`) the adapters
+come from the product's pinned Kit revision; the thin copy keeps the library files and turns adapters the product does
+not name or import into stubs that run `kit channel <id>` (importing a stub throws: name the path to keep it); a fully
+vendored product needs the `channels` module installed (`kit add modules channels`), which its CLI then runs.
 
 | Adapter | Store | Rollback class | What `rollback` does | The way back for installs that updated |
 |---|---|---|---|---|
@@ -16,6 +18,11 @@ A product's release command runs its own copy: `kit add modules channels` vendor
 Rules the adapters keep (keep them when a product script is folded in):
 
 - `--dry-run` reads no network and no secret; run it first, every time. 0 valid, 4 invalid, 3 a human value missing.
+- Build numbers and versionCodes are never static: before archiving, the release script asks the store
+  (`kit channel app-store next-build`, `kit channel play next-version-code`: max(every number the store holds, `--counter`
+  / KIT_BUILD_COUNTER) + 1, read-only) and passes the answer on (`--build` / KIT_BUILD_NUMBER, `--version-code` /
+  KIT_VERSION_CODE). A resumed release keeps the number it already uploaded (provenance: tag or Watch release), never
+  asks again. A committed number another version used ends in "raise the build number" at release time.
 - Read before every write: an upload or submission found on the store is reused, never sent twice; reruns resume.
   Conflicts (another draft, a busy submission, another rollout in progress) are refused before the first write.
 - A committed store change that the store may still review is `submitted` with a receipt, not `live`; `status`

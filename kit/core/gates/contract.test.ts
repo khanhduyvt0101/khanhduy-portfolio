@@ -79,9 +79,14 @@ test("gates contract: pass is cached by input content, failure is trimmed", asyn
     expect((await run()).results.map((r) => r.status)).toEqual(["cached", "ok", "failed", "skipped"]);
     writeFileSync(join(root, "a/in.txt"), "2");
     expect((await run()).results[0]?.status).toBe("ok");
-    // the kit a product carries is an input of every step: a core-only change is never an all-cached pass
-    mkdirSync(join(root, "kit/core"), { recursive: true });
-    writeFileSync(join(root, "kit/core/x.ts"), "1");
+    // per-module keys: a Kit file no step reaches changes nothing; once a step's input imports it, its change re-runs
+    // that step (and only the Kit files a step reaches count, kit-reach.ts)
+    mkdirSync(join(root, "kit/core/x"), { recursive: true });
+    writeFileSync(join(root, "kit/core/x/x.ts"), "1");
+    expect((await run()).results.map((r) => r.status)).toEqual(["cached", "cached", "failed", "skipped"]);
+    writeFileSync(join(root, "a/uses.ts"), 'import "../kit/core/x/x.ts";\n');
+    expect((await run()).results.map((r) => r.status)).toEqual(["ok", "ok", "failed", "skipped"]);
+    writeFileSync(join(root, "kit/core/x/x.ts"), "22");
     expect((await run()).results.map((r) => r.status)).toEqual(["ok", "ok", "failed", "skipped"]);
     // gates.remote: a step lacking a capability runs through the template (a loopback fake here), marked remote
     // {id} and {cwd} reach the remote tool: it exits 9 without them
@@ -464,8 +469,9 @@ test("gates contract: a git submodule (a listed directory) is keyed by its check
   }
 });
 
-// A runner or docs fix re-ran every native lane of every product: kit files no step reads are not global inputs.
-test("gates contract: kit docs, Markdown and the autopilot runner do not change a step key; config types do", () => {
+// A runner or docs fix re-ran every native lane of every product: kit files no step reads are not inputs. Since
+// per-module keys (kit-reach.ts) only the Kit files a step reaches count at all.
+test("gates contract: kit docs, Markdown, the runner and unreached modules do not change a step key; reached code does", () => {
   const root = mkdtempSync(join(tmpdir(), "kit-global-inputs-"));
   try {
     // fileHash memoises by size and mtime: a same-size rewrite inside one mtime tick (a fast, idle machine) would
@@ -479,17 +485,23 @@ test("gates contract: kit docs, Markdown and the autopilot runner do not change 
       "src/a.ts",
       "kit/core/autopilot/src/pipeline.ts",
       "kit/core/autopilot/src/types.ts",
+      "kit/core/cashbook/src/index.ts",
       "kit/core/docs/standards/gates.md",
       "kit/core/watch/js/README.md",
       "kit/core/watch/js/src/index.ts",
     ];
     for (const f of files) put(f, "v1");
+    writeFileSync(
+      join(root, "src/a.ts"),
+      'import type { Job } from "../kit/core/autopilot/src/types.ts";\nimport { w } from "../kit/core/watch/js/src/index.ts";\n',
+    );
     const key = () => stepKey(root, step, files);
     const before = key();
     for (const f of [
       "kit/core/autopilot/src/pipeline.ts",
       "kit/core/docs/standards/gates.md",
       "kit/core/watch/js/README.md",
+      "kit/core/cashbook/src/index.ts",
     ])
       put(f, "v2");
     expect(key()).toBe(before);

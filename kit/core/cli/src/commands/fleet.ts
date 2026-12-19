@@ -4,7 +4,7 @@ import fleetSchema from "../../schemas/fleet.schema.json" with { type: "json" };
 import { str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
 import { tryReadJson } from "../fsx.ts";
-import { drift, MANIFEST_PATH, type Manifest, manifestErrors } from "../manifest.ts";
+import { drift, MANIFEST_PATH, type Manifest, manifestErrors, pendingOf } from "../manifest.ts";
 import { actionRequired, EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { type Schema, validate } from "../validate.ts";
 
@@ -107,7 +107,7 @@ function status(fleet: Fleet, targets: Target[]): Result {
       platformsMatchFleet: JSON.stringify(installed) === JSON.stringify([...product.platforms].sort()),
       customized: modules.reduce((sum, m) => sum + m.customized.length, 0),
       deleted: modules.reduce((sum, m) => sum + m.deleted.length, 0),
-      updatePending: existsSync(join(dir, ".kit", "update-pending.json")),
+      updatePending: pendingOf(dir, manifest) !== null,
     };
   });
   const missing = products.filter((p) => !p.present).map((p) => p.id);

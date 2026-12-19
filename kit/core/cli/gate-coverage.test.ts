@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
-import { changedFiles, type GateOutcome, type ResolvedStep } from "../gates/src/index.ts";
+import { changedFiles, type GateOutcome, placedCaps, type ResolvedStep, skippedRequired } from "../gates/src/index.ts";
 import {
   callerSteps,
   coverage,
@@ -99,10 +99,14 @@ describe("affected lanes", () => {
     ...(inputs ? { inputs } : {}),
   });
   const steps = [step("ios", ["apps/ios/**"]), step("web", ["apps/web/**"])];
-  test("a lane is selected by its own inputs, kit.config, the root lockfile and shared kit code", () => {
+  test("a lane is selected by its own inputs, kit.config and the root lockfile; Kit code only where it reaches", () => {
     expect(selectedSteps(steps, ["apps/ios/A.swift"]).map((s) => s.id)).toEqual(["ios"]);
-    for (const shared of ["kit.config.ts", "bun.lock", "package-lock.json", ".kit/manifest.json", "kit/core/x/a.ts"])
+    for (const shared of ["kit.config.ts", "bun.lock", "package-lock.json"])
       expect(selectedSteps(steps, [shared]).map((s) => s.id)).toEqual(["ios", "web"]);
+    // neither lane reads Kit code or runs the pin here (host/gates/kit-reach.test.ts covers lanes that do) ...
+    expect(selectedSteps(steps, [".kit/manifest.json"])).toEqual([]);
+    // ... but a Kit file that is gone could have been read by any lane
+    expect(selectedSteps(steps, ["kit/core/x/a.ts"]).map((s) => s.id)).toEqual(["ios", "web"]);
     expect(selectedSteps(steps, ["README.md"])).toEqual([]);
     expect(selectedSteps([...steps, step("always")], ["README.md"]).map((s) => s.id)).toEqual(["always"]);
     expect(selectedSteps(steps, null)).toHaveLength(2);
@@ -368,6 +372,92 @@ describe("kit gate full posts kit/gate-full only for a covered change", () => {
     } finally {
       server.stop(true);
     }
+  }, 60_000);
+});
+
+describe("a skipped required step fails the gate", () => {
+  test("placedCaps reads the job's caps and the explicit list, without version suffixes", () => {
+    expect(placedCaps({ BUILDQ_CAPS: "chrome,node>=24", KIT_GATE_REQUIRE_CAPS: "linux chrome" })).toEqual([
+      "chrome",
+      "node",
+      "linux",
+    ]);
+    expect(placedCaps({})).toEqual([]);
+  });
+  test("a step skipped for a capability the run was placed for is required; others stay incomplete only", () => {
+    const results: GateOutcome["results"] = [
+      { id: "ext:smoke", status: "skipped", seconds: 0, reason: "needs host: chrome", needs: ["chrome"] },
+      { id: "ext:after", status: "skipped", seconds: 0, reason: "after ext:smoke: skipped", needs: ["chrome"] },
+      { id: "ios:test", status: "skipped", seconds: 0, reason: "needs host: xcode", needs: ["xcode"] },
+      { id: "web", status: "ok", seconds: 1 },
+    ];
+    expect(skippedRequired(results, { BUILDQ_CAPS: "chrome" }).map((r) => r.id)).toEqual(["ext:smoke", "ext:after"]);
+    expect(skippedRequired(results, {})).toEqual([]);
+  });
+  test("kit gate full in a job placed for chrome on a machine without it exits 5; an unplaced job passes incomplete", async () => {
+    const dir = join(tmp, "ext-app");
+    mkdirSync(join(dir, ".kit"), { recursive: true });
+    g(dir, "init", "-q", "-b", "main");
+    writeFileSync(
+      join(dir, ".kit/manifest.json"),
+      JSON.stringify({
+        schema: 1,
+        kit: { version: "0.2.0", upstream: "", tagPrefix: "kit@", commit: "" },
+        product: { id: "fixture", name: "Fixture" },
+        platforms: {},
+        modules: {},
+        changes: { applied: [], skipped: {} },
+      }),
+    );
+    writeFileSync(join(dir, "kit.ts"), `import ${JSON.stringify(join(import.meta.dir, "src/main.ts"))};\n`);
+    writeFileSync(
+      join(dir, "kit.config.ts"),
+      `export default { gates: { full: [
+      { id: "unit", run: "true" },
+      { id: "smoke", run: "true", host: "chrome", after: ["unit"] },
+    ] } };\n`,
+    );
+    g(dir, "add", "-A");
+    g(dir, "commit", "-q", "-m", "base");
+    const gate = async (extra: Record<string, string>) => {
+      const p = Bun.spawn([process.execPath, "kit.ts", "gate", "full", "--json", "--no-cache"], {
+        cwd: dir,
+        env: {
+          ...gitEnv(),
+          ...NO_HOST,
+          KIT_HOST_CAPS: "macos",
+          KIT_GATE_OFFLOADED: "",
+          KIT_GATE_REQUIRE_COMPLETE: "",
+          KIT_GATE_REQUIRE_CAPS: "",
+          KIT_GATE_STATUS: "",
+          KIT_GATE_OFFLOAD: "",
+          KIT_GATE_OFFLOAD_CHECK: "",
+          RUN_HEAVY: "",
+          BUILDQ_JOB: "",
+          BUILDQ_CAPS: "",
+          BUILDQ_OUT: "",
+          ...extra,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      return { code, json: JSON.parse(out) as { status: string; reason?: string; data?: { required?: string[] } } };
+    };
+    // the incident: a queue lane that lists chrome but whose machine has none skipped the smoke and exited 0
+    const placed = await gate({ BUILDQ_JOB: "j1", BUILDQ_CAPS: "chrome" });
+    expect(placed).toMatchObject({
+      code: 5,
+      json: {
+        status: "error",
+        reason: expect.stringContaining("required step not run"),
+        data: { required: ["smoke"] },
+      },
+    });
+    expect((await gate({ KIT_GATE_REQUIRE_CAPS: "chrome" })).code).toBe(5);
+    // a job nobody placed for chrome (a pre-push wrapped in a queue job) still passes as "incomplete", posts nothing
+    const plain = await gate({ BUILDQ_JOB: "j2" });
+    expect(plain).toMatchObject({ code: 0, json: { status: "ok" } });
   }, 60_000);
 });
 

@@ -299,6 +299,95 @@ test("rollout: a failing health at 10% sends all traffic back to the previous ve
   expect(splits.some((parts) => parts.some((p) => p.id === "v2" && p.percentage === 100))).toBe(false);
 });
 
+test("rollout: a stop (SIGTERM) during the canary sends all traffic back and exits 5", async () => {
+  const { splits, options } = fakeHost(() => true);
+  let stop: ((signal: string) => void) | undefined;
+  let unwatched = false;
+  const exited = new Promise<{ outcome: string; rollbackFailed?: boolean }>((done) => {
+    void rollout({
+      ...options,
+      sleep: async (ms: number) => {
+        // the release is stopped while the 10% canary is observed
+        if (splits.length === 1) stop?.("SIGTERM");
+        await options.sleep(ms);
+      },
+      stopSignals: {
+        watch: (s) => {
+          stop = s;
+          return () => {
+            unwatched = true;
+          };
+        },
+        exit: (r) => done(r),
+      },
+    });
+  });
+  const r = await exited;
+  expect(r).toMatchObject({ outcome: "rolled-back" });
+  expect(r.rollbackFailed).toBeUndefined();
+  expect(splits.at(-1)).toEqual([{ id: "v1", percentage: 100 }]);
+  // no move to 100% after the stop
+  expect(splits.some((parts) => parts.some((p) => p.id === "v2" && p.percentage === 100))).toBe(false);
+  expect(unwatched).toBe(false); // the process ends in exit(); nothing else runs
+});
+
+test("rollout: SIGTERM to a real process mid-canary restores the previous version, then exits 5", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rollout-stop-"));
+  try {
+    const script = join(dir, "stop.ts");
+    writeFileSync(
+      script,
+      `import { appendFileSync } from "node:fs";
+import { rollout } from ${JSON.stringify(join(import.meta.dir, "src/rollout.ts"))};
+const log = ${JSON.stringify(join(dir, "splits.log"))};
+await rollout({
+  name: "demo-api", release: "abc", observeMs: 60_000, pollMs: 50, waitMs: 1_000, log: () => {},
+  health: async () => ({ ok: true, detail: "ok" }),
+  driver: { current: () => "v1", upload: () => "v2",
+    split: (parts) => { appendFileSync(log, JSON.stringify(parts) + "\\n"); if (parts.length === 2) console.log("canary"); return true; } },
+});
+console.log("finished");
+`,
+    );
+    const child = Bun.spawn(["bun", script], { stdout: "pipe", stderr: "inherit" });
+    const reader = child.stdout.getReader();
+    let out = "";
+    while (!out.includes("canary")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      out += new TextDecoder().decode(value);
+    }
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(5);
+    const splits = readFileSync(join(dir, "splits.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    expect(splits.at(-1)).toEqual([{ id: "v1", percentage: 100 }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("rollout: a finished rollout stops watching signals; a dry run never watches", async () => {
+  const { options } = fakeHost(() => true);
+  let watched = 0;
+  let unwatched = 0;
+  const stopSignals = {
+    watch: () => {
+      watched++;
+      return () => {
+        unwatched++;
+      };
+    },
+    exit: () => {},
+  };
+  expect((await rollout({ ...options, stopSignals })).outcome).toBe("deployed");
+  expect([watched, unwatched]).toEqual([1, 1]);
+  await rollout({ ...options, stopSignals, dryRun: true });
+  expect(watched).toBe(1);
+});
+
 test("rollout: too many error events during observation roll back", async () => {
   const { splits, options } = fakeHost(() => true);
   const result = await rollout({ ...options, errors: async () => ({ errors: 9, checked: true, detail: "9" }) });
@@ -700,17 +789,17 @@ test("errorsSince: another service's errors and an issue older releases had are 
 
 // Kit repo only: an installed copy (product `kit/core/rollout`) has no `packs/` beside it.
 const packTemplates = join(import.meta.dir, "../../packs");
-test.skipIf(!existsSync(packTemplates))(
-  "errorsQuery: pack templates that cannot import the module run the same filters",
-  async () => {
-    const { query } = errorsQuery("r", 0, { service: "bot" });
-    for (const pack of ["discord/template/bot", "service/template/service"]) {
-      const text = await Bun.file(join(packTemplates, pack, "scripts/lib/watch-errors.ts")).text();
-      const flat = text.replace(/"\s*\+\s*"/g, "");
-      expect(flat).toContain(query);
-    }
-  },
-);
+// A product vendors only some packs (e.g. the channels module as kit/packs/channels): run only where the templates are.
+test.skipIf(
+  !existsSync(join(packTemplates, "discord/template")) || !existsSync(join(packTemplates, "service/template")),
+)("errorsQuery: pack templates that cannot import the module run the same filters", async () => {
+  const { query } = errorsQuery("r", 0, { service: "bot" });
+  for (const pack of ["discord/template/bot", "service/template/service"]) {
+    const text = await Bun.file(join(packTemplates, pack, "scripts/lib/watch-errors.ts")).text();
+    const flat = text.replace(/"\s*\+\s*"/g, "");
+    expect(flat).toContain(query);
+  }
+});
 
 /** A fake bot runtime: two builds, each server owned by one of them; a build may fail hand-offs or report errors. */
 function fakeBot(servers: string[], newBuild: { errorsAfterMoved?: number; failHandOff?: string } = {}) {

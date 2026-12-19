@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Kit } from "./src/kitsource.ts";
-import { syncManaged } from "./src/managed.ts";
+import { syncManaged, trustedToday, untrustedNames } from "./src/managed.ts";
 import type { Manifest } from "./src/manifest.ts";
 
 // Supply-chain files reach every repo through `kit update` (the nightly fleet sync): seeds and JSON defaults never
@@ -34,7 +34,7 @@ function repo(files: Record<string, string>): string {
 const pkg = (extra: object = {}) => JSON.stringify({ name: "acme", scripts: {}, ...extra });
 
 test("a product without bunfig/renovate/trusted list gets them; plan first, write on apply", () => {
-  const dir = repo({ "package.json": pkg() });
+  const dir = repo({ "package.json": pkg(), "node_modules/.keep": "" });
   const plan = syncManaged(kit, dir, manifest("product"), false);
   const seeds = plan.filter((i) => i.id === "seed" || i.id === "trustedDependencies");
   expect(seeds.map((i) => `${i.file}:${i.state}`).sort()).toEqual([
@@ -68,7 +68,31 @@ test("a skip entry in the repo's .kit/managed.json keeps a seed out", () => {
   syncManaged(kit, dir, manifest("product"), true);
   expect(existsSync(join(dir, "renovate.json"))).toBe(false);
   expect(existsSync(join(dir, "bunfig.toml"))).toBe(true);
-  const platform = repo({ "package.json": pkg() });
+  const platform = repo({ "package.json": pkg(), "node_modules/.keep": "" });
   syncManaged(kit, platform, manifest("platform"), true);
   expect(readFileSync(join(platform, "bunfig.toml"), "utf8")).toContain("minimumReleaseAge = 259200");
+});
+
+test("a derived trusted list keeps every lifecycle script bun runs today; no install = key left out", () => {
+  const dir = repo({
+    "package.json": pkg(),
+    "node_modules/@discordjs/opus/package.json": JSON.stringify({ name: "@discordjs/opus", scripts: { install: "x" } }),
+    "node_modules/esbuild/package.json": JSON.stringify({ name: "esbuild", scripts: { postinstall: "x" } }),
+    "node_modules/drizzle-kit/node_modules/esbuild/package.json": JSON.stringify({
+      name: "esbuild",
+      scripts: { postinstall: "x" },
+    }),
+    "node_modules/plain/package.json": JSON.stringify({ name: "plain", scripts: { test: "x" } }),
+  });
+  const untrusted =
+    "bun pm untrusted v1.4.4\n\n./node_modules/esbuild @0.28.2\n » [postinstall]: node install.js\n\n" +
+    "./node_modules/drizzle-kit/node_modules/esbuild @0.25.12\n";
+  expect([...untrustedNames(untrusted)]).toEqual(["esbuild"]);
+  expect(trustedToday(dir, () => untrusted)).toEqual(["@discordjs/opus"]);
+  expect(trustedToday(dir, () => null)).toBeNull();
+  const bare = repo({ "package.json": pkg() });
+  expect(trustedToday(bare)).toBeNull();
+  const plan = syncManaged(kit, bare, manifest("product"), true).find((i) => i.id === "trustedDependencies");
+  expect(plan?.state).toBe("missing");
+  expect(JSON.parse(readFileSync(join(bare, "package.json"), "utf8")).trustedDependencies).toBeUndefined();
 });

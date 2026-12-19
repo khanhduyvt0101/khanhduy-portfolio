@@ -85,3 +85,30 @@ test.skipIf(process.platform === "win32")(
   },
   30_000,
 );
+
+test("gates: every step sees its own id as KIT_GATE_STEP (per-step tool caches)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-gates-step-env-"));
+  try {
+    const step = (id: string): ResolvedStep => ({
+      id,
+      run: `printf %s "$KIT_GATE_STEP" > ${id.replace(":", "_")}.out`,
+      cwd: "",
+      from: "full",
+    });
+    const { ok } = await runGate({
+      root,
+      gate: "full",
+      steps: [step("unit"), step("e2e:simulator")],
+      files: listFiles(root),
+      changed: null,
+      useCache: false,
+      jobs: 2,
+      hosts: [],
+    });
+    expect(ok).toBe(true);
+    expect(readFileSync(join(root, "unit.out"), "utf8")).toBe("unit");
+    expect(readFileSync(join(root, "e2e_simulator.out"), "utf8")).toBe("e2e:simulator");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

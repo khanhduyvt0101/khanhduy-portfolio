@@ -80,6 +80,16 @@ export interface RolloutOptions {
    * last proof. Uploads before and between components are not charged. Nothing is uploaded when it is used up.
    */
   budget?: MonitorBudget;
+  /**
+   * A stop request (the release's timeout or a person stopping it) while traffic may be split: `watch(stop)` calls
+   * `stop(signal)` and returns its unsubscribe. The rollout sends all traffic back to the previous version, then
+   * `exit(result)` ends the process. Default: SIGTERM, SIGINT and SIGHUP of this process, exit 5 (1 when the restore
+   * failed). A killed rollout must never leave a canary split behind (it served 10/90 until a person noticed).
+   */
+  stopSignals?: {
+    watch: (stop: (signal: string) => void) => () => void;
+    exit: (result: RolloutResult) => void;
+  };
   /** Print the plan, set splits through the driver, skip health and errors. */
   dryRun?: boolean;
   log?: (line: string) => void;
@@ -96,6 +106,37 @@ export interface RolloutResult {
   detail: string;
   rollbackFailed?: boolean;
 }
+
+// Parallel rollouts of one release (one per Worker) all hear the signal in the same tick: the process ends after the
+// last of them restored its traffic, with 1 when any restore failed.
+let stopsPending = 0;
+let stopsExit = 5;
+const processSignals: NonNullable<RolloutOptions["stopSignals"]> = {
+  watch: (stop) => {
+    const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+    let fired = false;
+    const handlers = signals.map(
+      (sig) =>
+        [
+          sig,
+          () => {
+            if (fired) return; // a second signal changes nothing: the restore is under way
+            fired = true;
+            stopsPending++;
+            stop(sig);
+          },
+        ] as const,
+    );
+    for (const [sig, h] of handlers) process.on(sig, h);
+    return () => {
+      for (const [sig, h] of handlers) process.off(sig, h);
+    };
+  },
+  exit: (result) => {
+    if (result.rollbackFailed) stopsExit = 1;
+    if (--stopsPending <= 0) process.exit(stopsExit);
+  },
+};
 
 export async function rollout(options: RolloutOptions): Promise<RolloutResult> {
   const now = options.now ?? Date.now;
@@ -185,6 +226,16 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
   log(`> ${name}: upload version`);
   const next = await driver.upload();
   const reached: number[] = [];
+  // Every traffic move goes through `move`: a stop waits for the one in flight, and no move starts after a stop.
+  let inflight: Promise<unknown> = Promise.resolve();
+  let stopping: string | undefined;
+  const move = (parts: Split[], message: string): Promise<SplitAnswer> => {
+    if (stopping !== undefined) return new Promise<never>(() => {}); // the stop owns the traffic now
+    const p = Promise.resolve(driver.split(parts, message));
+    inflight = p.catch(() => {});
+    return p;
+  };
+  let restoring: Promise<RolloutResult> | undefined;
   const back = async (problem: string): Promise<RolloutResult> => {
     log(`${name}: ${problem}. Rolling back to ${previous}.`);
     let ok = false;
@@ -205,6 +256,13 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
   };
 
   let monitor: ReturnType<typeof monitoring> | undefined;
+  const stops = options.dryRun ? undefined : (options.stopSignals ?? processSignals);
+  const unwatch = stops?.watch((signal) => {
+    if (stopping !== undefined) return;
+    stopping = signal;
+    restoring = inflight.then(() => back(`stopped by ${signal} during the rollout`));
+    void restoring.then((r) => stops.exit(r));
+  });
   try {
     if (options.compatiblePrevious && bridge !== undefined) {
       if (bridge === previous || bridge === next)
@@ -212,7 +270,7 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
       if ((await driver.current()) !== previous)
         return { outcome: "failed", reached, detail: "live version changed during preparation" };
       log(`> ${name}: warm immutable assets on incumbent bridge ${bridge}`);
-      const bridged = refusal(await driver.split([{ id: bridge, percentage: 100 }], `asset bridge ${release}`));
+      const bridged = refusal(await move([{ id: bridge, percentage: 100 }], `asset bridge ${release}`));
       if (bridged !== undefined) return back(`asset bridge deployment refused${bridged}`);
       if (!options.dryRun) {
         monitor = startMonitoring();
@@ -233,7 +291,7 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
             ];
       log(`> ${name}: ${percentage}% on ${next}${percentage < 100 ? `, ${100 - percentage}% on ${previous}` : ""}`);
       const refused = refusal(
-        await driver.split(parts, `${percentage === 100 ? "release" : `stage ${percentage}%`} ${release}`),
+        await move(parts, `${percentage === 100 ? "release" : `stage ${percentage}%`} ${release}`),
       );
       if (refused !== undefined) return back(`traffic split to ${percentage}% was refused${refused}`);
       reached.push(percentage);
@@ -273,7 +331,11 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
       if (!proof.ok) return back(`post-promotion smoke failed: ${proof.detail}`);
     }
   } catch (error) {
+    if (restoring) return restoring;
     return back(`rollout check threw: ${String(error)}`);
+  } finally {
+    unwatch?.();
   }
+  if (restoring) return restoring;
   return { outcome: "deployed", previous, next, reached, detail: `${next} serves 100%` };
 }

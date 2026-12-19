@@ -3,7 +3,15 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { failureVerdict, fill, parseConfig, selectTargets, type TargetsConfig } from "./release-targets-cli.ts";
+import {
+  failureVerdict,
+  fill,
+  parseConfig,
+  parseTargetLine,
+  selectTargets,
+  type TargetsConfig,
+  wrapVerdict,
+} from "./release-targets-cli.ts";
 
 const CLI = join(import.meta.dir, "release-targets-cli.ts");
 
@@ -157,5 +165,54 @@ describe("release-targets cli", () => {
     expect(out.code).toBe(4);
     expect(out.result.state).toBe("unchanged");
     expect(readFileSync(join(r.dir, "live-api"), "utf8").trim()).toBe("old-api");
+  });
+});
+
+describe("wrap: a product release command reports targets, the Kit writes the result", () => {
+  const wrapRun = (script: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "release-wrap-"));
+    const result = join(dir, "result.json");
+    writeFileSync(result, "");
+    const r = spawnSync("bun", [CLI, "wrap", "--", "bash", "-c", script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, KIT_RESULT: result },
+    });
+    const text = readFileSync(result, "utf8");
+    return { code: r.status, result: text ? JSON.parse(text) : null };
+  };
+  test("pure: lines and verdicts", () => {
+    expect(parseTargetLine("spa\t@p/spa@1\t@p/spa@2\trepublish")).toEqual({
+      id: "spa",
+      previous: "@p/spa@1",
+      current: "@p/spa@2",
+      rollback: "republish",
+    });
+    expect(parseTargetLine("  ")).toBeNull();
+    const t = (current: string | null) => ({ id: "a", previous: "1", current });
+    expect(wrapVerdict(0, [])).toEqual({ exit: 0, state: "noop" });
+    expect(wrapVerdict(0, [t("2")])).toEqual({ exit: 0, state: "live" });
+    expect(wrapVerdict(0, [t("2"), t(null)])).toEqual({ exit: 1, state: "live" });
+    expect(wrapVerdict(4, [t("2")])).toEqual({ exit: 4, state: "unchanged" });
+    expect(wrapVerdict(1, [])).toEqual({ exit: 1, state: "live" });
+  });
+  test("live: every target proven; the command never sees KIT_RESULT", () => {
+    const r = wrapRun(
+      '[ -z "$KIT_RESULT" ] || exit 9; printf "spa\\t@p/spa@1\\t@p/spa@2\\trepublish\\nimg\\t\\tsha256:x\\tpointer\\n" >> "$KIT_TARGETS"',
+    );
+    expect(r.code).toBe(0);
+    expect(r.result.state).toBe("live");
+    expect(r.result.targets.map((x: { id: string; current: string }) => [x.id, x.current])).toEqual([
+      ["spa", "@p/spa@2"],
+      ["img", "sha256:x"],
+    ]);
+  });
+  test("noop with the command's note; refused = 4 unchanged; a held target = 1", () => {
+    const n = wrapRun('echo "no version plan" > "$KIT_NOTE"');
+    expect([n.code, n.result.state, n.result.note]).toEqual([0, "noop", "no version plan"]);
+    const u = wrapRun('echo "refused" > "$KIT_NOTE"; exit 4');
+    expect([u.code, u.result.state, u.result.targets]).toEqual([4, "unchanged", []]);
+    const h = wrapRun('printf "npm\\t@p/c@1\\t\\trepublish\\n" >> "$KIT_TARGETS"');
+    expect([h.code, h.result.state]).toEqual([1, "live"]);
   });
 });

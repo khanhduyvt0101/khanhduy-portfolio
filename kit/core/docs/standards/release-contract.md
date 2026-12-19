@@ -98,13 +98,27 @@ the owner saw "deploy failed" for problems no code change could fix.
      exits 1. A verify failure after a counted 0 is a hold too (the command that switched traffic owns its restore).
    - **Hold:** never expires by time. Every later `kit release run` refuses (exit 3) until `kit release reconcile
      --clear <run> --live "<target>=<id> ..."` records what is live; clearing refuses while the release process or its
-     command group still runs and takes the release lock first. An open row whose writer is gone is a hold.
+     command group still runs and takes the release lock first. An open row whose writer is gone is a hold. A split
+     live id (a canary left at 10/90) refuses: restore or finish it first. `--commit <sha>` records the commit
+     production serves as released (the next release diffs from it); a cleared hold alone never moves what is live.
+     A rollout that gets SIGTERM/SIGINT/SIGHUP while traffic may be split sends it all back to the previous version
+     before it exits (5).
    - **Events:** `release.start` / `release.end` to Watch (level, commit, outcome, targets, seconds per phase; the
      frame's own seconds as `frame`) from a production runner only, like `autopilot.run`. Frame overhead target: 5 s.
    - **What to deploy** is the difference from what is LIVE: `KIT_LAST_DEPLOYED` = the newest commit released from
-     this machine (journal rows closed as released, by `kit release` or a runner run), never the release checkout's
+     this machine BY THE SAME RELEASE PATH (journal rows closed as released, by `kit release` or a runner run, whose
+     job's `deploy` is the same command; `releaseTarget` in the ledger), so a web release never diffs from the commit
+     an app release shipped and skips the server changes merged before it. A path with no release of its own yet falls
+     back to rows written before paths were recorded, never to another path's row. Never the release checkout's
      previous HEAD (an earlier run may have fast-forwarded it and shipped nothing). `from-main-checkout.sh` exports it as
-     `KIT_RELEASE_FROM` when it is on HEAD.
+     `KIT_RELEASE_FROM` when it is on HEAD; without it, merge-base(previous HEAD, `KIT_COMMIT^`).
+   - **Several targets from one artifact** (a server and a bot on slots, static sites on Pages, own commands; staging
+     before production): the product declares them in `release.json` and its `deploy.run` is
+     `bun kit/core/rollout/product-release-cli.ts run release.json` (rollout README "Product release"), never its own
+     release script. Each target diffs from the commit it last went live with (`<state>/<env>.json`); a target with
+     no record falls back to `KIT_LAST_DEPLOYED`. Tier A hooks are its `backup`, `rollback`, `rollback --check` verbs;
+     host wiring its `install` verb. The verify step and the tier A probe reach a host name the release just created
+     through public DNS over HTTPS when the local resolver still caches its NXDOMAIN (`release/reach.ts`).
    - **Autopilot runs** refuse every release of a product with an open hold (`human_needed`), and take the same
      contract for a T2 command that carries `reason`: journal before the command, `KIT_RESULT`, the exit judged by the
      table above (unknown or a failed verify = hold). Without `reason` a command keeps the older rule (exit 0 =
@@ -126,3 +140,24 @@ the owner saw "deploy failed" for problems no code change could fix.
    ready, a second drop or an automatic rollback is an incident: the product is held (`kit release reconcile`, root
    fix before its next tier A change) and the report's `downtime` names it. Autopilot runner releases of a tier A
    product apply the same checks (they need `deploy.reason`; the runner stops the command through `KIT_RELEASE_MARK`).
+
+9. **Critical flows after every release** (owner 12-18, after two sign-in outages released on HTTP health alone). A
+   product with sign-in or payments declares 1-3 critical user flows (sign-in, sign-up, checkout start) in
+   `release.smoke` of kit.config, plus `release.rollback` (every tier). After a release put something live (`kit
+   release run` and the runner's own release path alike) they run in a headless Chrome on the releasing machine with a
+   test account from the release env (`$VAR`; a sign-up flow deletes its account in `cleanup`). A flow failing twice
+   (fresh browser each time, screenshot kept under `<state>/smoke/<product>/`) runs `release.rollback` once with
+   `KIT_SMOKE_FAILED` and `KIT_ROLLBACK_TARGETS` (the release's targets and previous ids): exit 0 = outcome
+   `rolled_back` (exit 5, the commit is never recorded as live), otherwise a hold. A missing secret or no Chrome skips
+   the smoke (said in the report), never a rollback. Products with staging run `kit release smoke --staging` between
+   staging and production. Turnstile: with `KIT_SMOKE_KEY` in the release env and in the product's `verifyTurnstile
+   ({ smokeKey })`, the product's own widget code runs and its callback gets a signed 15-minute smoke token, checked
+   through the real siteverify call with Cloudflare's test secret; only the bot check itself is left out. Workers
+   products restore with `bun kit/core/rollout/release-workers-cli.ts rollback --worker <name>@<dir> ...`.
+   Check: `kit release plan --check` (flows need a rollback); `kit doctor` warns `release-smoke-missing`.
+
+10. **Release inputs come from the import graph.** A deployable unit's inputs are its build's real reads: the import
+    closure of its entry files (`importClosure` / `derivedInputs` in `kit/core/rollout`, Bun's resolver over workspace
+    links, type-only imports erased) mapped to workspace packages, plus config files. A hand list only adds to it.
+    The web pack names `workerEntries` next to `workerInputs` / `sharedInputs`; `kit doctor` reports
+    `release-inputs-missing` (error) when a Worker imports a workspace package its list lacks.

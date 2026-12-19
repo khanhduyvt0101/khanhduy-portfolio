@@ -211,6 +211,77 @@ runs before the first switch (in parallel), then `$KIT_READY`, then the deploys 
 `unchanged` (nothing switched), 5 `restored` only when every switched target is back AND declares `selfRestores`,
 1 otherwise (held). Test: `bun test kit/core/rollout/release-targets.test.ts`.
 
+A product that releases by itself (packages, a publish step) keeps its command and lets the Kit write the result:
+`release-targets-cli.ts wrap -- <command>` gives it `KIT_TARGETS` (one `<id>\t<previous>\t<current>\t<rollback>` line per
+target; empty current = not proven) and `KIT_NOTE`, then writes `$KIT_RESULT` and the exit (0 live/noop, 4 unchanged,
+1 held). After its deploys, `release-record-cli.ts` records the release: Watch suspect commits (`set-commits --blame`),
+`Fixes <PREFIX>-<n>` of the shipped range released + resolved in Watch, and the Hub `release` run (`kit-record`);
+best effort, one JSON line out, never fails the release. Its Watch token is the product's own release token (a write
+token of that one Watch project) read from the host's secret store with the host setting `KIT_WATCH_RELEASE_TOKEN_CMD`
+(`/etc/kit/host.env`, `{project}` = Watch project; e.g. `<store> get {project} prod WATCH_RELEASE_TOKEN`), never from
+the runner env (a read token there answers 403). `--commits-env` is only a fallback. Doctor:
+`release-record-cli.ts --check --fleet fleet.json` proves for every product that Watch accepts its token for
+set-commits without recording anything (exit 1 + the failing projects otherwise).
+
+## Product release (one artifact, N targets, staging then production)
+
+A product that ships several targets of different kinds from one commit (a server and a bot on blue/green slots, two
+static sites on Cloudflare Pages, own commands) declares them in one `release.json` and keeps no release scripts:
+
+```json
+{ "product": "acme", "state": "/var/lib/acme-release", "always": "^(bun\\.lock|package\\.json)$",
+  "artifact": { "kind": "dir", "build": "bun install --frozen-lockfile && bun scripts/build.ts", "out": "dist/acme-{commit}",
+                "check": "bun scripts/release-meta.ts check {artifact}/RELEASE all --sha {commit}" },
+  "envs": [ { "id": "staging", "noindex": true, "verify": [{ "url": "https://staging-api.acme.example/health", "field": "release" }] },
+            { "id": "prod", "ready": true, "vars": { "watchEnv": "/root/.config/watch/acme.env" } } ],
+  "targets": [
+    { "id": "api", "type": "slots", "stage": 1, "changed": "^packages/(server|core|db)/", "slots": "ops/slots.json",
+      "component": "api", "dir": "/srv/acme/{env}/releases/{commit}", "before": "<migrations of {dir} in {env}>" },
+    { "id": "website", "type": "pages", "stage": 2, "changed": "^packages/website/", "site": "{artifact}/web/website-{env}",
+      "project": { "staging": "acme-website-staging", "prod": "acme-website" } } ],
+  "backup": "<fresh production backup>", "cloudflareEnv": "/root/.config/cloudflare/env",
+  "host": { "units": "ops/systemd", "files": [{ "from": "ops/bin/acme-run", "to": "/srv/acme/bin/acme-run", "mode": "755" }],
+            "enable": ["acme-backup@prod.timer"], "retired": [] } }
+```
+
+```sh
+bun kit/core/rollout/product-release-cli.ts run release.json               # kit.config deploy.run (T2)
+bun kit/core/rollout/product-release-cli.ts backup|rollback release.json   # release.backup / release.rollback
+bun kit/core/rollout/product-release-cli.ts rollback --check release.json  # release.rollbackCheck
+bun kit/core/rollout/product-release-cli.ts plan release.json              # gate deploy:plan (offline)
+bun kit/core/rollout/product-release-cli.ts status release.json            # live id + last commit per env/target
+bun kit/core/rollout/product-release-cli.ts install [--check] release.json # host wiring from `host`
+```
+
+- **Selection per target**: each target diffs from the commit IT last went live with in the last environment
+  (`<state>/<env>.json`), not from the product-wide marker (`KIT_LAST_DEPLOYED` is the fallback for a target with no
+  record); an unknown or non-ancestor base selects it. `always` selects every target; `select` (command) adds ids.
+- **One artifact**: `dir` = the build command in a warm clean tree of the commit (`<state>/build/tree`, node_modules
+  kept), `out` moved to `<state>/artifacts/<sha>` (newest `keep`, default 3), then `check`. `image` = `docker build`
+  of `git archive <commit>` (`dockerfile`, native `platform` only, `args`, revision label), `smoke`, retained as
+  `<retain>:<image hex>` for rollbacks. `version` prints the version string (default the sha). Pages targets with a
+  per-environment `build` (writes `{out}`) also build here, before any switch.
+- **Environments in order**: freeze check (last environment only; `freeze: {tz, from: "6 18:00", to: "1 08:00",
+  override}`, the target waits for the next release, only a person lifts it), `before` hooks (each distinct filled
+  command once per environment), the targets (same `stage` = side by side), `after` hooks (warnings), `verify`
+  (status, JSON `field` = `equals` (default `{commit}`), `headers` substrings; 8 tries 2 s apart). A failure in an
+  earlier environment = exit 4, production untouched. `$KIT_READY` is touched right before the environment with
+  `ready: true` (Tier A).
+- **Kinds**: `slots` = the slots switch below (systemd: the artifact is installed once at `dir`, old release dirs
+  pruned except the live links; compose: `--image <artifact image> --release {version}`; `wrap` prefixes the switch,
+  e.g. a secrets runner; env var `watchEnv` feeds its error check). `pages` = copy of the site (`noindex`
+  environments must carry robots `Disallow: /`), its `before` hook with `{publish}` (source map upload, key files),
+  source maps removed (refused if any would go out), `wrangler pages deploy`; live id = the project's canonical
+  deployment (Cloudflare API), restore = that API's rollback. `command` = `live`/`deploy`/`restore`/`check` as in
+  `release-targets-cli.ts`.
+- **Result**: `$KIT_RESULT` with the last environment's ids. Exit 0 live/noop, 4 unchanged (artifact, earlier
+  environment, freeze-only), 5 restored (every switched target back and self-restoring: slots), 1 held.
+- **Tier A**: `rollback` puts each target of the last environment back on the id its last release replaced (state),
+  `rollback --check` proves what is live now can be restored (release dir + dry-run switch, retained image, Pages
+  deployment), `backup` runs the product's backup command.
+- Placeholders: `{commit} {sha7} {sha12} {version} {env} {artifact} {image} {dir} {out} {publish} {site} {product}
+  {state}`, every key of `vars` and of the environment's `vars`. Test: `bun test kit/core/rollout/product-release.test.ts`.
+
 ## Slots (blue/green on one host)
 
 Keep the switch in `deploy/slots.json`. Build or unpack the release first and keep the previous artifact for rollback.

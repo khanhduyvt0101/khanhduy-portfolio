@@ -66,7 +66,7 @@ export const COMMANDS: CommandSpec[] = [
   {
     name: "update",
     usage:
-      "kit update --plan | --apply-pristine | --check | --set-upstream <url|path> | --update-check off|on | --done <id> | --skip <id> --reason <text> [--to <version>] [--vendor sdk|full]",
+      "kit update --plan | --apply-pristine | --check | --set-upstream <url|path> | --update-check off|on | --done <id> | --skip <id> --reason <text> [--to <version>] [--vendor sdk|full] [--from-pin <modules>|none]",
     summary: "Plan or apply a kit update; record agent-applied or skipped changes",
     options: [
       flag("--plan", "List releases, changes and file classes without writing"),
@@ -84,6 +84,10 @@ export const COMMANDS: CommandSpec[] = [
       opt(
         "--vendor",
         "sdk: thin vendoring (runner, CLI, Kit docs and skills from the pinned revision; copies removed; gates, rollout and SDKs stay); full: undo. With --plan/--apply-pristine; at the installed commit add --to <commit>",
+      ),
+      opt(
+        "--from-pin",
+        "Thin vendoring only: these SDK modules (comma-separated, e.g. watch/js,mobile/ios) come from the pinned revision through .kit/pin, their copies are removed and @kit dependencies point at the revision's packages; none: copy them again. With --plan/--apply-pristine",
       ),
       opt("--done", "Mark a change id as applied by the agent"),
       opt("--skip", "Mark a change id as skipped"),
@@ -162,9 +166,9 @@ export const COMMANDS: CommandSpec[] = [
   {
     name: "release",
     usage:
-      "kit release plan [--job <id>] [--check [--strict]] | run [--job <id>] [--commit <sha>] [--wait <s>] [--dry-run] | reconcile [--clear <run> --live <ids>] | keys | verify <unpacked kit folder>",
+      "kit release plan [--job <id>] [--check [--strict]] | smoke [--staging] [--flow <id>] | run [--job <id>] [--commit <sha>] [--wait <s>] [--dry-run] | reconcile [--clear <run> --live <ids> [--commit <sha>]] | keys | verify <unpacked kit folder>",
     summary:
-      "The product's one release entry (standard release-contract.md rule 7): plan = what would run (level T0/T1/T2, command, proof, lock) as JSON, --check fails on a plan that cannot run (--strict: also on warnings); run = proof check, release lock, journal, the command with $KIT_RESULT (exit 0/3/4/5 count only with evidence, anything else holds the product), verify, Watch release events; reconcile = list holds, --clear one after matching the live ids. Release signatures (standard crypto.md): keys = fingerprints of the Ed25519 + ML-DSA-65 release keys pinned in this CLI (empty = releases are not checked); verify = check an unpacked download before running anything from it, with THIS CLI's keys (exit 15 not a signed release of this kit). kit update and --kit sources are checked the same way",
+      "The product's one release entry (standard release-contract.md rule 7): plan = what would run (level T0/T1/T2, command, proof, lock) as JSON, --check fails on a plan that cannot run (--strict: also on warnings); run = proof check, release lock, journal, the command with $KIT_RESULT (exit 0/3/4/5 count only with evidence, anything else holds the product), verify, the critical-flow smoke (release.smoke, rule 9: a failing flow runs release.rollback), Watch release events; smoke = the critical flows in headless Chrome now; reconcile = list holds, --clear one after matching the live ids (a split id refuses; --commit records the commit production serves). Release signatures (standard crypto.md): keys = fingerprints of the Ed25519 + ML-DSA-65 release keys pinned in this CLI (empty = releases are not checked); verify = check an unpacked download before running anything from it, with THIS CLI's keys (exit 15 not a signed release of this kit). kit update and --kit sources are checked the same way",
     options: [
       opt(
         "--job",
@@ -172,10 +176,15 @@ export const COMMANDS: CommandSpec[] = [
       ),
       flag("--check", "plan: exit 5 when the plan cannot run (command or script missing, proof app without reason)"),
       flag("--strict", "plan --check: warnings fail too (no reason on an own command, no timeoutS, no verify)"),
-      opt("--commit", "run: the commit to release (default HEAD of the repo)"),
+      opt(
+        "--commit",
+        "run: the commit to release (default HEAD of the repo); reconcile --clear: the commit production serves now (recorded as released: the next release diffs from it)",
+      ),
       opt("--wait", "run: seconds to wait for a running release of the product (default 1800)"),
       opt("--clear", "reconcile: the run id of the hold to close"),
       opt("--live", 'reconcile --clear: what is live now per target, e.g. "api=v42 website=7f3c"'),
+      flag("--staging", "smoke: run the critical flows against release.smoke.staging hosts (before production)"),
+      opt("--flow", "smoke: only this flow id"),
     ],
   },
   {

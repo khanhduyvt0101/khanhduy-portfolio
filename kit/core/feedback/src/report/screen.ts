@@ -5,7 +5,7 @@
  * on stdin; exit 0 = ok, 3 = flagged with the label on stdout, anything else = not screened). A flagged report stays
  * waiting for the job, which may only acknowledge it; the run's change then waits on its PR for the lead's review.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 
 const RULES: [string, RegExp][] = [
   [
@@ -43,7 +43,7 @@ export function screenRules(text: string): string[] {
 export function screenCommand(env: Record<string, string | undefined>): string[] | null {
   let v = env.KIT_SUPPORT_SCREEN?.trim();
   const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
-  if (!v && existsSync(file))
+  if (!v && hostFile(file))
     for (const line of readFileSync(file, "utf8").split("\n")) {
       const m = /^\s*KIT_SUPPORT_SCREEN\s*=\s*(.*?)\s*$/.exec(line);
       if (m?.[1]) v = m[1].replace(/^(["'])(.*)\1$/, "$2");
@@ -79,4 +79,14 @@ export async function screenText(
     }
   }
   return { flagged: labels.length > 0, labels, ...(unscreened && !labels.length ? { unscreened } : {}) };
+}
+
+/** The host settings file is read only when it is a regular file: a directory or an unreadable path (a test's
+ * "/nonexistent" that a stray `HOME=/nonexistent` run created) means "no host settings", never a throw. */
+function hostFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }

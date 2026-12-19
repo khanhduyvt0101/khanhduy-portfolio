@@ -10,8 +10,10 @@
  *     at a time across the fleet. Breaking any of it is an incident: the product is held until `kit release reconcile`
  *     (root fix before its next Tier A change).
  */
+
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { reachStatus } from "./reach.ts";
 
 export type Tier = "A" | "B";
 
@@ -163,12 +165,8 @@ export function startProbe(
 }
 
 async function probeOnce(url: string, ms: number): Promise<boolean> {
-  try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { "cache-control": "no-cache" } });
-    return r.status >= 200 && r.status < 300;
-  } catch {
-    return false;
-  }
+  const status = await reachStatus(url, ms);
+  return status >= 200 && status < 300;
 }
 
 /** The product's `release` block of kit.config (tier and its commands); {} when there is none. */

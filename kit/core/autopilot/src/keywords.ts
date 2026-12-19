@@ -6,7 +6,7 @@
  * the agent's work.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -339,7 +339,7 @@ export function hostSetting(name: string, env: Record<string, string | undefined
   const own = env[name]?.trim();
   if (own) return own;
   const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
-  if (!existsSync(file)) return undefined;
+  if (!hostFile(file)) return undefined;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
     if (m?.[1] === name && m[2]) return m[2].replace(/^(["'])(.*)\1$/, "$2");
@@ -677,4 +677,14 @@ export function keywordSearchBrief(rows: KeywordRow[], site?: string) {
       "none",
     ),
   };
+}
+
+/** The host settings file is read only when it is a regular file: a directory or an unreadable path (a test's
+ * "/nonexistent" that a stray `HOME=/nonexistent` run created) means "no host settings", never a throw. */
+function hostFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }
