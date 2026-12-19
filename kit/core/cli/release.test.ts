@@ -34,6 +34,7 @@ function product(deploy: string, extra = ""): string {
       'case "$STUB" in',
       `  ok) printf '{"state":"live","targets":[{"id":"web","previous":"v1","current":"v2"}]}' > "$KIT_RESULT"; exit 0;;`,
       "  silent) exit 0;;",
+      `  from) echo "$KIT_LAST_DEPLOYED" > "$KIT_REPO_DIR/from.txt"; printf '{"state":"live","targets":[{"id":"web","previous":"v1","current":"v2"}]}' > "$KIT_RESULT"; exit 0;;`,
       `  restored) printf '{"state":"restored","targets":[{"id":"web","previous":"v1","current":"v2","restored":"v1"}]}' > "$KIT_RESULT"; exit 5;;`,
       `  liar) printf '{"state":"restored","targets":[{"id":"web","previous":"v1","current":"v2"}]}' > "$KIT_RESULT"; exit 5;;`,
       `  human) printf '{"state":"human","human":["approve in the store console"]}' > "$KIT_RESULT"; exit 3;;`,
@@ -117,6 +118,52 @@ test("no evidence, a lying 5, exit 1 or a timeout hold the product until reconci
     expect(again.outcome).toBe("released");
   }
 }, 60_000);
+
+test("KIT_LAST_DEPLOYED is this release path's own last release, not a newer app release of the product", async () => {
+  const dir = product(T2);
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
+  const l = Ledger.open(state);
+  const at = Date.now();
+  l.recordReleased(
+    { run_id: "web0", product: "acme", job: "release", commit_sha: head, host: "h", target: "sh scripts/release.sh" },
+    at - 2000,
+  );
+  l.recordReleased(
+    { run_id: "app0", product: "acme", job: "app", commit_sha: "b".repeat(40), host: "h", target: "sh scripts/app.sh" },
+    at - 1000,
+  );
+  l.close();
+  const r = await runRelease({ root: dir, dryRun: false, gate: gateOk, env: { ...process.env, STUB: "from" } });
+  expect(r.outcome).toBe("released");
+  expect(readFileSync(join(dir, "from.txt"), "utf8").trim()).toBe(head);
+  const after = Ledger.open(state);
+  expect(after.getRelease(r.run_id)?.target).toBe("sh scripts/release.sh");
+  expect(after.lastDeployed("acme", "sh scripts/app.sh")).toBe("b".repeat(40));
+  after.close();
+});
+
+test("reconcile refuses a split live id; --commit records what production serves for the next diff", async () => {
+  const dir = product(T2);
+  const r = await runRelease({ root: dir, dryRun: false, gate: gateOk, env: { ...process.env, STUB: "boom" } });
+  expect(r.outcome).toBe("hold");
+  // a killed canary: traffic still divided, in any of the spellings people and tools use
+  for (const live of ["api=4206773e@10+45f8d973@90", "api=split:10%-a/90%-b", "api=a@90+b@10 web=v1", "api"])
+    expect((await reconcile({ root: dir, clear: r.run_id, live })).code).not.toBe(0);
+  expect((await reconcile({ root: dir, clear: r.run_id, live: "api=a@90+b@10" })).why).toContain("mid-rollout");
+  expect((await reconcile({ root: dir, clear: r.run_id, live: "web=v1", commit: "f".repeat(40) })).code).toBe(1);
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: dir }).stdout.toString().trim();
+  const l = Ledger.open(state);
+  expect(l.lastDeployed("acme")).toBeNull();
+  l.close();
+  // without --commit the journal's last release stays what it was (the hold's commit is not taken as live)
+  expect(await reconcile({ root: dir, clear: r.run_id, live: "web=v1", dryRun: true })).toMatchObject({ code: 0 });
+  const cleared = await reconcile({ root: dir, clear: r.run_id, live: "web=v1", commit: head.slice(0, 12) });
+  expect(cleared).toMatchObject({ code: 0, cleared: r.run_id });
+  const after = Ledger.open(state);
+  expect(after.lastDeployed("acme")).toBe(head);
+  expect(after.getRelease(r.run_id)).toMatchObject({ state: "reconciled" });
+  after.close();
+});
 
 test("an open journal row of a dead writer is a hold; the runner's lock is shared", async () => {
   const dir = product(T2);

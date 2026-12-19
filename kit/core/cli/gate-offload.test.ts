@@ -8,6 +8,7 @@ import {
   callerDeps,
   callerSteps,
   capableHere,
+  compatHasPrevious,
   notInThisJob,
   offloadEnv,
   offloadGate,
@@ -512,3 +513,21 @@ test("an offloaded gate: caller steps beside the job, the job's passes kept for 
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("a compat.json with a previous target makes kit:compat-replay a calling-machine step (the copy has no git)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kit-compat-prev-"));
+  try {
+    const f = join(dir, "compat.json");
+    writeFileSync(f, JSON.stringify({ targets: [{ name: "candidate", url: "http://x" }] }));
+    expect(compatHasPrevious(f)).toBe(false);
+    writeFileSync(
+      f,
+      JSON.stringify({ targets: [{ name: "p", url: "http://x", previous: { live: "https://a/health" } }] }),
+    );
+    expect(compatHasPrevious(f)).toBe(true);
+    writeFileSync(f, "{");
+    expect(compatHasPrevious(f)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -60,9 +60,15 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    plain full gate there re-ran a 58 min simulator lane for a server-only PR.
    Check: `git push` runs the pre-push hook; `bun test kit/core/autopilot/contract.test.ts` covers the runner.
 
-4. Every step MUST declare `inputs`, or it always runs. The kit itself (`kit/core/**`, `kit.config.ts`,
-   `.kit/packs/**`) is an input of every step, so a kit update re-runs them all (kit docs, Markdown and the
-   autopilot runner excepted: no step reads them). A gate MUST NOT be re-run to "make sure": an unchanged
+4. Every step MUST declare `inputs`, or it always runs. `kit.config.ts`, `.kit/packs/**` and the root lockfile are
+   inputs of every step; of the kit itself a step's key holds only the files it reaches (`host/gates/src/kit-reach.ts`:
+   imports, `@kit/*` packages, `kit/core/...` paths named by its files, command and package scripts, transitively;
+   data next to a reached file; a whole module on a non-literal dynamic import) plus the pin (`.kit/manifest.json`)
+   when it runs pinned code (a thin-vendoring stub, `kit-release`) or reads the manifest. A kit update re-runs only
+   the steps that read a changed file; comments, Markdown and kit docs are no read. A step that reads Kit files in a
+   way no file of it names (a path built from variables, an environment variable) MUST list them in `inputs`. A pure kit module test (`bun test kit/core/<file>`,
+   kit inputs only, no package import) proven on byte-identical module files in another product counts as passed
+   where the fleet sync sets `KIT_GATE_SHARED_PASSES`. A gate MUST NOT be re-run to "make sure": an unchanged
    tree is a cache hit (Git common directory `kit-gate/`, or `.kit/cache/gate` without Git). A gate offloaded to
    the build queue sends only the steps this machine has not proven, keeps the job's passes here (the deploy gate
    and a re-gate after a rebase reuse them) and runs its own build-queue steps beside the job.
@@ -86,10 +92,16 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    packs' skipped steps stay `incomplete`. Pack release scripts expect it and the autopilot runner calls it.
    A gate that posts its verdict (`kit/gate-full`) MUST cover the change: `passed, incomplete` and a pass with no
    step run or cached post `failure`, except a docs-only change (`DOCS_ONLY` in the CLI) posted as `docs-only`;
-   steps needing a declared-only capability (`buildq`) run on the calling machine that declares it, not in its job. Passes are local to the checkout and OS user, shared only by linked worktrees on that machine, so each host proves its own steps and the release host must have the capabilities of what it ships.
+   steps needing a declared-only capability (`buildq`) run on the calling machine that declares it, not in its job.
+   A run placed for a capability (`BUILDQ_CAPS`, the build-queue job's `--cap` list, or `KIT_GATE_REQUIRE_CAPS`)
+   that skips a step needing it fails (exit 5, `data.required`): the placement and the machine disagree. Passes are local to the checkout and OS user, shared only by linked worktrees on that machine, so each host proves its own steps and the release host must have the capabilities of what it ships.
    Why: a check that declares signing is pinned to the few hosts that can sign; a skipped native step that
    reads as green hides unchecked code.
    Check: `bun run kit gate full --json` lists skipped capabilities in `data.needs`; with `--strict` it exits 5.
+   Steps run in parallel over one `node_modules`: each step gets `KIT_GATE_STEP` (its id), and a tool that keeps an
+   on-disk cache there keys it by that id (vitest `fsModuleCachePath: node_modules/.vitest-cache/<step>`, as the web
+   pack's server template does). Why: two vitest steps sharing `.vitest-cache` failed one run with ENOENT on a file the
+   other pruned.
 
 8. Gates MUST NOT contain a lint step, a style check or a fixed sleep. Typecheck is the safety net in the
    gates; formatting and the bug-catching rules run at commit (and on edit, where a hook exists) and never block a

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import manifestSchema from "../schemas/manifest.schema.json" with { type: "json" };
 import { type Args, str } from "./args.ts";
@@ -48,12 +48,108 @@ export interface Manifest {
      * (lanes.ts LINKED_MODULES) come from the host's install of `commit`. Absent: everything vendored.
      */
     vendor?: "sdk";
+    /**
+     * Modules from the pin (thin vendoring only, from-pin.ts): no copy in the product; native code by path and the
+     * `@kit/*` packages through `.kit/pin` -> the host's install of `commit`. Absent or empty: every SDK is copied.
+     */
+    fromPin?: string[];
   };
   product: ProductInfo;
   /** Per module: the kit version it came from and the hash of each file as shipped by that version. */
   modules: Record<string, { version: string; files: Record<string, string> }>;
   platforms: Record<string, { version: string; paths: Record<string, string> }>;
-  changes: { applied: string[]; skipped: Record<string, string> };
+  /**
+   * `pending`: what the last `kit update` left for the agent (scaffold/human/optional changes, customized files,
+   * missing managed parts); absent when nothing is left. Replaces the old `.kit/update-pending.json`.
+   */
+  changes: { applied: string[]; skipped: Record<string, string>; pending?: PendingUpdate | undefined };
+}
+
+/** Work an update left for the agent (`kit update --done|--skip` closes it). */
+export interface PendingUpdate {
+  from: string;
+  to: string;
+  changes: ({ id: string; action?: string } & Record<string, unknown>)[];
+  files: ({ path: string; changes: string[] } & Record<string, unknown>)[];
+  managed: { file: string; kind: string; id: string }[];
+}
+
+/** The old pending file: read once (folded into the manifest by the next update command), never written. */
+export const LEGACY_PENDING = ".kit/update-pending.json";
+
+/**
+ * The legacy pending file: `absent` (no file), `ok` (a valid list), or `bad` (unreadable or the wrong shape: kept on
+ * disk, never folded or deleted, so the only copy survives for a human).
+ */
+export function legacyPending(
+  root: string,
+): { state: "absent" } | { state: "ok"; value: PendingUpdate } | { state: "bad"; why: string } {
+  let text: string;
+  try {
+    text = readFileSync(join(root, LEGACY_PENDING), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { state: "absent" };
+    return { state: "bad", why: (e as Error).message };
+  }
+  try {
+    const v = JSON.parse(text) as PendingUpdate;
+    const ok =
+      v &&
+      typeof v === "object" &&
+      typeof v.from === "string" &&
+      typeof v.to === "string" &&
+      Array.isArray(v.changes) &&
+      v.changes.every((c) => c && typeof c.id === "string") &&
+      Array.isArray(v.files) &&
+      v.files.every(
+        (f) =>
+          f && typeof f.path === "string" && Array.isArray(f.changes) && f.changes.every((c) => typeof c === "string"),
+      ) &&
+      Array.isArray(v.managed) &&
+      v.managed.every((m) => m && typeof m.file === "string" && typeof m.kind === "string" && typeof m.id === "string");
+    return ok
+      ? { state: "ok", value: v }
+      : { state: "bad", why: "not a pending list (from, to, changes, files, managed)" };
+  } catch (e) {
+    return { state: "bad", why: (e as Error).message };
+  }
+}
+
+/** Open work left by an update: the manifest's `changes.pending`, else a valid legacy `.kit/update-pending.json`. */
+export function pendingOf(root: string, manifest: Manifest): PendingUpdate | null {
+  if (manifest.changes.pending) return manifest.changes.pending;
+  if ("pending" in manifest.changes) return null; // closed by this run
+  const legacy = legacyPending(root);
+  return legacy.state === "ok" ? legacy.value : null;
+}
+
+/**
+ * Work still open from an earlier update merged into a new one: earlier changes not applied, skipped or listed again,
+ * earlier files and managed parts not listed again. An apply never drops unfinished work silently.
+ */
+export function mergePending(prior: PendingUpdate | null, next: PendingUpdate, closed: Set<string>): PendingUpdate {
+  if (!prior) return next;
+  const ids = new Set(next.changes.map((c) => c.id));
+  const paths = new Set(next.files.map((f) => f.path));
+  return {
+    from: prior.from,
+    to: next.to,
+    changes: [...next.changes, ...prior.changes.filter((c) => !ids.has(c.id) && !closed.has(c.id))],
+    // a file an earlier update left with no change attached stays open until `--done <path>`, even when this update
+    // lists it again under a change (`held`)
+    files: [
+      ...next.files.map((f) => {
+        const before = prior.files.find((p) => p.path === f.path);
+        if (!before) return f;
+        const open = before.changes.filter((c) => !closed.has(c) && !f.changes.includes(c));
+        const out = { ...f, changes: [...f.changes, ...open] };
+        return before.changes.length === 0 || before.held ? { ...out, held: true } : out;
+      }),
+      ...prior.files.filter((f) => !paths.has(f.path)),
+    ],
+    // the new plan's managed list is complete (every part checked): a repaired part is not carried over
+    managed: next.managed,
+  };
 }
 
 export const MANIFEST_PATH = ".kit/manifest.json";
@@ -119,6 +215,17 @@ export function saveManifest(root: string, manifest: Manifest): void {
       Object.entries(manifest.modules).map(([id, m]) => [id, { version: m.version, files: sortKeys(m.files) }]),
     ),
   );
+  // a legacy pending file not yet folded in (no `pending` key set by this run, even an undefined one) moves into the
+  // manifest before the file goes
+  const legacy = legacyPending(root);
+  if (!("pending" in manifest.changes) && legacy.state === "ok")
+    manifest.changes.pending = legacy.value; // in memory too
+  else if (legacy.state === "ok" && manifest.changes.pending) {
+    // both exist (a merge brought an old file back): keep the work of both, minus what is closed
+    const closed = new Set([...manifest.changes.applied, ...Object.keys(manifest.changes.skipped)]);
+    manifest.changes.pending = mergePending(legacy.value, manifest.changes.pending, closed);
+  }
+  const pending = manifest.changes.pending;
   writeJson(join(root, MANIFEST_PATH), {
     schema: 1,
     ...(manifest.kind ? { kind: manifest.kind } : {}),
@@ -126,8 +233,16 @@ export function saveManifest(root: string, manifest: Manifest): void {
     product: manifest.product,
     modules,
     platforms: sortKeys(manifest.platforms),
-    changes: { applied: [...manifest.changes.applied].sort(), skipped: sortKeys(manifest.changes.skipped) },
+    changes: {
+      applied: [...manifest.changes.applied].sort(),
+      skipped: sortKeys(manifest.changes.skipped),
+      ...(pending ? { pending } : {}),
+    },
   });
+  // the pending list lives in the manifest now: a valid legacy file goes with the first manifest write; a bad one stays
+  if (legacy.state === "ok") rmSync(join(root, LEGACY_PENDING), { force: true });
+  else if (legacy.state === "bad")
+    process.stderr.write(`kit: ${LEGACY_PENDING} is kept, it cannot be read as a pending list (${legacy.why})\n`);
 }
 
 export type FileState = "pristine" | "customized" | "deleted";

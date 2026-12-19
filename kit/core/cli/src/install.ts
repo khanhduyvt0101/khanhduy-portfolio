@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { copyFile, hashFile, isEmptyDir, tryReadJson, writeJson } from "./fsx.ts";
-import { type Kit, layerTemplate, loadPack, moduleFiles, type Pack, packLayers } from "./kitsource.ts";
+import { type Kit, layerTemplate, loadPack, type Pack, packLayers } from "./kitsource.ts";
 import { isLinked, packsDir, templatesDir } from "./lanes.ts";
 import type { Manifest } from "./manifest.ts";
 import { KitError } from "./result.ts";
-import { linkedFiles, moduleRunnerImports } from "./thin.ts";
+import { moduleRunnerImports, vendoredFiles } from "./thin.ts";
 import { copyTemplate, tokensFor } from "./tokens.ts";
 
 /** Copies a core module into the repo and records the hash of every file. Core files are copied byte for byte. */
@@ -22,12 +22,24 @@ export function installModule(kit: Kit, id: string, root: string, manifest: Mani
       );
   }
   // thin vendoring: a linked module installs only stubs at its entry points (the pinned revision provides the code)
-  for (const { rel, abs } of isLinked(manifest.kit.vendor, id) ? linkedFiles(kit, id) : moduleFiles(kit, id)) {
+  // every package entry point: templates installed with it may import any (kit update leaves out unused ones later)
+  for (const { rel, abs } of vendoredFiles(kit, id, manifest.kit.vendor, undefined, manifest.kit.fromPin)) {
     files[rel] = hashFile(abs) ?? "";
     if (!dryRun) copyFile(abs, join(root, rel));
   }
   manifest.modules[id] = { version: kit.version, files };
   return Object.keys(files).length;
+}
+
+/** Copies the files of an installed module's thin copy (all entry points) that are not in the repo, recorded. */
+export function restoreEntries(kit: Kit, id: string, root: string, manifest: Manifest, dryRun: boolean): void {
+  const files = manifest.modules[id]?.files;
+  if (!files) return;
+  for (const { rel, abs } of vendoredFiles(kit, id, manifest.kit.vendor, undefined, manifest.kit.fromPin)) {
+    if (files[rel] !== undefined || existsSync(join(root, rel))) continue;
+    files[rel] = hashFile(abs) ?? "";
+    if (!dryRun) copyFile(abs, join(root, rel));
+  }
 }
 
 /** The copy of pack.json a product keeps so gates and doctor work without the kit checkout. */
@@ -103,7 +115,13 @@ export function installPack(
 
   const modulesAdded: string[] = [];
   for (const moduleId of pack.requires?.modules ?? []) {
-    if (manifest.modules[moduleId]) continue;
+    if (manifest.modules[moduleId]) {
+      // thin vendoring: a module installed before may lack entry points this pack's templates import (left out as
+      // unused): every missing one comes back, files already present are never touched
+      if (manifest.kit.vendor === "sdk" && kit.modules.includes(moduleId))
+        restoreEntries(kit, moduleId, root, manifest, dryRun);
+      continue;
+    }
     installModule(kit, moduleId, root, manifest, dryRun);
     modulesAdded.push(moduleId);
   }

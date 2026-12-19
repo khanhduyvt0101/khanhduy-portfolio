@@ -9,15 +9,23 @@ type CoreDef = { props: Record<string, PropType>; required: string[] };
 const CORE = coreEvents.core as Record<string, CoreDef>;
 const WIRE = coreEvents.events as Record<string, string>;
 
+// Only native scans allow property names. Keep them out of track() and audit event membership.
+class CatalogueNames extends Set<string> {
+  readonly props = new Set<string>();
+}
+
 /** Every name a product may send: its catalogue, the core list (friendly and wire names) and the machine names. */
 export function knownNames(c: Catalogue): Set<string> {
-  return new Set([
+  const names = new CatalogueNames([
     ...Object.keys(c.events ?? {}),
     ...Object.keys(WIRE),
     ...Object.values(WIRE),
     ...coreEvents.machine,
     ...(c.machine ?? []),
   ]);
+  for (const event of [...Object.values(CORE), ...Object.values(c.events ?? {})])
+    for (const key of Object.keys(event?.props ?? {})) names.props.add(key);
+  return names;
 }
 
 const sameType = (a: PropType, b: PropType) => JSON.stringify(a) === JSON.stringify(b);
@@ -94,15 +102,55 @@ export function rawSdkImports(files: SourceFile[]): Hit[] {
   return hits;
 }
 
-/** object_action string literals in native enum files that the catalogue does not know. */
+// Look at the position of a literal, since keys and codes have the same spelling as events.
+function eventPosition(path: string, before: string, after: string): boolean {
+  if (/\b(?:track|capture|log)\s*\(\s*(?:(?:name|event|eventName)\s*[:=]\s*)?$/.test(before)) return true;
+  // The seam can also declare enums of screen IDs, error codes and other property values.
+  const declaration = before.slice(before.lastIndexOf("enum "));
+  const valueEnum = /^enum\s+(?:class\s+)?\w*(?:Screen|Code|Property|Plan|Reason)s?\b[^{}]*\{[^{}]*$/.test(declaration);
+  if (path.endsWith(".kt")) {
+    const eventEnum = /^enum\s+class\s+\w*Events?\b[^{}]*\{[^{}]*$/.test(declaration);
+    return (
+      (eventEnum && /(?:\{|,)\s*\w+\s*\(\s*$/.test(before)) ||
+      /\bconst\s+val\s+\w+\s*(?::\s*String\s*)?=\s*$/.test(before) ||
+      /\b\w*Event\s*\(\s*$/.test(before) ||
+      (!valueEnum && /\b[A-Z][A-Z0-9_]*\s*\(\s*$/.test(before)) ||
+      /^\s*->/.test(after)
+    );
+  }
+  if (path.endsWith(".py")) {
+    const assignment = /^([ \t]+)\w+\s*(?::\s*str\s*)?=\s*$/.exec(before.slice(before.lastIndexOf("\n") + 1));
+    if (!assignment) return false;
+    // The nearest enclosing block must be a class, not a method or local variable.
+    for (const line of before.split("\n").reverse()) {
+      if (/^\s*(?:#|$)/.test(line) || line.search(/\S/) >= assignment[1]!.length) continue;
+      return /^\s*class\s+/.test(line);
+    }
+    return false;
+  }
+  if (/\bcase\s+\w+\s*=\s*$/.test(before)) return !valueEnum;
+  if (!/\b(?:return\s+|case\s+[^:\n]+:\s*)$/.test(before)) return false;
+  // Stay inside the computed name getter, excluding later switches over properties or error codes.
+  const getter = before.slice(before.lastIndexOf("var "));
+  return /^var\s+(?:name|eventName)\b/.test(getter) && getter.split("{").length > getter.split("}").length;
+}
+
+/** Unknown object_action names in native declarations and literal tracking calls. */
 export function unknownNativeNames(files: SourceFile[], known: Set<string>): Hit[] {
   const hits: Hit[] = [];
-  for (const f of files.filter((x) => nativeEnumFile(x.path)))
-    for (const m of f.text.matchAll(/["']([a-z][a-z0-9_]*)["']/g)) {
-      const name = m[1] as string;
-      if (OBJECT_ACTION.test(name) && !known.has(name))
-        hits.push({ path: f.path, line: lineOf(f.text, m.index ?? 0), name });
+  for (const f of files.filter((x) => nativeEnumFile(x.path))) {
+    const source = f.text.replace(f.path.endsWith(".py") ? /#.*/g : /\/\/.*|\/\*[\s\S]*?\*\//g, (s) =>
+      s.replace(/[^\n]/g, " "),
+    );
+    for (const m of source.matchAll(/(["'])([a-z][a-z0-9_]*)\1/g)) {
+      const name = m[2] as string;
+      if (!OBJECT_ACTION.test(name) || known.has(name) || (known instanceof CatalogueNames && known.props.has(name)))
+        continue;
+      const index = m.index ?? 0;
+      if (eventPosition(f.path, source.slice(0, index), source.slice(index + m[0].length)))
+        hits.push({ path: f.path, line: lineOf(source, index), name });
     }
+  }
   return hits;
 }
 

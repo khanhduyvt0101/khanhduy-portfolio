@@ -25,6 +25,25 @@ describe("lastJson", () => {
   });
 });
 
+describe("gate() build-queue class", () => {
+  const seen = (): [Exec, Record<string, string>[]] => {
+    const envs: Record<string, string>[] = [];
+    return [async (_c, o = {}) => (envs.push(o.env ?? {}), { code: 0, stdout: OK, stderr: "" }), envs];
+  };
+  test("a change's fast/full gate is normal, the deploy gate (release qualify) urgent; the caller's env wins", async () => {
+    const [exec, envs] = seen();
+    await gate(s, exec, "/x", "full");
+    await gate(s, exec, "/x", "fast");
+    await gate(s, exec, "/x", "deploy");
+    await gate(s, exec, "/x", "full", [], { BUILDQ_CLASS: "background" });
+    expect(envs[0]).toMatchObject({ BUILDQ_URGENT: "0", BUILDQ_CLASS: "normal" });
+    expect(envs[1]).toMatchObject({ BUILDQ_URGENT: "0", BUILDQ_CLASS: "normal" });
+    expect(envs[2]?.BUILDQ_URGENT).toBe(process.env.BUILDQ_URGENT === "0" ? "0" : "1");
+    expect(envs[2]?.BUILDQ_CLASS).toBeUndefined();
+    expect(envs[3]).toMatchObject({ BUILDQ_CLASS: "background" });
+  });
+});
+
 describe("kit() and gate()", () => {
   test("status lines on stdout before the JSON do not fail a green gate", async () => {
     const out = `kit gate full: reusing the offloaded pass of this exact tree\n${OK}\n`;

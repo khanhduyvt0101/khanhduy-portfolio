@@ -209,6 +209,17 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "pending": {
+          "type": "object",
+          "required": ["from", "to", "changes", "files", "managed"],
+          "properties": {
+            "from": { "type": "string" },
+            "to": { "type": "string" },
+            "changes": { "type": "array", "items": { "type": "object", "required": ["id"] } },
+            "files": { "type": "array", "items": { "type": "object", "required": ["path", "changes"] } },
+            "managed": { "type": "array", "items": { "type": "object" } }
+          }
         }
       }
     }

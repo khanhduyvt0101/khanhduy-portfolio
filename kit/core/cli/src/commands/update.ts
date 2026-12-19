@@ -6,6 +6,17 @@ import { companyBlock } from "../company.ts";
 import { loadConfig } from "../config.ts";
 import type { Ctx } from "../ctx.ts";
 import { kitFeedback } from "../feedback.ts";
+import {
+  fromPinOf,
+  PIN_LINK,
+  pinLinkState,
+  pinnedPackages,
+  pinPathProblems,
+  pinPeers,
+  rewritePinDeps,
+  validFromPin,
+  writePinLink,
+} from "../from-pin.ts";
 import { copyFile, hashFile, normalizeJson, tryReadJson, walk, writeJson } from "../fsx.ts";
 import { isLocalUpstream } from "../git.ts";
 import { packCopyPath } from "../install.ts";
@@ -24,15 +35,34 @@ import { isLinked, LINKED_MODULES, moduleSource, packsDir } from "../lanes.ts";
 import { checkLatestRelease, kitLatestReleaseUrl, kitUpstream, updateCheckUrl, updateLine } from "../latest-release.ts";
 import { kitLicense, requireLicense } from "../license.ts";
 import { syncManaged, templateDir } from "../managed.ts";
-import { findRoot, hasLegacyKind, loadManifest, type Manifest, saveManifest } from "../manifest.ts";
+import {
+  findRoot,
+  hasLegacyKind,
+  loadManifest,
+  type Manifest,
+  mergePending,
+  type PendingUpdate,
+  pendingOf,
+  saveManifest,
+} from "../manifest.ts";
 import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
 import { compareVersions, isVersion, tagHoldsLine } from "../semver.ts";
 import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
-import { importsOf, linkedFiles, thinBlockers, thinPrepare } from "../thin.ts";
+import {
+  importsOf,
+  linkedFiles,
+  PATH_MODULE,
+  RUN_CLI,
+  relativeImportsInto,
+  thinBlockers,
+  thinPrepare,
+  trimmedRefs,
+} from "../thin.ts";
 import { kitIncludedToolKeys } from "../tools/keys.ts";
 
-const PENDING = ".kit/update-pending.json";
+/** Where the work an update leaves for the agent is recorded. */
+const PENDING = ".kit/manifest.json changes.pending";
 
 interface Pending {
   from: string;
@@ -199,7 +229,14 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
       plan.files.filter((f) => f.module === id && f.hash).map((f) => [f.path, f.hash ?? ""]),
     );
     // a linked module (thin vendoring) stays installed with no files: the pinned revision provides it
-    if (Object.keys(files).length === 0 && !isLinked(manifest.kit.vendor, id)) delete manifest.modules[id];
+    // so does a native path module a thin product's build does not name (named later, the next update copies it)
+    if (
+      Object.keys(files).length === 0 &&
+      !isLinked(manifest.kit.vendor, id) &&
+      !(manifest.kit.vendor === "sdk" && (PATH_MODULE.test(id) || id === "channels")) &&
+      !(manifest.kit.vendor === "sdk" && fromPinOf(manifest).includes(id))
+    )
+      delete manifest.modules[id];
     else manifest.modules[id] = { version: kit.version, files };
   }
   for (const change of plan.changes) {
@@ -227,6 +264,14 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
     ...(includedToolKeys ? { includedToolKeys } : {}),
     ...(telemetry ? { telemetry } : {}),
   };
+  const prior = pendingOf(root, manifest); // read before any write: unfinished work of an earlier update is kept
+  // modules from the pin: the link follows the pin, product dependencies on their packages point through it (before
+  // the manifest moves: a failure here leaves the old manifest)
+  const pinned = manifest.kit.vendor === "sdk" ? fromPinOf(manifest) : [];
+  if (pinned.length || pinLinkState(root) !== "missing") {
+    rewritePinDeps(root, pinnedPackages(kit, pinned), true, pinPeers(kit, pinned));
+    writePinLink(root, manifest.kit.commit, pinned);
+  }
   saveManifest(root, manifest);
 
   const left = plan.changes.filter((c) => c.action === "agent" || c.action === "human" || c.action === "optional");
@@ -254,10 +299,12 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
       .filter((item) => item.state === "missing" && existsSync(join(root, item.file)))
       .map(({ file, kind, id }) => ({ file, kind, id })),
   };
-  const open = pending.changes.length + pending.files.length + pending.managed.length;
-  if (open) writeJson(join(root, PENDING), pending);
-  else rmSync(join(root, PENDING), { force: true });
-  return pending;
+  const closed = new Set([...manifest.changes.applied, ...Object.keys(manifest.changes.skipped)]);
+  const all = mergePending(prior, pending as unknown as PendingUpdate, closed) as unknown as Pending;
+  const open = all.changes.length + all.files.length + all.managed.length;
+  manifest.changes.pending = open ? (all as unknown as PendingUpdate) : undefined;
+  saveManifest(root, manifest);
+  return all;
 }
 
 function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
@@ -318,15 +365,16 @@ function resolveChange(
   skip: boolean,
   reviseSkipped: boolean,
 ): Result {
-  const pending = tryReadJson<Pending>(join(root, PENDING));
+  const pending = pendingOf(root, manifest) as Pending | null;
   const change = pending?.changes.find((c) => c.id === id);
   // A merged file that no open change covers (a re-sync, or a file changed without a note) is closed by its path.
   const file = skip ? undefined : pending?.files.find((f) => f.path === id && f.changes.length === 0);
   if (pending && file) {
     pending.files = pending.files.filter((f) => f !== file);
     const open = pending.changes.length + pending.files.length + pending.managed.length;
-    if (!ctx.dryRun && open) writeJson(join(root, PENDING), pending);
-    else if (!ctx.dryRun) rmSync(join(root, PENDING), { force: true });
+    if (open) manifest.changes.pending = pending as unknown as PendingUpdate;
+    else manifest.changes.pending = undefined;
+    if (!ctx.dryRun) saveManifest(root, manifest);
     return ok({ id, recorded: "merged", remaining: pending.files.map((f) => f.path) }, `${id} closed; ${open} pending`);
   }
   if (!pending || !change) {
@@ -351,18 +399,19 @@ function resolveChange(
   if (skip) manifest.changes.skipped[id] = reason ?? "";
   else manifest.changes.applied.push(id);
   pending.changes = pending.changes.filter((c) => c.id !== id);
-  // A file leaves the list with the last change that concerned it; closing every change closes every file.
+  // A file leaves the list with the last change that concerned it; closing every change closes every file a change
+  // concerned. A file no change concerns (a customized file an earlier update left) stays until `--done <path>`.
   pending.files = pending.files.filter((file) => {
+    const had = file.changes.length > 0;
     const concerned = file.changes.includes(id);
     file.changes = file.changes.filter((c) => c !== id);
+    if (!had || (file as { held?: boolean }).held) return true;
     return pending.changes.length > 0 && !(concerned && file.changes.length === 0);
   });
   const open = pending.changes.length + pending.files.length + pending.managed.length;
-  if (!ctx.dryRun) {
-    saveManifest(root, manifest);
-    if (open) writeJson(join(root, PENDING), pending);
-    else rmSync(join(root, PENDING), { force: true });
-  }
+  if (open) manifest.changes.pending = pending as unknown as PendingUpdate;
+  else manifest.changes.pending = undefined;
+  if (!ctx.dryRun) saveManifest(root, manifest);
   const remaining = pending.changes.map((c) => c.id);
   return ok(
     { id, recorded: skip ? "skipped" : "applied", remaining },
@@ -371,7 +420,7 @@ function resolveChange(
 }
 
 /** Kit state files an older CLI may have written in another JSON layout. */
-const KIT_JSON = [".kit/manifest.json", ".kit/managed.json", PENDING];
+const KIT_JSON = [".kit/manifest.json", ".kit/managed.json"];
 /** Set on the update the CLI hands to the target kit's CLI, so that one never hands it on again. */
 const REEXEC = "KIT_UPDATE_REEXEC";
 /** The version the parent resolved for the target (a patch tag may name a later patch than the checkout's kit.json). */
@@ -488,7 +537,15 @@ export async function update(ctx: Ctx): Promise<Result> {
   const from = manifest.kit.version;
   const at: UpdateStep = { step: "fetch", startedAt: Date.now() };
   try {
-    return await planOrApply(ctx, root, manifest, wantsApply, at, vendor as "sdk" | "full" | undefined);
+    return await planOrApply(
+      ctx,
+      root,
+      manifest,
+      wantsApply,
+      at,
+      vendor as "sdk" | "full" | undefined,
+      str(ctx.args, "from-pin"),
+    );
   } catch (error) {
     if (writes)
       sendTelemetry(
@@ -538,7 +595,45 @@ const LAUNCHER = "kit/core/config/bin/kit.ts";
  * them (a local launcher or stub that stays as it is would break every stub). Out of thin (`--vendor full`): every
  * stub is still pristine, so apply restores the real files.
  */
-function thinChecks(root: string, plan: Plan, kit: Kit, wasThin: boolean, nowThin: boolean): void {
+function thinChecks(
+  root: string,
+  plan: Plan,
+  kit: Kit,
+  wasThin: boolean,
+  nowThin: boolean,
+  fromPin: readonly string[] = [],
+  wasFromPin: readonly string[] = [],
+): void {
+  // modules from the pin: a file the product keeps may not reach into one by a relative path (the copy is gone), and
+  // the link must be ours to move
+  if (nowThin && fromPin.length) {
+    const kept = plan.files.filter(
+      (f) => !fromPin.includes(f.module) && f.action !== "remove" && /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f.path),
+    );
+    const into = relativeImportsInto(
+      kept.map((f) => ({
+        rel: f.path,
+        abs: f.action === "add" || f.action === "replace" ? (f.source as string) : join(root, f.path),
+      })),
+      fromPin.map((id) => `kit/core/${id}/`),
+    );
+    if (into.length)
+      throw new KitError(
+        `--from-pin: these Kit files the product keeps import a module from the pin by a relative path; take that module from the pin too (or keep the other vendored): ${into.join(", ")}`,
+      );
+  }
+  if (fromPin.length || wasFromPin.length) {
+    const st = pinLinkState(root);
+    if (st === "not a link") throw new KitError(`${PIN_LINK} exists and is not a symlink: move it away first`);
+    // product paths into a removed copy, or through the link into a module copied again
+    const paths = pinPathProblems(root, kit, nowThin ? fromPin : [], wasFromPin);
+    if (paths.length)
+      throw new KitError(
+        `--from-pin: these product files name paths the switch removes; reach a module from the pin as .kit/pin/core/<module>/..., a copied one as kit/core/<module>/... first: ${paths.join(", ")}`,
+      );
+    // dependency rewrite checked before any write (peers of a pinned package must come from the pin too)
+    if (nowThin) rewritePinDeps(root, pinnedPackages(kit, fromPin), false, pinPeers(kit, fromPin));
+  }
   const linked = (f: { module: string; path: string }) =>
     (LINKED_MODULES as readonly string[]).includes(f.module) || f.path === LAUNCHER;
   const stays = (f: { action: string }) => f.action === "none" || f.action === "agent";
@@ -560,6 +655,13 @@ function thinChecks(root: string, plan: Plan, kit: Kit, wasThin: boolean, nowThi
         .filter((f) => f.action === "remove" || f.action === "replace" || f.action === "add")
         .map((f) => f.path),
     );
+    // files a retained module's thin copy leaves out (tests, fixtures, docs) that product files still name
+    const trimmed = plan.files.filter((f) => f.action === "remove" && !linked(f)).map((f) => f.path);
+    const named = trimmedRefs(root, trimmed);
+    if (named.length)
+      throw new KitError(
+        `--vendor sdk: these product files name Kit files the update removes (tests, fixtures, docs or unused package entry points the thin copy leaves out, or a module from the pin): import an entry point by its package name and run "kit update --apply-pristine --vendor sdk", read them from $KIT_HOME, reach a module from the pin through .kit/pin/core/..., or copy them into the product first: ${named.join(", ")}`,
+      );
     const blockers = [
       ...thinBlockers(root, entries, kitSkills).filter(
         (b) => !removed.has(b.replace(/(:\d+)?( scripts\.\S+| \(.*\))?$/, "")),
@@ -574,7 +676,7 @@ function thinChecks(root: string, plan: Plan, kit: Kit, wasThin: boolean, nowThi
     ];
     if (blockers.length)
       throw new KitError(
-        `--vendor sdk: these run or import a Kit runner/CLI file that is not an entry point stub (move them to \`bun kit/core/config/bin/kit.ts kit/core/...\` or product code first): ${blockers.join(", ")}`,
+        `--vendor sdk: these run or import a Kit runner/CLI file that is not an entry point stub (move them to \`bun kit/core/config/bin/kit.ts kit/core/...\`, store adapters to \`bun kit/core/cli/src/main.ts channel <adapter> ...\`, or product code first): ${blockers.join(", ")}`,
       );
     const kept = plan.files.filter((f) => linked(f) && (f.action === "agent" || (stays(f) && differs(f))));
     if (kept.length)
@@ -590,7 +692,16 @@ function thinChecks(root: string, plan: Plan, kit: Kit, wasThin: boolean, nowThi
         `thin vendoring needs ${LAUNCHER} after the update: restore it (git checkout -- ${LAUNCHER}) and run again`,
       );
   } else if (wasThin) {
-    const kept = plan.files.filter((f) => linked(f) && f.action === "agent");
+    // a command stub (thin.ts commandStubText) changed locally blocks its real file the same way
+    // (a stub on disk: its text says so, or it imports the launcher and calls forward(); the recorded hash cannot tell
+    // an edited stub from an edited real command)
+    const stub = (f: { path: string }) =>
+      RUN_CLI.test(f.path) &&
+      existsSync(join(root, f.path)) &&
+      /Kit thin vendoring|from\s+["'](?:\.\.?\/)+(?:kit\/)?(?:core\/)?config\/bin\/kit\.ts["'][\s\S]*\bforward\(/.test(
+        readFileSync(join(root, f.path), "utf8"),
+      );
+    const kept = plan.files.filter((f) => (linked(f) && f.action === "agent") || (stub(f) && stays(f)));
     if (kept.length)
       throw new KitError(
         `--vendor full: these stubs were changed locally and would block the real files; restore them first: ${kept.map((f) => f.path).join(", ")}`,
@@ -605,9 +716,10 @@ async function planOrApply(
   wantsApply: boolean,
   at: UpdateStep,
   vendorSwitch?: "sdk" | "full",
+  fromPinSwitch?: string,
 ): Promise<Result> {
   const writes = wantsApply && !ctx.dryRun;
-  const kit = targetKit(ctx, root, manifest, vendorSwitch !== undefined);
+  const kit = targetKit(ctx, root, manifest, vendorSwitch !== undefined || fromPinSwitch !== undefined);
   at.target = kit?.version;
   // thin vendoring (now or after this switch): the target is checked before any product write
   const thin = vendorSwitch ? vendorSwitch === "sdk" : manifest.kit.vendor === "sdk";
@@ -620,16 +732,32 @@ async function planOrApply(
   const { config } = await loadConfig(root);
   const wasThin = manifest.kit.vendor === "sdk";
   // The layout switch is staged on the manifest that plans and applies (saved by apply only, after every check).
+  const wasFromPin = manifest.kit.vendor === "sdk" ? fromPinOf(manifest) : [];
   if (kit && vendorSwitch) {
     const { vendor: _was, ...rest } = manifest.kit;
     manifest.kit = vendorSwitch === "sdk" ? { ...rest, vendor: "sdk" } : rest;
   }
+  // `--from-pin <modules|none>`: which modules come from the pin (from-pin.ts); off with full vendoring
+  if (kit && fromPinSwitch !== undefined) {
+    if (manifest.kit.vendor !== "sdk") throw new KitError("--from-pin needs thin vendoring (kit.vendor sdk)");
+    const ids =
+      fromPinSwitch === "none" ? [] : validFromPin(kit, fromPinSwitch.split(","), Object.keys(manifest.modules));
+    const { fromPin: _was, ...rest } = manifest.kit;
+    manifest.kit = ids.length ? { ...rest, fromPin: ids } : rest;
+  }
+  if (manifest.kit.vendor !== "sdk" && manifest.kit.fromPin) {
+    const { fromPin: _was, ...rest } = manifest.kit;
+    manifest.kit = rest;
+  }
+  // the selection holds for every target (a later Kit may make a module impossible to take from the pin)
+  if (kit && fromPinSwitch === undefined && fromPinOf(manifest).length)
+    validFromPin(kit, fromPinOf(manifest), Object.keys(manifest.modules));
   const plan = kit ? buildPlan(root, manifest, kit, config.update?.replacedPlatforms) : null;
   const applying =
     kit !== null && plan !== null && writes && !(plan.changes.some((c) => c.action === "human") && !ctx.yes);
   // every thin-vendoring check runs before the first product write (the company block included)
   if (applying && (wasThin || manifest.kit.vendor === "sdk"))
-    thinChecks(root, plan, kit, wasThin, manifest.kit.vendor === "sdk");
+    thinChecks(root, plan, kit, wasThin, manifest.kit.vendor === "sdk", fromPinOf(manifest), wasFromPin);
   // The company block comes from the platform repo, so it is refreshed even when the kit itself is up to date.
   const company = companyBlock(root, config, writes);
   const withCompany = (result: Result): Result => ({

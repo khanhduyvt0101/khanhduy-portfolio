@@ -61,6 +61,8 @@ packs/<id>/
 3. Write `template/<key>/`: the smallest app that builds, starts, reports one error and one event to
    watch, shows the feedback entry point and makes one guarded call if it has paid calls. Use the one-line
    kit init from the module README; do not write a wrapper. Tokens also work in file and directory names.
+   npm packages in the template: `bun scripts/seed-lock.ts <id>` writes `packs/<id>/seed.lock` (a new product's
+   first install from known-good versions); rerun it after any template dependency change.
 4. Put the tests into the gates as `docs/standards/gates.md` and `docs/standards/testing.md` define them:
    - `full` holds exactly one smoke test (app launches, main screen or health). `deploy` holds no tests.
    - Build once: one step produces the artifact; test steps never rebuild.

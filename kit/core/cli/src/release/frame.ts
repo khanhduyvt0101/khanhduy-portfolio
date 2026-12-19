@@ -6,9 +6,11 @@
  * else = hold), Watch `release.start` / `release.end` events and `reconcile` to clear a hold.
  *
  * Levels: T0 = the pack's release (`deploy: true`), T1 = the pack's release with typed options (`release.with`), T2 =
- * the product's own command (`deploy.run` + `verify` + `reason`). Kit never promotes, canaries or rolls back on top of
- * the command: the command owns its switch and its restore; an unknown outcome is held for a person.
+ * the product's own command (`deploy.run` + `verify` + `reason`). Kit never promotes or canaries on top of the command:
+ * the command owns its switch and its restore; an unknown outcome is held for a person. One exception (rule 9): the
+ * critical-flow smoke (`release.smoke`) runs after a release went live, and a failing flow runs `release.rollback`.
  */
+
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +21,9 @@ import { productEnv, productKitCommand, releaseUrgency, runningPin } from "../..
 import { commandNeeds } from "../commands/doctor-release.ts";
 import { CLI_MAIN } from "../forge/open.ts";
 import { type ProofParts, proofDiff, proofKey, proofParts, treeHash } from "../proof.ts";
+import { reachStatus } from "./reach.ts";
 import { cleanResult, judge, MAX_RESULT_BYTES, parseResult, type ReleaseResult, type Verdict } from "./result.ts";
+import { type SmokeConfig, smokeAfterRelease, smokeErrors } from "./smoke.ts";
 import { startProbe, type Tier, type TierConfig, takeTierALock, tierBreaches, tierErrors, tierOf } from "./tier.ts";
 
 type Autopilot = {
@@ -67,11 +71,13 @@ export interface ReleasePlan {
   /** Production downtime tier (tier.ts): A = real users (60 s cap, ready-before-drop, probe + auto-rollback). */
   tier: Tier;
   tierCommands: { backup: string; rollback: string; rollbackCheck: string } | null;
+  /** Critical flows driven in a browser after the release (release.smoke, rule 9); a failure runs `rollback`. */
+  smoke: string[];
   errors: string[];
   warnings: string[];
 }
 
-const FRAME_STAGES = ["plan", "proof", "lock", "journal", "release", "verify", "close"];
+const FRAME_STAGES = ["plan", "proof", "lock", "journal", "release", "verify", "smoke", "close"];
 const PACK_OPS = ["build", "verify", "stage", "promote", "observe", "rollback"];
 
 /** The job `kit release` uses: `--job`, else the job named `release`, else the first job that deploys. */
@@ -85,7 +91,9 @@ const ownRun = (job: Job) => (typeof job.deploy === "object" && job.deploy && "r
 /** The plan: what `kit release` would run and with which rules. Pure apart from reading the repo for scripts. */
 export function planRelease(
   s: Settings,
-  rawRelease: ({ with?: Record<string, string | number | boolean>; discord?: unknown } & TierConfig) | undefined,
+  rawRelease:
+    | ({ with?: Record<string, string | number | boolean>; discord?: unknown; smoke?: SmokeConfig } & TierConfig)
+    | undefined,
   jobId?: string,
 ): ReleasePlan {
   const errors: string[] = [];
@@ -106,6 +114,7 @@ export function planRelease(
     product: s.product,
     tier,
     tierCommands,
+    smoke: (rawRelease?.smoke?.flows ?? []).map((f) => f.id),
     stages: FRAME_STAGES,
     lock,
     journal,
@@ -156,6 +165,7 @@ export function planRelease(
   } else warnings.push("pack release (T0/T1) writes no $KIT_RESULT yet: its outcome counts as unknown (hold)");
   if (!job.verify) warnings.push(`job ${job.id}: no verify (url or run) after the release`);
   errors.push(...tierErrors(tier, rawRelease, job.verify?.url));
+  errors.push(...smokeErrors(rawRelease?.smoke, rawRelease?.rollback));
   // Every deploying job releases the same product: two different commands mean two release paths.
   const others = s.jobs
     .filter((j) => j.id !== job.id && j.deploy)
@@ -287,10 +297,8 @@ function runCommand(
 
 async function healthy(url: string, timeoutS: number): Promise<boolean> {
   for (const end = Date.now() + timeoutS * 1000; ; ) {
-    const status = await fetch(url, { signal: AbortSignal.timeout(10_000) }).then(
-      (r) => r.status,
-      () => 0,
-    );
+    // a brand-new host name may still be NXDOMAIN in the local resolver's cache: reachStatus falls back to public DoH
+    const status = await reachStatus(url, 10_000);
     if (status >= 200 && status < 300) return true;
     if (Date.now() >= end) return false;
     await Bun.sleep(3000);
@@ -308,6 +316,8 @@ export interface RunOptions {
   env?: Record<string, string | undefined>;
   /** Runs the complete full gate when the proof is missing (tests replace it). */
   gate?: (root: string) => Promise<boolean>;
+  /** The critical-flow runner (tests replace it; default: headless Chrome, smoke.ts). */
+  smoke?: typeof import("./smoke.ts").runSmoke;
 }
 
 export interface RunReport {
@@ -337,7 +347,8 @@ const gitOut = (root: string, args: string[]) => {
 const defaultGate = async (root: string) => {
   const r = Bun.spawnSync(["bun", CLI_MAIN, "gate", "full", "--no-status"], {
     cwd: root,
-    env: { ...process.env, KIT_GATE_REQUIRE_COMPLETE: "1" },
+    // the release's qualifying gate: its build-queue jobs are urgent like the release command (users wait on it)
+    env: { ...process.env, KIT_GATE_REQUIRE_COMPLETE: "1", ...releaseUrgency() },
     stdio: ["ignore", "inherit", "inherit"],
   });
   return r.exitCode === 0;
@@ -359,9 +370,10 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
   const ap = await autopilot();
   const s = await ap.config.loadSettings(o.root);
   const raw = (await import(join(o.root, "kit.config.ts")).catch(() => ({ default: {} }))) as {
-    default?: { release?: { with?: Record<string, string | number | boolean> } & TierConfig };
+    default?: { release?: { with?: Record<string, string | number | boolean>; smoke?: SmokeConfig } & TierConfig };
   };
-  const plan = planRelease(s, raw.default?.release, o.job);
+  const rel = raw.default?.release;
+  const plan = planRelease(s, rel, o.job);
   const phases: Record<string, number> = {};
   const lap = (name: string, since: number) => {
     phases[name] = Math.round((performance.now() - since) / 10) / 100;
@@ -373,7 +385,8 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
   const eventRun = env.KIT_RUN_ID?.trim() || runId;
   const report = (code: number, outcome: string, why: string, extra: Partial<RunReport> = {}): RunReport => {
     phases.total = Math.round((performance.now() - t0) / 10) / 100;
-    const busy = (phases.gate ?? 0) + (phases.command ?? 0) + (phases.verify ?? 0) + (phases.lock_wait ?? 0);
+    const busy =
+      (phases.gate ?? 0) + (phases.command ?? 0) + (phases.verify ?? 0) + (phases.smoke ?? 0) + (phases.lock_wait ?? 0);
     phases.frame = Math.round((phases.total - busy) * 100) / 100;
     return {
       code,
@@ -486,6 +499,8 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
         lap("tier_checks", tc);
       }
       const tj = performance.now();
+      // this release path's own last-deployed marker (an app release's commit is not what the web release put live)
+      const target = ap.ledger.releaseTarget(releaseJob(s, plan.job)?.deploy);
       if (
         !l.openRelease({
           run_id: runId,
@@ -497,10 +512,11 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
           host: s.host,
           pid: process.pid,
           opened_at: Date.now(),
+          target,
         })
       )
         return report(3, "journal", `journal row ${runId} exists: run again`, { proof });
-      const lastDeployed = l.lastDeployed(s.product);
+      const lastDeployed = l.lastDeployed(s.product, target);
       queueEvent(ap, l, s, eventRun, runId, "release.start", {
         level: plan.level,
         commit,
@@ -589,6 +605,31 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
         // The command switched traffic and owns its restore: Kit never rolls back a second time; a person decides.
         if (!ok) verdict = { counted: false, outcome: "unknown", why: "verify failed after the release went live" };
       }
+      // Rule 9: the critical flows in a real browser; a failing flow puts the previous version back at once.
+      let smokeWhy = "";
+      if (verdict.counted && verdict.outcome === "released" && plan.smoke.length) {
+        const ts = performance.now();
+        const sm = await smokeAfterRelease(rel, {
+          env: facts,
+          evidenceDir: join(s.stateDir, "smoke", s.product),
+          targets: result?.targets ?? [],
+          runRollback: async (cmd, extra) => (await runCommand(cmd, o.root, { ...facts, ...extra }, 900)).code,
+          log: (line) => console.error(line),
+          ...(o.smoke ? { run: o.smoke } : {}),
+        });
+        lap("smoke", ts);
+        smokeWhy = sm.why;
+        if (sm.restored) {
+          verdict = { counted: true, outcome: "rolled_back", why: "" };
+          // release.rollback exited 0 after checking the live ids: every target is back on its previous id
+          if (result)
+            result = {
+              ...result,
+              state: "restored",
+              targets: (result.targets ?? []).map((t) => ({ ...t, restored: t.previous ?? null })),
+            };
+        } else if (sm.failed) verdict = { counted: false, outcome: "unknown", why: sm.why };
+      }
       const hold = !verdict.counted;
       const code = hold ? 1 : (EXIT_OF[verdict.outcome] ?? 0);
       l.closeRelease(runId, hold ? "hold" : "closed", {
@@ -597,7 +638,7 @@ export async function runRelease(o: RunOptions): Promise<RunReport> {
         detail: hold ? `hold: ${verdict.why}` : verdict.outcome,
         result: result ? JSON.stringify(result) : "",
       });
-      out = report(code, hold ? "hold" : verdict.outcome, hold ? verdict.why : "", {
+      out = report(code, hold ? "hold" : verdict.outcome, hold ? verdict.why : smokeWhy, {
         hold,
         proof,
         verdict,
@@ -719,11 +760,35 @@ export interface ReconcileOptions {
   dryRun?: boolean;
   clear?: string;
   live?: string;
+  /** The commit production serves now (after the lookup): recorded as released, so the next release diffs from it. */
+  commit?: string;
+}
+
+/**
+ * Problems of a `--live` value (pure): every entry is `<target>=<id>`, one id per target. A split id (a canary
+ * `a@90+b@10`, `10%`, `split:...`) means traffic is still divided between two versions: the person restores or
+ * finishes it first, a hold is never cleared over it.
+ */
+export function liveProblems(live: string): string[] {
+  const problems: string[] = [];
+  for (const entry of live.trim().split(/\s+/).filter(Boolean)) {
+    const at = entry.indexOf("=");
+    const target = at > 0 ? entry.slice(0, at) : "";
+    const id = at > 0 ? entry.slice(at + 1) : "";
+    if (!target || !id) problems.push(`"${entry}" is not <target>=<id>`);
+    else if (/%|^split\b|@\d{1,3}\+|\+[^+]+@\d{1,3}$/i.test(id))
+      problems.push(
+        `${target} is mid-rollout (${id}): send all its traffic to one version (finish or restore it), then clear`,
+      );
+  }
+  return problems;
 }
 
 /**
  * `kit release reconcile`: list the holds with what to look up per target; `--clear <run> --live "<ids>"` closes one
  * after a person matched the live state. Clearing takes the release lock first: the old writer is proven stopped.
+ * A split live id refuses (exit 3). `--commit <sha>` records the commit production serves as released (the next
+ * release diffs from it); without it the journal's last release stays what it was.
  */
 export async function reconcile(o: ReconcileOptions): Promise<{
   code: number;
@@ -757,6 +822,15 @@ export async function reconcile(o: ReconcileOptions): Promise<{
       return { code: 0, why: `${o.clear} is already ${row.state}`, holds, cleared: null };
     if (!o.live?.trim())
       return { code: 1, why: '--live "<target>=<id> ..." is required: what is live now', holds, cleared: null };
+    const problems = liveProblems(o.live);
+    if (problems.length) return { code: 3, why: problems.join("; "), holds, cleared: null };
+    // --commit: what production serves, as a full sha of this repo (the next release's diff starts there)
+    let commit: string | null = null;
+    if (o.commit?.trim()) {
+      commit = gitOut(o.root, ["rev-parse", "--verify", "--quiet", `${o.commit.trim()}^{commit}`]);
+      if (!commit || !/^[0-9a-f]{40}$/.test(commit))
+        return { code: 1, why: `--commit ${o.commit.trim()} is not a commit of this repository`, holds, cleared: null };
+    }
     if (writing(row, s.host) || (row.cmd_pid !== null && row.host === s.host && groupAlive(row.cmd_pid)))
       return {
         code: 3,
@@ -765,15 +839,30 @@ export async function reconcile(o: ReconcileOptions): Promise<{
         cleared: null,
       };
     if (o.dryRun)
-      return { code: 0, why: `dry run: would clear ${o.clear} (live ${o.live.trim()})`, holds, cleared: null };
+      return {
+        code: 0,
+        why: `dry run: would clear ${o.clear} (live ${o.live.trim()}${commit ? `, released ${commit.slice(0, 12)}` : ""})`,
+        holds,
+        cleared: null,
+      };
     const unlock = await ap.trigger.acquireReleaseLock(s, 0, 3 * 3600_000);
     if (!unlock) return { code: 75, why: "a release holds the lock: try again after it", holds, cleared: null };
     try {
       ledger.closeRelease(o.clear, "reconciled", {
         exit_code: null,
         outcome: "reconciled",
-        detail: `${row.detail} | reconciled: live ${o.live.trim()}`.slice(0, 2000),
+        detail: `${row.detail} | reconciled: live ${o.live.trim()}${commit ? ` at ${commit}` : ""}`.slice(0, 2000),
       });
+      // A reconciled row never says what is live by itself (the hold's commit may not be): only --commit does.
+      if (commit)
+        ledger.recordReleased({
+          run_id: `${o.clear}.live`,
+          product: s.product,
+          job: row.job,
+          commit_sha: commit,
+          host: s.host,
+          target: row.target ?? "",
+        });
     } finally {
       unlock();
     }

@@ -62,6 +62,19 @@ describe.skipIf(process.platform === "win32")("from-main-checkout.sh", () => {
     expect(readFileSync(join(main, "released.txt"), "utf8").trim()).toBe(`${main} ${before} v2`);
   });
 
+  test("a checkout another run already fast-forwarded past the commit: diffs from the commit's parent, not HEAD", () => {
+    const { main, run, merged } = setup("ahead");
+    const before = git(main, "rev-parse", "HEAD");
+    // an earlier run (another job, a refusal) fast-forwarded the checkout and shipped nothing
+    git(main, "fetch", "-q", "origin");
+    git(main, "merge", "-q", "--ff-only", "origin/main");
+    expect(release(run, merged).status).toBe(0);
+    expect(readFileSync(join(main, "released.txt"), "utf8").trim()).toBe(`${main} ${before} v2`);
+    // a known release on HEAD still wins
+    expect(release(run, merged, { KIT_LAST_DEPLOYED: merged }).status).toBe(0);
+    expect(readFileSync(join(main, "released.txt"), "utf8").trim()).toBe(`${main} ${merged} v2`);
+  });
+
   test("refuses a dirty main checkout (3) and a merge commit that is not on origin/main (4)", () => {
     const dirty = setup("dirty");
     writeFileSync(join(dirty.main, "app.txt"), "local\n");

@@ -1,4 +1,4 @@
-import { kitCommandPath } from "../../gates/src/pin.ts";
+import { gateClass, kitCommandPath } from "../../gates/src/pin.ts";
 import { briefingText, trustedRun } from "./trust/briefing.ts";
 import { briefingIssueIds } from "./trust/issue-scope.ts";
 import type { Exec, Settings } from "./types.ts";
@@ -160,7 +160,8 @@ export async function gate(
   const affected = name === "full" && opts.base ? ` --affected --base ${shellQuote(opts.base)}` : "";
   const args = name === "deploy" ? `gate deploy --strict${scope}` : `gate ${name}${affected}`;
   const timeoutS = opts.timeoutS ?? KIT_COMMAND_TIMEOUT_S;
-  const r = await kit(s, exec, cwd, args, timeoutS, env);
+  // the build-queue class of its jobs: deploy (release qualify) urgent, a change's gate normal; the caller's env wins
+  const r = await kit(s, exec, cwd, args, timeoutS, { ...gateClass(name), ...env });
   if (r.code === 0 && r.status !== "error") return { ok: true, needsHuman: false, reason: "", failure: "" };
   // Stopped by the run's budget (exec timeout, no verdict): usually remote steps still waiting in a build queue. Not
   // a failed check: no fix round, the runner parks the change instead (`gate_queue`).

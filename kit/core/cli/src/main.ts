@@ -14,6 +14,9 @@ dropGitHookEnv();
 // A pinned dispatch (KIT_PIN) runs only as that Kit revision: anything else exits 78 before doing anything.
 (await import("../../gates/src/pin.ts")).assertPin(import.meta.dir);
 
+// `kit channel <adapter> [args]`: the adapter's own argv, output and exit code (no CLI result envelope)
+if (process.argv[2] === "channel") (await import("./channel.ts")).runChannel(process.argv.slice(3));
+
 const argv = process.argv.slice(2);
 const json = argv.includes("--json") && (!argv.includes("--") || argv.indexOf("--json") < argv.indexOf("--"));
 const result = await run(argv, json);

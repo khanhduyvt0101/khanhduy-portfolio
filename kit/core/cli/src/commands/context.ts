@@ -5,9 +5,8 @@ import { spawnShell } from "../../../gates/src/index.ts";
 import { str } from "../args.ts";
 import { loadConfig } from "../config.ts";
 import type { Ctx } from "../ctx.ts";
-import { tryReadJson } from "../fsx.ts";
 import { git } from "../git.ts";
-import { drift, findRoot, loadManifest, type Manifest } from "../manifest.ts";
+import { drift, findRoot, loadManifest, type Manifest, pendingOf } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
 import { researchBrief, type SearchRow } from "./context-research.ts";
 
@@ -269,7 +268,7 @@ const kitProvider: Provider = {
   channel: "repo",
   async run({ root, manifest }) {
     const modules = Object.values(drift(root, manifest));
-    const pending = tryReadJson<{ changes: { id: string }[] }>(join(root, ".kit", "update-pending.json"));
+    const pending = pendingOf(root, manifest);
     return {
       version: manifest.kit.version,
       platforms: Object.keys(manifest.platforms).sort(),

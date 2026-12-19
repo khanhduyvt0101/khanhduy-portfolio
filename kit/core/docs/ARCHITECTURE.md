@@ -43,7 +43,6 @@ timers. What was really run and what was not: `STATUS.md`.
   .kit/customizations.md why this repo differs from the kit (one line per deviation)
   .kit/managed.json      text blocks and JSON keys the kit rewrites on update; `skip`: `<file>:<id>` it must not
   .kit/packs/<id>/pack.json  copy of each installed pack contract, so gates and doctor work offline
-  .kit/update-pending.json   what an update left for the agent; gone when every change is closed
   .kit/cache/  .kit/deploys/   git-ignored: gate cache, logs, upstream checkouts, `source`; pack deploy records
   kit/core/              core modules and docs/ (standards, GOALS, STACK); out of the search path (.rgignore)
   packages/<name>/  .agents/skills/  .claude/settings.json   product code; kit skills; optional hooks of one tool
@@ -90,8 +89,34 @@ modules in `LINKED_MODULES` (`host/cli/src/lanes.ts`: autopilot, cli, docs, skil
 manifest entries stay with no files. The product's pinned revision on the host (`kit-release install --repo .`,
 `/opt/kit/releases/<sha>`) provides them: Kit files run through `bun kit/core/config/bin/kit.ts kit/core/<module>/<file>`
 (`kit-release exec --kit-path`, exit 78 when the pin is not installed, never another revision), the runner through
-`kit-fleet` (`runner: "pinned"` required), Kit docs and skills are read under `$KIT_HOME` (exported to agent sessions).
-No symlinks. `gates`, `rollout` and every SDK stay vendored.
+`kit-fleet` (`runner: "pinned"` required), Kit docs and skills are read under `$KIT_HOME` (exported to agent sessions). Store channel adapters run through the pinned CLI: `kit channel <adapter> [args]`
+(`bun kit/core/cli/src/main.ts channel app-store publish ...`), never by a `kit/packs/channels` path. A thin copy keeps a stub at every module command (`kit/core/rollout/*-cli.ts`)
+and channel adapter it leaves out: the stub runs the pinned revision (the rollout file, or `kit channel <id>`), so any path
+still runs; importing a stub throws (a product that imports a command names its path, which keeps the real file).
+Channel library files (`kit/packs/channels/common.ts`, `sparkle/feed.ts`) and rollout's `src/` always stay.
+No symlinks. `gates`, `rollout` and the SDKs stay vendored, trimmed: no Kit tests, fixtures or docs, no package entry
+point nothing imports, and a native module reached only by path (`feedback-native/*`, `watch/swift|kotlin|jvm|python`,
+`mobile/ios|android`) only when a product file names `kit/core/<module>` (its manifest entry stays; naming it and
+`kit update --apply-pristine --vendor sdk` copies it). A module's contract test runs from the pin (gate step `bun test
+kit/core/<module>/contract.test.ts` -> `kit/core/config/bin/contract.ts`, which first refuses when the product's copy of
+any file the test loads differs from the pin) unless it needs installed dependencies; a module with its own gate steps
+(an installable service) keeps its whole copy.
+
+Modules from the pin (opt-in on top of thin vendoring: `kit update --apply-pristine --from-pin watch/js,mobile/ios,...`,
+`kit.fromPin` in the manifest; `host/cli/src/from-pin.ts`): the product keeps no copy of those SDK modules at all. One
+committed symlink `.kit/pin` -> `/opt/kit/releases/<kit.commit>` (the one exception to "no symlinks"; `kit update`
+moves it with the pin, doctor `pin-link` fails when it differs) is the only way in: native code by path (XcodeGen
+`path: ../../.kit/pin/core/mobile/ios`; Gradle needs a writable project directory, so the product's build script keeps a
+copy of the pinned Gradle projects per revision on the build host and `projectDir` points there; the release is
+read-only), JavaScript as an installable package. `kit-release install` builds those for every
+revision (`host/host-tools/kit-release/packages.ts` -> `<release>/packages/@kit/<name>`: the package's own files plus
+what they import by relative path, at their tree paths, so imports between Kit modules keep working) and the update
+points the product's `@kit/*` dependencies at them (`"file:<to root>/.kit/pin/packages/@kit/watch"`); the package
+manager copies the package into `node_modules`. Every host that installs or builds the product needs the revision at
+`/opt/kit/releases` (build machines get it from `kit-release peers`). A pack's contract test of such a module runs in
+place (`bun test --preserve-symlinks ./.kit/pin/core/<module>/contract.test.ts`); gate reach keys every step that
+reads through the link or imports a `@kit/*` package the tree has no copy of by the manifest (the pin). Not
+allowed: config, gates, rollout, channels, the linked modules and installable services.
 
 ## 4. Module classes
 

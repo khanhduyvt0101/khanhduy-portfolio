@@ -14,9 +14,9 @@
 #      set by the runner) is not on it;
 #   5. runs `bun install --frozen-lockfile` when bun.lock or a package.json moved;
 #   6. exports KIT_RELEASE_FROM = what is live: $KIT_LAST_DEPLOYED (the last released commit from the runner ledger /
-#      `kit release` journal) when it is on HEAD, else the checkout's commit before the fast-forward (an earlier run may
-#      have fast-forwarded the checkout and shipped nothing: diffing from there deploys nothing); then execs the
-#      command there. Its exit code is the result.
+#      `kit release` journal) when it is on HEAD, else the older of the checkout's commit before the fast-forward and
+#      $KIT_COMMIT's parent (an earlier run may have fast-forwarded the checkout and shipped nothing: diffing from there
+#      deploys nothing); then execs the command there. Its exit code is the result.
 # Under `kit release` ($KIT_RESULT set) every refusal above exits 4 with an `unchanged` result (release-contract rule 7).
 # Env: KIT_COMMIT (required), KIT_MAIN_BRANCH (default main), HEAVY (optional command prefix for installs and the command,
 # e.g. `heavy build`).
@@ -67,12 +67,18 @@ git merge-base --is-ancestor "$KIT_COMMIT" HEAD || refuse 4 "merge commit $KIT_C
 if ! git diff --quiet "$OLD" HEAD -- bun.lock package.json 'packages/*/package.json' 2>/dev/null; then
   ${HEAVY:-} bun install --frozen-lockfile >/dev/null
 fi
+# Without a known release the checkout's previous HEAD is only a guess: another job (an app release, a run that
+# refused) may already have fast-forwarded it past KIT_COMMIT, and diffing from there deploys nothing. Never start
+# after the parent of the commit being released: FROM = merge-base(previous HEAD, KIT_COMMIT^).
 FROM="$OLD"
+if PARENT="$(git rev-parse -q --verify "$KIT_COMMIT^1" 2>/dev/null)"; then
+  FROM="$(git merge-base "$OLD" "$PARENT" 2>/dev/null || echo "$PARENT")"
+fi
 if [ -n "${KIT_LAST_DEPLOYED:-}" ]; then
   if git merge-base --is-ancestor "$KIT_LAST_DEPLOYED" HEAD 2>/dev/null; then
     FROM="$(git rev-parse "$KIT_LAST_DEPLOYED")"
   else
-    say "last deployed $KIT_LAST_DEPLOYED is not on HEAD: diffing from the checkout's previous HEAD"
+    say "last deployed $KIT_LAST_DEPLOYED is not on HEAD: diffing from $(git rev-parse --short "$FROM")"
   fi
 fi
 say "$MAIN at $(git rev-parse --short HEAD) (was $(git rev-parse --short "$OLD"), live $(git rev-parse --short "$FROM"))"

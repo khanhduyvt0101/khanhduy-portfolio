@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readText, tryReadJson, writeJson, writeText } from "./fsx.ts";
 import type { Kit } from "./kitsource.ts";
@@ -16,8 +17,10 @@ import { applyTokens, tokensFor } from "./tokens.ts";
  *   the product.
  * - Seeds: files copied from the template only when the repo has none (e.g. `bunfig.toml`, `renovate.json`); the repo
  *   owns them afterwards.
- * - JSON defaults: dotted key paths set only when the repo's file lacks them (e.g. `trustedDependencies`: an empty
- *   list is written once, the product's own list is never replaced).
+ * - JSON defaults: dotted key paths set only when the repo's file lacks them; the product's own value is never replaced.
+ *   `trustedDependencies` is derived, not copied: the installed packages whose lifecycle scripts bun runs today
+ *   (bun's built-in trust list), so writing the key never stops a script the product relies on (a native addon's
+ *   build). Without an install (no node_modules) the key is left out and reported `missing`.
  *
  * The list of managed files lives in `host/templates/<kind>/.kit/managed.json`; the content comes from the template file
  * at the same path.
@@ -163,9 +166,17 @@ export function syncManaged(kit: Kit, root: string, manifest: Manifest, write: b
     let dirty = false;
     for (const key of keys) {
       const path = key.split(".");
-      const wanted = getPath(source, path);
+      let wanted = getPath(source, path);
       if (wanted === undefined || skip.has(`${file}:${key}`)) continue;
       const present = getPath(target, path) !== undefined;
+      if (!present && file === "package.json" && key === "trustedDependencies") {
+        const trusted = trustedToday(root);
+        if (trusted === null) {
+          items.push({ file, kind: "key", id: key, state: "missing" });
+          continue;
+        }
+        wanted = trusted;
+      }
       items.push({ file, kind: "key", id: key, state: present ? "unchanged" : "updated" });
       if (present) continue;
       setPath(target, path, wanted);
@@ -174,4 +185,69 @@ export function syncManaged(kit: Kit, root: string, manifest: Manifest, write: b
     if (write && dirty) writeJson(join(root, file), target);
   }
   return items;
+}
+
+const LIFECYCLE = ["preinstall", "install", "postinstall", "prepare"];
+
+/** Installed packages (node_modules, nested too) that declare a lifecycle script, by package name. */
+export function withScripts(root: string): Set<string> {
+  const names = new Set<string>();
+  const walk = (dir: string, depth: number) => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.startsWith(".")) continue;
+      const pkgs = entry.startsWith("@") ? readdirSafe(join(dir, entry)).map((n) => join(entry, n)) : [entry];
+      for (const name of pkgs) {
+        const pkg = tryReadJson<{ name?: string; scripts?: Record<string, string> }>(join(dir, name, "package.json"));
+        if (pkg && LIFECYCLE.some((s) => pkg.scripts?.[s])) names.add(pkg.name ?? name);
+        if (depth < 4) walk(join(dir, name, "node_modules"), depth + 1);
+      }
+    }
+  };
+  walk(join(root, "node_modules"), 0);
+  return names;
+}
+
+function readdirSafe(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** Names from `bun pm untrusted` output (`./node_modules/a/node_modules/@s/b @1.2.3`). Pure. */
+export function untrustedNames(out: string): Set<string> {
+  const names = new Set<string>();
+  for (const line of out.split("\n")) {
+    const m = /node_modules\/((?:@[^/\s]+\/)?[^/\s@]+)\s+@/.exec(line.trim());
+    if (m?.[1]) names.add(m[1]);
+  }
+  return names;
+}
+
+/**
+ * What a new `trustedDependencies` list must hold so bun keeps running every lifecycle script it runs today: the
+ * installed packages with a script minus the ones `bun pm untrusted` reports as blocked. null = cannot tell (no
+ * node_modules, or bun failed): the caller writes nothing. `run` is injectable for tests.
+ */
+export function trustedToday(
+  root: string,
+  run: (root: string) => string | null = (r) => {
+    const p = spawnSync("bun", ["pm", "untrusted"], { cwd: r, encoding: "utf8", timeout: 60_000 });
+    return p.status === 0 ? `${p.stdout ?? ""}` : null;
+  },
+): string[] | null {
+  if (!existsSync(join(root, "node_modules"))) return null;
+  const scripted = withScripts(root);
+  if (scripted.size === 0) return [];
+  const out = run(root);
+  if (out === null) return null;
+  const blocked = untrustedNames(out);
+  return [...scripted].filter((n) => !blocked.has(n)).sort();
 }

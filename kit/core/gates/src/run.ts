@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { GLOBAL_INPUTS, hasPass, passDirectory, recordPass, stepKey } from "./cache.ts";
+import { hasPass, passDirectory, recordPass, sharedPassKey, stepKey, touches } from "./cache.ts";
 import { matchesAny } from "./files.ts";
 import { gitEnv } from "./git-env.ts";
+import { isThinRepo } from "./pin.ts";
 import { quoteArg, spawnShell } from "./shell.ts";
 
 /** `extended` holds broad, slow or edge-case suites: never part of a merge or release, run nightly. */
@@ -153,13 +154,16 @@ function guardExit(): void {
  *   reads what they write. Transitive through such dependencies only.
  * Empty when every step is affected anyway.
  */
-export function missingOutputDeps(steps: ResolvedStep[], changed: string[] | null, root: string): Set<string> {
+export function missingOutputDeps(
+  steps: ResolvedStep[],
+  changed: string[] | null,
+  root: string,
+  files: string[] = [],
+): Set<string> {
   const forced = new Set<string>();
   if (!changed) return forced;
   const byId = new Map(steps.map((step) => [step.id, step]));
-  const touched = (step: ResolvedStep) =>
-    Boolean(step.inputs?.length) &&
-    changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
+  const touched = (step: ResolvedStep) => Boolean(step.inputs?.length) && touches(root, step, files, changed);
   const downstream = new Set(steps.filter(touched).map((step) => step.id));
   for (let grew = true; grew; ) {
     grew = false;
@@ -170,10 +174,7 @@ export function missingOutputDeps(steps: ResolvedStep[], changed: string[] | nul
         grew = true;
       }
   }
-  const affected = (step: ResolvedStep) =>
-    forced.has(step.id) ||
-    !step.inputs?.length ||
-    changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS));
+  const affected = (step: ResolvedStep) => forced.has(step.id) || touches(root, step, files, changed);
   const visit = (id: string) => {
     const dep = byId.get(id);
     if (!dep || forced.has(id) || !dep.outputs?.length) return;
@@ -204,9 +205,20 @@ export function onBuildQueue(options: GateOptions, step: ResolvedStep): boolean 
   return (step.dispatch === true && step.pack !== undefined) || [step.host ?? []].flat().includes("buildq");
 }
 
+/**
+ * `bun test kit/core/<module>/contract.test.ts` in a thin-vendored repo without that file: the pinned revision's
+ * contract test, run through the repo's launcher (`kit/core/config/bin/contract.ts` resolves the pin on whatever host
+ * runs the step). Any other command, or a repo with the file, is unchanged.
+ */
+export function pinnedContract(root: string, cmd: string): string {
+  const m = /^bun test (?:\.\/)?(kit\/core\/[a-z0-9][a-z0-9/-]*\/contract\.test\.ts)$/.exec(cmd.trim());
+  if (!m || existsSync(join(root, m[1] as string)) || !isThinRepo(root)) return cmd;
+  return `bun kit/core/config/bin/kit.ts kit/core/config/bin/contract.ts ${m[1]}`;
+}
+
 /** The step's command with `{changed}` filled in; null when it has no relevant changed file. */
 function commandOf(options: Pick<GateOptions, "root" | "files" | "changed">, step: ResolvedStep): string | null {
-  if (!step.run.includes("{changed}")) return step.run;
+  if (!step.run.includes("{changed}")) return pinnedContract(options.root, step.run);
   const { root, changed } = options;
   const pool = (changed ?? options.files).filter((f) => existsSync(join(root, f)));
   const relevant = step.inputs?.length ? pool.filter((f) => matchesAny(f, step.inputs ?? [])) : pool;
@@ -227,7 +239,11 @@ type KeyOptions = Pick<GateOptions, "root" | "gate" | "files" | "changed">;
  */
 export function passKey(options: KeyOptions, step: ResolvedStep): string | null {
   if (step.invalid || step.run.includes("{changed}") || step.outputs?.length) return null;
-  return stepKey(options.root, { run: step.run, cwd: step.cwd, inputs: step.inputs }, options.files);
+  return stepKey(
+    options.root,
+    { run: pinnedContract(options.root, step.run), cwd: step.cwd, inputs: step.inputs },
+    options.files,
+  );
 }
 
 /**
@@ -291,12 +307,7 @@ async function runStep(
   const missing = missingCaps(options, step);
   const remote = missing.length > 0 && Boolean(options.remote);
   // an unaffected step needs no machine at all: a missing capability makes a run incomplete only for steps it must run
-  if (
-    changed &&
-    step.inputs?.length &&
-    !forced.has(step.id) &&
-    !changed.some((f) => matchesAny(f, step.inputs ?? []) || matchesAny(f, GLOBAL_INPUTS))
-  )
+  if (changed && step.inputs?.length && !forced.has(step.id) && !touches(root, step, options.files, changed))
     return done("skipped", "unaffected");
   if (missing.length && !remote) return { ...done("skipped", `needs host: ${missing.join(", ")}`), needs: missing };
 
@@ -315,6 +326,12 @@ async function runStep(
   // Restore-or-rerun: the cache holds the pass, not the artifact, so a missing output means the step runs again.
   const produced = (step.outputs ?? []).every((path) => existsSync(join(root, path)));
   if (options.useCache && cacheable(gate, step) && produced && hasPass(root, key, passDir)) return done("cached");
+  // a pure Kit module test another product proved on the same module files (fleet sync only)
+  const shared = remote ? null : sharedPassKey(root, { ...step, run: command }, options.files);
+  if (options.useCache && cacheable(gate, step) && shared && sharedPass(root, shared)) {
+    recordPass(root, key, { step: step.id, gate, seconds: 0, proof: { shared: shared.key } }, passDir);
+    return done("cached", "shared");
+  }
 
   options.onStepStart?.(step);
   const started = performance.now();
@@ -322,8 +339,10 @@ async function runStep(
   // its job) running, and the client kept the output pipe open, so the gate hung until the remote job ended.
   const child = spawnShell(`${command} 2>&1`, {
     cwd: join(root, step.cwd),
-    // steps check the tree (its vendored Kit included), never under the dispatcher's pin of the runner's own code
-    env: gitEnv({ KIT_GATE: gate, NO_COLOR: "1", FORCE_COLOR: "0", KIT_PIN: "", KIT_HOME: "" }),
+    // steps check the tree (its vendored Kit included), never under the dispatcher's pin of the runner's own code.
+    // KIT_GATE_STEP: parallel steps of one tree share node_modules; a tool with an on-disk cache there keys it by step
+    // (vitest `fsModuleCachePath`), else one run prunes what another reads (ENOENT .vitest-cache/<hash>).
+    env: gitEnv({ KIT_GATE: gate, KIT_GATE_STEP: step.id, NO_COLOR: "1", FORCE_COLOR: "0", KIT_PIN: "", KIT_HOME: "" }),
     detached: process.platform !== "win32",
   });
   live.add(child.pid);
@@ -383,6 +402,10 @@ async function runStep(
 
   if (exitCode === 0 && !timedOut) {
     recordPass(root, key, { step: step.id, gate, seconds }, passDir);
+    if (shared)
+      try {
+        recordPass(root, shared.key, { step: step.id, gate, seconds }, shared.dir);
+      } catch {}
     return { id: step.id, status: "ok", seconds, ...via };
   }
   const logDir = join(root, ".kit", "cache", "logs");
@@ -392,6 +415,14 @@ async function runStep(
   writeFileSync(join(root, log), output);
   const reason = timedOut ? `timed out after ${step.timeoutSec ?? 1800}s` : `exit ${exitCode}`;
   return { id: step.id, status: "failed", seconds, reason, ...via, tail: trimTail(output) || reason, log };
+}
+
+function sharedPass(root: string, shared: { dir: string; key: string }): boolean {
+  try {
+    return hasPass(root, shared.key, shared.dir);
+  } catch {
+    return false;
+  }
 }
 
 /** A dependency with nothing to do in an affected-only run: its last pass still holds, so it never blocks. */
@@ -416,7 +447,7 @@ function blocks(dep: StepResult): boolean {
 export async function runGate(options: GateOptions): Promise<GateOutcome> {
   stopping = false;
   const passDir = passDirectory(options.root);
-  const forced = missingOutputDeps(options.steps, options.changed, options.root);
+  const forced = missingOutputDeps(options.steps, options.changed, options.root, options.files);
   const byId = new Map<string, StepResult>();
   const ids = new Set(options.steps.map((step) => step.id));
   const failNow = (step: ResolvedStep, reason: string) =>
@@ -497,6 +528,36 @@ export function unproven(steps: ResolvedStep[], results: StepResult[], platforms
     const pack = packOf.get(r.id);
     return r.needs?.length && (!platforms?.length || pack === undefined || platforms.includes(pack));
   });
+}
+
+/**
+ * Capabilities this run was placed for: the build-queue job's own (`BUILDQ_CAPS`, which the queue agent sets from
+ * the job's `--cap` list; version suffixes such as `node>=24` dropped) plus `KIT_GATE_REQUIRE_CAPS`.
+ */
+export function placedCaps(env: Record<string, string | undefined> = process.env): string[] {
+  const list = `${env.BUILDQ_CAPS ?? ""},${env.KIT_GATE_REQUIRE_CAPS ?? ""}`;
+  return [
+    ...new Set(
+      list
+        .split(/[,\s]+/)
+        .map((cap) => cap.replace(/[<>=].*$/, "").trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * Required steps that did not run: skipped for a capability this run was placed for (`placedCaps`). The placement
+ * and this machine disagree (a queue lane lists `chrome` but has no Chromium that loads an extension), so the step
+ * the caller asked for was never checked: a failed gate, never "passed, incomplete".
+ */
+export function skippedRequired(
+  results: StepResult[],
+  env: Record<string, string | undefined> = process.env,
+): StepResult[] {
+  const placed = new Set(placedCaps(env));
+  if (!placed.size) return [];
+  return results.filter((r) => r.status === "skipped" && r.needs?.some((cap) => placed.has(cap)));
 }
 
 /** One line per step; a failed step is followed by its trimmed output. */

@@ -109,6 +109,14 @@ test("challenge verification checks the hostname, action and deadline", async ()
     (_, init) => new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error()))),
   );
   expect(await verifyTurnstile("abc", { ...opts, timeoutMs: 5, fetch: stalled })).toBeFalse();
+  // Workers throw on redirect "error" without a compatibility flag (every token failed): "manual", and a 3xx is refused
+  const modes: unknown[] = [];
+  const moved = stub(async (_, init) => {
+    modes.push(init?.redirect);
+    return new Response(null, { status: 302, headers: { location: "https://other.example.com" } });
+  });
+  expect(await verifyTurnstile("abc", { ...opts, fetch: moved })).toBeFalse();
+  expect(modes).toEqual(["manual"]);
 });
 
 test("interaction signatures cover the exact timestamp and raw bytes", async () => {

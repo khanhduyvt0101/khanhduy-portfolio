@@ -143,12 +143,13 @@ export function checkEngineering(
         );
   }
   if (Object.keys(manifest.platforms).some((p) => SHIPPED_CLIENTS.has(p))) {
-    const cases = files.filter((f) => /(^|\/)compat\/[^/]+@[^/]+\.jsonl$/.test(f));
+    // the replay layout (compat/clients/<client>@<version>/*.json) or the older one-file form
+    const cases = files.filter((f) => /(^|\/)compat\/([^/]+@[^/]+\.jsonl|clients\/[^/]+@[^/]+\/[^/]+\.json)$/.test(f));
     if (!cases.length)
       warn(
         findings,
         "compat-missing",
-        "shipped native clients but no recorded compat cases (packages/<server>/compat/<client>@<version>.jsonl)",
+        "shipped native clients but no recorded compat cases (compat/clients/<client>@<version>/*.json)",
       );
   }
   const specs = new Map<string, Set<string>>();

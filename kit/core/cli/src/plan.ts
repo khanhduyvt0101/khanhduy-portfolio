@@ -2,14 +2,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile, readJson } from "./fsx.ts";
 import { git } from "./git.ts";
-import { type Kit, moduleFiles, SKILLS } from "./kitsource.ts";
-import { isLinked, packsDir } from "./lanes.ts";
+import { type Kit, SKILLS } from "./kitsource.ts";
+import { packsDir } from "./lanes.ts";
 import { type ManagedItem, syncManaged } from "./managed.ts";
 import { type FileState, fileState, type Manifest } from "./manifest.ts";
 import { type Change, NOTES_DIR, noteVersions, readReleaseNotes } from "./release-notes.ts";
 import { KitError } from "./result.ts";
 import { compareVersions, versionsBetween } from "./semver.ts";
-import { linkedFiles } from "./thin.ts";
+import { thinUses, vendoredFiles } from "./thin.ts";
 
 /**
  * Who handles a change: `script` (done by --apply-pristine), `agent` (re-apply the intent by hand), `human`
@@ -80,13 +80,15 @@ function planFile(
 
 function planFiles(root: string, manifest: Manifest, kit: Kit, modules: string[]): PlannedFile[] {
   const files: PlannedFile[] = [];
+  // thin vendoring: one snapshot of the package entry points in use for the whole plan
+  const uses = thinUses(kit, root, manifest, modules);
   for (const id of modules) {
     const installed = manifest.modules[id]?.files ?? {};
     const upstream = new Map<string, { hash: string; abs: string }>();
     // thin vendoring: a linked module ships only stubs at its entry points (pristine copies go, customized ones to the
     // agent)
     if (kit.modules.includes(id))
-      for (const file of isLinked(manifest.kit.vendor, id) ? linkedFiles(kit, id) : moduleFiles(kit, id))
+      for (const file of vendoredFiles(kit, id, manifest.kit.vendor, uses, manifest.kit.fromPin))
         upstream.set(file.rel, { hash: hashFile(file.abs) ?? "", abs: file.abs });
     for (const path of [...new Set([...Object.keys(installed), ...upstream.keys()])].sort())
       files.push(planFile(root, id, path, installed[path], upstream.get(path)));

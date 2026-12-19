@@ -35,7 +35,7 @@ create table if not exists releases (
   command text not null, host text not null, pid integer not null, cmd_pid integer, state text not null,
   opened_at integer not null,
   closed_at integer, exit_code integer, outcome text not null default '', detail text not null default '',
-  result text not null default ''
+  result text not null default '', target text not null default ''
 );
 create index if not exists releases_open on releases (product, state);`;
 
@@ -107,6 +107,24 @@ export interface ReleaseRow {
   detail: string;
   /** The command's `$KIT_RESULT` JSON as written (or ""). */
   result: string;
+  /** The release path (`releaseTarget`): what this row's commit is the last release of. "" = written before targets. */
+  target: string;
+}
+
+/**
+ * The release path a job's `deploy` takes, as the key of its last-deployed marker: its own command (`deploy.run`,
+ * trimmed) or the pack release through the deploy gate (with its platforms). Two jobs with the same command share
+ * a marker (bugfix and feature shipping the web release); an app release command keeps its own, so a web release
+ * never diffs from the commit an app release shipped (that skipped the server changes merged before it).
+ */
+export function releaseTarget(deploy: unknown): string {
+  if (deploy && typeof deploy === "object") {
+    const d = deploy as { run?: unknown; platforms?: unknown };
+    if (typeof d.run === "string") return d.run.trim().slice(0, 2000);
+    const platforms = Array.isArray(d.platforms) ? d.platforms.map(String).sort() : [];
+    if (platforms.length) return `gate deploy --platform ${platforms.join(",")}`;
+  }
+  return "gate deploy";
 }
 
 export interface ReportRow {
@@ -153,6 +171,20 @@ export class Ledger {
     )
       try {
         this.db.exec("alter table releases add column cmd_pid integer");
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e))) throw e;
+      }
+    // `releases.target` came with per-target last-deployed markers: older rows keep "" except journal rows of an own
+    // command (level T2), whose command IS their target.
+    if (
+      !this.db
+        .query<{ name: string }, []>("pragma table_info(releases)")
+        .all()
+        .some((c) => c.name === "target")
+    )
+      try {
+        this.db.exec("alter table releases add column target text not null default ''");
+        this.db.exec("update releases set target = trim(command) where target = '' and level = 'T2' and command != ''");
       } catch (e) {
         if (!/duplicate column/i.test(String(e))) throw e;
       }
@@ -388,14 +420,30 @@ export class Ledger {
 
   /** Journal intent before the release mutates anything. False when the id exists: never reuse a journal row. */
   openRelease(
-    r: Omit<ReleaseRow, "state" | "closed_at" | "exit_code" | "outcome" | "detail" | "result" | "cmd_pid">,
+    r: Omit<
+      ReleaseRow,
+      "state" | "closed_at" | "exit_code" | "outcome" | "detail" | "result" | "cmd_pid" | "target"
+    > & {
+      target?: string;
+    },
   ): boolean {
     const done = this.db
       .query(
-        `insert into releases (run_id, product, job, commit_sha, level, command, host, pid, state, opened_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?) on conflict (run_id) do nothing`,
+        `insert into releases (run_id, product, job, commit_sha, level, command, host, pid, state, opened_at, target)
+         values (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) on conflict (run_id) do nothing`,
       )
-      .run(r.run_id, r.product, r.job, r.commit_sha, r.level, r.command.slice(0, 2000), r.host, r.pid, r.opened_at);
+      .run(
+        r.run_id,
+        r.product,
+        r.job,
+        r.commit_sha,
+        r.level,
+        r.command.slice(0, 2000),
+        r.host,
+        r.pid,
+        r.opened_at,
+        (r.target ?? "").slice(0, 2000),
+      );
     return done.changes === 1;
   }
 
@@ -434,30 +482,37 @@ export class Ledger {
   /**
    * The newest commit this machine RELEASED for the product (a journal row closed as released, by `kit release` or a
    * runner run). What to deploy is the difference from this, never from the release checkout's previous HEAD (an
-   * earlier run may have fast-forwarded the checkout and shipped nothing).
+   * earlier run may have fast-forwarded the checkout and shipped nothing). With `target` (`releaseTarget`) only that
+   * release path counts: an app release's commit is not what the web release put live. A target with no row yet
+   * falls back to the rows written before targets existed (target ""), never to another target's row.
    */
-  lastDeployed(product: string): string | null {
-    const row = this.db
-      .query(
-        `select commit_sha c from releases where product = ? and state = 'closed' and outcome = 'released'
-         order by coalesce(closed_at, opened_at) desc limit 1`,
-      )
-      .get(product) as { c: string } | null;
+  lastDeployed(product: string, target?: string): string | null {
+    const newest = (where: string, ...args: string[]) =>
+      this.db
+        .query(
+          `select commit_sha c from releases where product = ? and state = 'closed' and outcome = 'released'${where}
+           order by coalesce(closed_at, opened_at) desc limit 1`,
+        )
+        .get(product, ...args) as { c: string } | null;
+    const row =
+      target === undefined
+        ? newest("")
+        : (newest(" and target = ?", target.trim().slice(0, 2000)) ?? newest(" and target = ''"));
     return row && /^[0-9a-f]{7,40}$/.test(row.c) ? row.c : null;
   }
 
   /** A runner run's verified release, as a closed journal row (so the next release knows what is live). */
   recordReleased(
-    r: { run_id: string; product: string; job: string; commit_sha: string; host: string },
+    r: { run_id: string; product: string; job: string; commit_sha: string; host: string; target?: string },
     now = Date.now(),
   ): void {
     this.db
       .query(
         `insert into releases (run_id, product, job, commit_sha, level, command, host, pid, state, opened_at, closed_at,
-         outcome, detail) values (?, ?, ?, ?, 'runner', '', ?, ?, 'closed', ?, ?, 'released', 'runner release')
+         outcome, detail, target) values (?, ?, ?, ?, 'runner', '', ?, ?, 'closed', ?, ?, 'released', 'runner release', ?)
          on conflict (run_id) do nothing`,
       )
-      .run(r.run_id, r.product, r.job, r.commit_sha, r.host, process.pid, now, now);
+      .run(r.run_id, r.product, r.job, r.commit_sha, r.host, process.pid, now, now, (r.target ?? "").slice(0, 2000));
   }
 
   getRelease(runId: string): ReleaseRow | null {

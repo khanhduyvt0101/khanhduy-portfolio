@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gitEnv } from "./git-env.ts";
 
@@ -27,7 +27,17 @@ export function listFiles(root: string): string[] {
     files = [];
     walk(root, "", files);
   } else files = listed.split("\0").filter(Boolean);
-  return files.filter((f) => !f.startsWith(".kit/cache/") && existsSync(join(root, f))).sort();
+  // a symlink counts even when its target is missing here (the pin link of a host without that Kit revision)
+  return files.filter((f) => !f.startsWith(".kit/cache/") && present(join(root, f))).sort();
+}
+
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -83,6 +93,16 @@ const hashMemo = new Map<string, string>();
  */
 export function fileHash(root: string, rel: string): string {
   const full = join(root, rel);
+  // a symlink is keyed by where it points (git stores it so), never by the tree it reaches: the Kit pin link moves
+  // with the pin and the release behind it is the same everywhere
+  // (a link to a file also by that file's content, as before)
+  if (lstatSync(full).isSymbolicLink()) {
+    let target = "";
+    try {
+      if (statSync(full).isFile()) target = sha256(readFileSync(full));
+    } catch {}
+    return sha256(`symlink\0${readlinkSync(full)}\0${target}`);
+  }
   const stat = statSync(full);
   if (stat.isDirectory()) {
     // not initialised: no .git inside, and rev-parse would answer the parent repo's HEAD

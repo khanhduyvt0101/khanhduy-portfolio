@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveEnvironment } from "../../config/src/environment.ts";
@@ -565,7 +565,7 @@ export function blogImageCommand(
   if (configured !== undefined) return configured.trim() || null;
   if (env.KIT_BLOG_IMAGE_CMD !== undefined) return env.KIT_BLOG_IMAGE_CMD.trim() || null;
   const file = env.KIT_HOST_ENV ?? "/etc/kit/host.env";
-  if (!existsSync(file)) return null;
+  if (!hostFile(file)) return null;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const m = /^\s*KIT_BLOG_IMAGE_CMD\s*=\s*(.*?)\s*$/.exec(line);
     if (m) return m[1]?.replace(/^(["'])(.*)\1$/, "$2").trim() || null;
@@ -619,4 +619,14 @@ export function toCron(schedule: string): string {
   }
   if (s.split(/\s+/).length === 5) return s;
   throw new Error(`autopilot: cannot read schedule "${schedule}"`);
+}
+
+/** The host settings file is read only when it is a regular file: a directory or an unreadable path (a test's
+ * "/nonexistent" that a stray `HOME=/nonexistent` run created) means "no host settings", never a throw. */
+function hostFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }

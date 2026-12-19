@@ -12,16 +12,24 @@ import { packCopyPath } from "../install.ts";
 import { checkLatestRelease, updateCheckUrl, updateLine } from "../latest-release.ts";
 import { checkLicense, LICENSE_FILE, licenseFailure, licenseOk } from "../license.ts";
 import { extractBlocks, type ManagedList } from "../managed.ts";
-import { drift, findRoot, loadManifest, type Manifest } from "../manifest.ts";
+import { drift, findRoot, loadManifest, type Manifest, pendingOf } from "../manifest.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
 import { countLines, productSources } from "../sources.ts";
 import { type Schema, validate } from "../validate.ts";
 import { deployWithoutRollout, hasWorkerConfig, healthWithoutVersion } from "./adopt-checks.ts";
 import { checkEnvSchema, checkStores } from "./doctor-appcore.ts";
-import { checkAdoptDebt, checkAutopilot, checkEnforcement, checkWatchKeys, checkWiring } from "./doctor-checks.ts";
+import {
+  checkAdoptDebt,
+  checkAutopilot,
+  checkEnforcement,
+  checkPinLink,
+  checkWatchKeys,
+  checkWiring,
+} from "./doctor-checks.ts";
 import { checkEnvironments, checkForeignNonprod } from "./doctor-env.ts";
 import { checkForge } from "./doctor-forge.ts";
 import { releaseChecks } from "./doctor-release.ts";
+import { checkReleaseFlows } from "./doctor-release-flows.ts";
 import { newCounts, readBaseline, score, writeBaseline } from "./doctor-score.ts";
 import { checkEngineering, checkSecurity } from "./doctor-standards.ts";
 import { checkIndexes, checkLessons, checkSigningKeys } from "./doctor-store.ts";
@@ -108,11 +116,11 @@ function checkDocs(root: string, manifest: Manifest, findings: Finding[]) {
         message: "managed block markers are missing; kit update cannot rewrite it",
       });
   }
-  if (existsSync(join(root, ".kit", "update-pending.json")))
+  if (pendingOf(root, manifest))
     findings.push({
       id: "update-pending",
       severity: "warn",
-      path: ".kit/update-pending.json",
+      path: ".kit/manifest.json",
       message: "a kit update has changes left for the agent",
     });
 }
@@ -317,6 +325,7 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   const files = listFiles(root);
   const fleet = checkFleet(ctx, root, manifest, config.fleet, findings);
   checkWiring(root, manifest, files, findings);
+  checkPinLink(root, manifest, findings);
   checkWatchKeys(root, manifest, files, findings);
   checkEnvironments(root, manifest, files, findings);
   checkIndexes(root, files, findings);
@@ -337,6 +346,7 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   checkAdoptDebt(root, manifest, files, modules, gradual, findings);
   // docs/standards/app-security.md and engineering.md findings (warnings; the ratchet below gives them teeth)
   checkSecurity(root, manifest, config, files, findings);
+  if (manifest.kind !== "platform") await checkReleaseFlows(root, config.release as never, findings);
   const stepIds = configError
     ? null
     : await collectSteps(root, manifest, "full").then(

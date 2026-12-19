@@ -73,7 +73,7 @@ names never raise it. A product may declare higher, never lower.
 | 29 | Deletion | One `deleteUser(id)` per product (sessions, rows, objects, caches, processor copies; financial and audit records stay); deletions re-applied after any restore from a log kept outside the restored store. Telemetry carries ids, never emails | T; S |
 | 30 | Lockfile | A tracked `bun.lock` where a manifest exists, frozen in every gate but `fast` | G |
 | 31 | Cooldown | 3 days (259200 s) in `bunfig.toml` `install.minimumReleaseAge` and in the dependency bot; the daily CVE job excludes only the exact approved fix | T; D |
-| 32 | Lifecycle scripts | `trustedDependencies` explicit in the root `package.json` (empty where possible); a new entry is a doctor finding | D |
+| 32 | Lifecycle scripts | `trustedDependencies` explicit in the root `package.json` (empty where possible); `kit update` seeds it from the scripts bun runs today (`bun pm untrusted`), never an empty list that stops a native build; a new entry is a doctor finding | D |
 | 33 | Updates | Self-hosted dependency bot, grouped PRs, never automerge; CVEs stay on the daily `security` job | J |
 | 34 | CVE scan | osv-scanner when a lockfile changed (new High/Critical with a fix fails); image and host scan daily; a skipped scanner is reported as skipped | G; HS |
 | 35 | SBOM | One SBOM per running image; signatures where an edition or channel requires them | HS |

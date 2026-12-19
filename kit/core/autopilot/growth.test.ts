@@ -98,6 +98,9 @@ test("growth funnel: first touch per person; test, bot, link-checker and own-dom
     row("p1", t, "$pageview", { us: "x", uc: "posts", ucont: "1201-1" }),
     row("p1", t + LINK_CHECK_MS * 3, "$pageview", { us: "x" }),
     row("chk", t + 1000, "$pageview", { us: "x", uc: "posts", ucont: "1201-1" }),
+    // a reader of the same post who signs up inside the burst window: a sign-up, never a checker
+    row("fast", t + 2000, "$pageview", { us: "x", uc: "posts", ucont: "1201-1" }),
+    row("fast", t + 3000, "signed_up"),
   ];
   const f = channelFunnel(rows, { site: "https://demo.example" });
   const by = Object.fromEntries(f.channels.map((c) => [c.channel, c]));
@@ -107,7 +110,7 @@ test("growth funnel: first touch per person; test, bot, link-checker and own-dom
   expect(by.google).toMatchObject({ visit: 1, engaged: 1 });
   expect(by["direct/unknown"]).toMatchObject({ visit: 3, engaged: 1, purchase: 1 });
   expect(Object.keys(by).filter((c) => /stripe|google\.com|accounts/.test(c))).toEqual([]);
-  expect(by.x).toMatchObject({ visit: 1, engaged: 1 });
+  expect(by.x).toMatchObject({ visit: 2, engaged: 2, signup: 1 });
   expect(f.excluded).toEqual({ total: 3, test_or_bot: 2, link_checkers: 1 });
   expect(f.campaigns[0]?.campaign).toMatch(/^(youtube\/launch|reddit\/launch|x\/posts)$/);
   // real users only, in the window, only the configured events

@@ -14,6 +14,7 @@ import { kitLicense, LICENSE_FILE, requireLicense } from "../license.ts";
 import { syncManaged } from "../managed.ts";
 import { findRoot, ID_PATTERN, loadManifest, type Manifest, type ProductInfo, saveManifest } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
+import { writeSeedLock } from "../seed-lock.ts";
 import { errorCode, kitTelemetry, sendTelemetry } from "../telemetry.ts";
 import { moduleRunnerImports } from "../thin.ts";
 import { copyTemplate, tokensFor } from "../tokens.ts";
@@ -168,6 +169,9 @@ async function install(
     const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
     human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
   }
+  // a known-good lockfile from the first pack that ships one: the first install does not depend on today's registry
+  const seeded =
+    kind === "product" ? writeSeedLock(kit.root, root, platforms, tokensFor(manifest.product), ctx.dryRun) : undefined;
   let initialized = false;
   at.step = "write";
   if (!ctx.dryRun) {
@@ -192,7 +196,7 @@ async function install(
       dir: root,
       kit: manifest.kit.version,
       product: manifest.product,
-      files: copied.written.length,
+      files: copied.written.length + (seeded ? 1 : 0),
       coreFiles,
       modules: Object.keys(manifest.modules),
       platforms: manifest.platforms,

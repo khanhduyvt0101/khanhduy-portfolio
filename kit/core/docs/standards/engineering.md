@@ -54,8 +54,10 @@ check` at pre-push, compared with the base). Old debt is listed as legacy and ne
    emulator, no device farm. The Windows desktop channel stays disabled until a pilot app needs it and a $0 host
    proves build, smoke and update; `incomplete` never ships.
 6. Compat cases for shipped clients: the client's tests write scrubbed cases to
-   `packages/<server>/compat/<client>@<version>.jsonl` before the client change merges; `gate full` replays them
-   against the candidate and the previous server when either side changes. Check: doctor `compat-missing`.
+   `compat/clients/<client>@<version>/*.json` before the client change merges; `gate full` replays them
+   against the candidate and the previous server when either side changes. The previous server is the commit the
+   live release record names (`previous` target), fetched when the checkout lacks it; when it cannot be had the step
+   fails, never replays the current tree under that name. Check: doctor `compat-missing`.
 7. Fixtures are recorded from a provider sandbox or preview, never production, scrubbed by the recorder, stored in
    `packages/<name>/test/fixtures/` (`.rgignore`d) as `<provider>.<case>.json`, with the re-record command in the
    package `AGENTS.md`. Never hand-edit a fixture to turn a test green.

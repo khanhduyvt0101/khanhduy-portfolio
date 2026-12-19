@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./public-fetch": "./src/public-fetch.ts",
-    "./pace": "./src/pace.ts"
+    "./pace": "./src/pace.ts",
+    "./turnstile": "./src/turnstile.ts"
   },
   "scripts": {
     "test": "bun test contract.test.ts"
