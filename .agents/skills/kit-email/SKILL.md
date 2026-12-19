@@ -25,7 +25,9 @@ SPF, DKIM and DMARC aligned on every sending domain before the first send.
 Code: `core/email` `sendMail()` with `cfBindingTransport`, `resendTransport` or `captureTransport` (`deliveryFor()`
 picks send or capture); README there. It enforces rules 2-3 below for `category: "marketing"`.
 
-1. Templates in source, one base layout; plain-text part always.
+1. Templates in source, one base layout; plain-text part always. Markdown (notes, answers, replies) goes through
+   `markdownToHtml` / `markdownToText`, never into a paragraph as typed; a test asserts `hasRawMarkdown` is false
+   on a rendered sample.
 2. Transactional mail (login, licence, receipt) ignores marketing opt-out and suppression of marketing.
 3. Marketing and lifecycle mail carry the RFC 8058 pair (`List-Unsubscribe` with an HTTPS URL and
    `List-Unsubscribe-Post: List-Unsubscribe=One-Click`), and the one-click POST endpoint unsubscribes without a

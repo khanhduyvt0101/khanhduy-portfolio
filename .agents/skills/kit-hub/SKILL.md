@@ -64,6 +64,15 @@ cause; grey items (a self-heal fixer is on them) are not counted.
 
 What each page reads: `references/page-data.md`
 
+## Money and users: one contract
+
+Revenue, sales and users on any card come from `services/hub/server/src/metric-contract.ts` (hub rule 18): revenue =
+the cashbook ledger (net, gross, refunds, sales; USD headline, other currencies apart), users = watch unique persons,
+"Users 7 d" = WAU of the newest complete day. Every card names its window. A new money or users card reads those
+functions, never a watch metric beside them. Drift: `bun services/hub/server/src/money-check.ts` (exit 1 names it).
+Cost, profit, budget, forecast, errors and sign-ups too: one source + the window in the label (`windowed()`), and a
+number shown twice gets a `consistency.ts` check (money-check and demo builds run it).
+
 ## Add a number or a page
 
 1. Find the owner (`data-ownership.md` rule 1). No owner, no number.

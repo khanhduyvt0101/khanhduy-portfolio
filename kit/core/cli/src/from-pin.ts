@@ -14,7 +14,7 @@ import { type Kit, moduleFiles } from "./kitsource.ts";
 import { moduleSource } from "./lanes.ts";
 import { packageClosure } from "./package-closure.ts";
 import { KitError } from "./result.ts";
-import { stripLaunches } from "./thin.ts";
+import { stripLaunches, withoutComments } from "./thin.ts";
 
 /**
  * Modules from the pin (`kit.fromPin`, thin vendoring only): the product keeps no copy of these modules; it reads them
@@ -229,6 +229,8 @@ export function pinPathProblems(root: string, kit: Kit, now: readonly string[], 
   const moduleOf = (path: string) =>
     [...kit.modules].sort((a, b) => b.length - a.length).find((m) => path === m || path.startsWith(`${m}/`));
   const out: string[] = [];
+  // a package.json dependency on a package from the pin is rewritten by the switch itself (rewritePinDeps)
+  const rewritten = new Set(pinnedPackages(kit, now).keys());
   for (const f of productTextFiles(root)) {
     const p = join(root, f);
     let st: ReturnType<typeof lstatSync>;
@@ -240,7 +242,18 @@ export function pinPathProblems(root: string, kit: Kit, now: readonly string[], 
     if (!st.isFile() || st.size > 4_000_000) continue;
     const buf = readFileSync(p);
     if (buf.includes(0)) continue;
-    const text = stripLaunches(buf.toString("utf8"));
+    // documentation (comments, prose) builds no path
+    let raw = buf.toString("utf8");
+    if (/(^|\/)package\.json$/.test(f) && rewritten.size)
+      try {
+        const pkg = JSON.parse(raw) as Record<string, unknown>;
+        for (const field of DEP_FIELDS) {
+          const deps = pkg[field] as Record<string, string> | undefined;
+          for (const name of Object.keys(deps ?? {})) if (rewritten.has(name)) delete deps?.[name];
+        }
+        raw = JSON.stringify(pkg);
+      } catch {}
+    const text = stripLaunches(withoutComments(f, raw));
     for (const m of text.matchAll(/(?<![\w.-])kit\/core\/([A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)*)\/?(\*?)/g)) {
       const path = (m[1] as string).replace(/\/+$/, "");
       if (m[2] || /\/contract\.test\.ts$/.test(path)) continue;

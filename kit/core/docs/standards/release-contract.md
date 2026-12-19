@@ -101,6 +101,8 @@ the owner saw "deploy failed" for problems no code change could fix.
      command group still runs and takes the release lock first. An open row whose writer is gone is a hold. A split
      live id (a canary left at 10/90) refuses: restore or finish it first. `--commit <sha>` records the commit
      production serves as released (the next release diffs from it); a cleared hold alone never moves what is live.
+     Clearing also settles the held run (its `.closed` row quotes the live ids); a hold not cleared is an item-SLA
+     item until it is (stalls.md rule 9).
      A rollout that gets SIGTERM/SIGINT/SIGHUP while traffic may be split sends it all back to the previous version
      before it exits (5).
    - **Events:** `release.start` / `release.end` to Watch (level, commit, outcome, targets, seconds per phase; the

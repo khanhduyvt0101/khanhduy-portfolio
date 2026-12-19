@@ -14,11 +14,26 @@
  *   - `json-ld`     every `<script type="application/ld+json">` parses, names `@context` and a `@type`;
  *   - `broken-link` no link from these pages to a page of the same site that answers 4xx/5xx (links robots.txt
  *                   disallows are skipped: Google does not fetch them);
+ *   - `internal-utm` no link from these pages to a page of the same site (or another host of its domain) carries
+ *                   `utm_*` tags: an own-site click would replace the visitor's real source (search, referral) as the
+ *                   last touch (attribution.md); UTM belongs only on links posted off the site;
  *   - `host-index`  the product's other hosts (`app.`, `api.`, `dl.`, `staging.`, `preview.` of the domain) never answer
  *                   200 to Google as an indexable page: they send `X-Robots-Tag: noindex` (or a noindex meta);
- *   - `sitemap`     a sitemap exists, is reachable and lists only URLs of the site.
+ *   - `sitemap`     a sitemap exists, is reachable and lists only URLs of the site;
+ *   - `client-nav`  a React Router site answers its single-fetch data URL (`<path>.data`) for every page: an
+ *                   in-site click asks for that URL, and a loader that reads the page path with `.data` left on
+ *                   answers 404 there while the full page load works.
+ * Advisory kinds (`client-nav` above and the page quality below) print as WARN and never fail the exit code; the daily
+ * collector files them as watch issues like the rest. Page quality:
+ *   - `meta`        a `<title>` of at most 60 characters and a meta description of 50-155, unique titles;
+ *   - `headings`    one `<h1>` and no skipped heading level going down (h2 -> h4);
+ *   - `images`      every `<img>` has `alt` (`alt=""` for decoration); content images (inside `<main>`/`<article>`
+ *                   when the page has one) have alt of at most 125 characters and `width`/`height`;
+ *   - `lastmod`     every sitemap URL carries a `<lastmod>` (the content date: IndexNow re-sends only newer
+ *                   dates) and none is in the future;
+ *   - `twin-canonical` a page's `.md` twin names the page in `Link: <url>; rel="canonical"`.
  * `--sample N` checks N sitemap URLs (the same N on one day, others the next: the daily collector's mode); default all.
- * Exit 0 clean, 1 problems (one line each), 2 bad usage. `--json` prints `{checked, links, problems}`.
+ * Exit 0 clean (advisory WARN lines allowed), 1 problems (one line each), 2 bad usage. `--json` prints `{checked, links, problems}`.
  *
  * The daily `search.ts collect` runs the same check on a sample, adds Search Console's own view (sitemap errors,
  * URL Inspection of a few sitemap URLs) and files every kind of problem as one watch issue, which the product's
@@ -36,10 +51,30 @@ export const KINDS = [
   "hreflang",
   "json-ld",
   "broken-link",
+  "internal-utm",
   "twin-index",
   "host-index",
+  "client-nav",
+  "meta",
+  "headings",
+  "images",
+  "lastmod",
+  "twin-canonical",
 ] as const;
 export type Kind = (typeof KINDS)[number] | "gsc-sitemap" | "gsc-fetch" | "gsc-noindex" | "gsc-robots";
+
+/**
+ * Kinds that never fail a deploy (exit code) but are still filed as watch issues for the bugfix job: page quality,
+ * and `client-nav`, which a live site may already have (a failed post-promotion check must not undo a good release).
+ */
+export const ADVISORY_KINDS: ReadonlySet<Kind> = new Set<Kind>([
+  "client-nav",
+  "meta",
+  "headings",
+  "images",
+  "lastmod",
+  "twin-canonical",
+]);
 
 export interface Problem {
   kind: Kind;
@@ -53,6 +88,8 @@ export interface Fetched {
   xRobots: string;
   /** body of a 200 HTML, text or XML answer, else "" */
   html: string;
+  /** the `Link` header (machine twins name their page as canonical there) */
+  link?: string;
 }
 
 /** One GET without following redirects (a sitemap URL must answer itself). Never throws: status 0 = no answer. */
@@ -76,6 +113,7 @@ export const httpFetch: Fetch = async (url) => {
       location: r.headers.get("location"),
       xRobots: r.headers.get("x-robots-tag") ?? "",
       html,
+      link: r.headers.get("link") ?? "",
     };
   } catch {
     return { status: 0, location: null, xRobots: "", html: "" };
@@ -92,7 +130,51 @@ export interface PageFacts {
   hreflang: { lang: string; href: string }[];
   jsonld: string[];
   links: string[];
+  /** the head's `<title>` text (entities decoded), null when there is none */
+  title: string | null;
+  descriptions: string[];
+  /** heading levels and texts in document order */
+  headings: { level: number; text: string }[];
+  /** `inMain`: inside `<main>` or `<article>` (content, not the header's logo or the footer's badges) */
+  images: { src: string; alt: string | null; sized: boolean; hidden: boolean; inMain: boolean }[];
+  /** the page has a `<main>` or `<article>` element */
+  hasMain: boolean;
 }
+
+const ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  ldquo: "\u201c",
+  rdquo: "\u201d",
+  hellip: "\u2026",
+  middot: "\u00b7",
+  bull: "\u2022",
+  copy: "\u00a9",
+  reg: "\u00ae",
+  trade: "\u2122",
+  times: "\u00d7",
+  rarr: "\u2192",
+};
+/** HTML text as a reader sees it: entities decoded, whitespace collapsed. */
+export const decodeText = (s: string): string =>
+  s
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+      const code = e[1] === "x" || e[1] === "X" ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1));
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+/** Characters as a reader counts them (code points, not UTF-16 units). */
+const chars = (s: string) => [...s].length;
 
 const abs = (href: string, base: string): string | null => {
   try {
@@ -106,13 +188,79 @@ const abs = (href: string, base: string): string | null => {
 
 /** What a crawler reads from a page's HTML: robots meta, canonical, hreflang, JSON-LD bodies, links. */
 export async function pageFacts(html: string, base: string): Promise<PageFacts> {
-  const f: PageFacts = { robots: [], canonicals: [], feeds: [], hreflang: [], jsonld: [], links: [] };
+  const f: PageFacts = {
+    robots: [],
+    canonicals: [],
+    feeds: [],
+    hreflang: [],
+    jsonld: [],
+    links: [],
+    title: null,
+    descriptions: [],
+    headings: [],
+    images: [],
+    hasMain: false,
+  };
+  let mainDepth = 0;
   let ld: string[] | null = null;
+  let title: string[] | null = null;
+  let heading: string[] | null = null;
   const rw = new HTMLRewriter()
     .on("meta", {
       element(e) {
         const name = (e.getAttribute("name") ?? "").toLowerCase();
         if (name === "robots" || name === "googlebot") f.robots.push((e.getAttribute("content") ?? "").toLowerCase());
+        if (name === "description") f.descriptions.push(decodeText(e.getAttribute("content") ?? ""));
+      },
+    })
+    .on("head > title", {
+      element(e) {
+        if (f.title !== null || title) return;
+        const buf: string[] = [];
+        title = buf;
+        e.onEndTag(() => {
+          f.title = decodeText(buf.join(""));
+          title = null;
+        });
+      },
+      text(t) {
+        title?.push(t.text);
+      },
+    })
+    .on("h1, h2, h3, h4, h5, h6", {
+      element(e) {
+        const buf: string[] = [];
+        const h = { level: Number(e.tagName.slice(1)), text: "" };
+        f.headings.push(h);
+        heading = buf;
+        e.onEndTag(() => {
+          h.text = decodeText(buf.join("")).slice(0, 60);
+          heading = null;
+        });
+      },
+      text(t) {
+        heading?.push(t.text);
+      },
+    })
+    .on("main, article", {
+      element(e) {
+        f.hasMain = true;
+        mainDepth++;
+        e.onEndTag(() => {
+          mainDepth--;
+        });
+      },
+    })
+    .on("img", {
+      element(e) {
+        const role = (e.getAttribute("role") ?? "").toLowerCase();
+        f.images.push({
+          src: e.getAttribute("src") ?? e.getAttribute("srcset")?.split(/[\s,]/)[0] ?? "",
+          alt: e.hasAttribute("alt") ? decodeText(e.getAttribute("alt") ?? "") : null,
+          sized: !!e.getAttribute("width") && !!e.getAttribute("height"),
+          hidden: e.getAttribute("aria-hidden") === "true" || role === "presentation" || role === "none",
+          inMain: mainDepth > 0,
+        });
       },
     })
     .on("link", {
@@ -248,6 +396,21 @@ export const sameSite = (url: string, site: URL) => {
     return false;
   }
 };
+/** A link to the site itself or another host of its domain (`app.`, `docs.`): never an acquisition. */
+const ownLink = (url: string, site: URL) => {
+  if (sameSite(url, site)) return true;
+  try {
+    return new URL(url).hostname.endsWith(`.${bare(site.hostname)}`);
+  } catch {
+    return false;
+  }
+};
+/** True when a `Link` header names `page` with rel=canonical. */
+export const canonicalLink = (link: string, page: string): boolean =>
+  link.split(/,(?=\s*<)/).some((part) => {
+    const m = /^\s*<([^>]+)>(.*)$/.exec(part);
+    return !!m && m[1] === page && /rel\s*=\s*"?canonical"?/i.test(m[2] ?? "");
+  });
 const pathOf = (url: string) => {
   const u = new URL(url);
   return `${u.pathname}${u.search}`;
@@ -292,6 +455,64 @@ export function jsonLdProblems(body: string): string[] {
     }
   }
   return [...new Set(out)];
+}
+
+/** Limits of the page-quality checks (standard blog.md rules 5-6: title, description, alt text). */
+export const LIMITS = { title: 60, descriptionMin: 50, descriptionMax: 155, altMax: 125 } as const;
+
+/** `meta`, `headings` and `images` problems of one page's facts (advisory kinds). */
+export function pageQuality(f: PageFacts): { kind: Kind; detail: string }[] {
+  const out: { kind: Kind; detail: string }[] = [];
+  const t = f.title ?? "";
+  if (!t) out.push({ kind: "meta", detail: "no <title>" });
+  else if (chars(t) > LIMITS.title)
+    out.push({ kind: "meta", detail: `title has ${chars(t)} characters (at most ${LIMITS.title}): "${t}"` });
+  const d = f.descriptions[0] ?? "";
+  if (!d) out.push({ kind: "meta", detail: "no meta description" });
+  else if (chars(d) > LIMITS.descriptionMax || chars(d) < LIMITS.descriptionMin)
+    out.push({
+      kind: "meta",
+      detail: `description has ${chars(d)} characters (${LIMITS.descriptionMin}-${LIMITS.descriptionMax})`,
+    });
+  if (f.descriptions.length > 1) out.push({ kind: "meta", detail: `${f.descriptions.length} meta descriptions` });
+  const h1 = f.headings.filter((h) => h.level === 1).length;
+  if (h1 !== 1) out.push({ kind: "headings", detail: h1 ? `${h1} <h1> elements (one per page)` : "no <h1>" });
+  let prev = 0;
+  for (const h of f.headings) {
+    if (prev && h.level > prev + 1) {
+      out.push({ kind: "headings", detail: `<h${h.level}> "${h.text}" follows <h${prev}> (skips a level)` });
+      break;
+    }
+    prev = h.level;
+  }
+  const shown = f.images.filter((i) => !i.hidden && !i.src.startsWith("data:"));
+  const content = shown.filter((i) => i.inMain || !f.hasMain);
+  const noAlt = shown.filter((i) => i.alt === null);
+  const badAlt = content.filter((i) => i.alt && chars(i.alt) > LIMITS.altMax);
+  const unsized = content.filter((i) => !i.sized);
+  if (noAlt.length) out.push({ kind: "images", detail: `${noAlt.length} <img> without alt (e.g. ${noAlt[0]?.src})` });
+  if (badAlt.length)
+    out.push({
+      kind: "images",
+      detail: `${badAlt.length} alt texts over ${LIMITS.altMax} characters (move the detail into a caption; e.g. ${badAlt[0]?.src})`,
+    });
+  if (unsized.length)
+    out.push({
+      kind: "images",
+      detail: `${unsized.length} <img> without width and height (layout shift; e.g. ${unsized[0]?.src})`,
+    });
+  return out;
+}
+
+/**
+ * React Router's single-fetch data URLs of a page (what an in-site click requests), newest naming first:
+ * `/a` -> `/a.data`; `/a/` -> `/a/_.data` (then `/a.data`); `/` -> `/_.data` (then `/_root.data`, older 7.x).
+ */
+export function dataUrls(url: string): string[] {
+  const u = new URL(url);
+  const bare = u.pathname.replace(/\/+$/, "");
+  const paths = u.pathname.endsWith("/") ? [`${bare}/_.data`, bare ? `${bare}.data` : "/_root.data"] : [`${bare}.data`];
+  return paths.map((p) => `${u.origin}${p}${u.search}`);
 }
 
 /** `n` of `list`, the same on one day and moving on each day (rotation by day number). */
@@ -345,15 +566,31 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
   const rules = robotsRules(robotsTxt);
 
   let urls: string[] = [];
+  let entries: { loc: string; lastmod?: string }[] = [];
   try {
     const maps = await findSitemaps(site, o.get);
     if (!maps.length) add("sitemap", site.origin, "no sitemap (robots.txt Sitemap: lines, /sitemap.xml)");
-    else urls = [...new Set((await sitemapEntries(maps, o.get)).map((e) => e.loc))];
+    else {
+      entries = await sitemapEntries(maps, o.get);
+      urls = [...new Set(entries.map((e) => e.loc))];
+    }
   } catch (e) {
     add("sitemap", site.origin, `sitemap unreadable: ${(e as Error).message.slice(0, 120)}`);
   }
   for (const u of urls) if (!sameSite(u, site)) add("sitemap", u, "listed in the sitemap but not on this site");
   const own = urls.filter((u) => sameSite(u, site));
+  // lastmod: the content date of each page (search.ts submit re-sends a URL to IndexNow only when it grows)
+  const undated = entries.filter((e) => sameSite(e.loc, site) && !e.lastmod);
+  if (undated.length)
+    add(
+      "lastmod",
+      undated[0]?.loc ?? site.origin,
+      `${undated.length} of ${own.length} sitemap URLs have no <lastmod> (use the content's updated date, never the build date)`,
+    );
+  const tomorrow = Date.now() + 86_400_000;
+  for (const e of entries)
+    if (e.lastmod && sameSite(e.loc, site) && Date.parse(e.lastmod) > tomorrow)
+      add("lastmod", e.loc, `<lastmod> ${e.lastmod} is in the future`);
   const chosen = o.sample ? daySample(own, o.sample, o.day) : own;
   const inSitemap = new Set(own.map((u) => new URL(u).href));
   const facts = new Map<string, PageFacts>();
@@ -397,6 +634,26 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     else if (canon.length > 1) add("canonical", self, `${canon.length} different canonicals: ${canon.join(" ")}`);
     else if (canon[0] !== self) add("canonical", self, `canonical points at ${canon[0]}`);
     for (const body of f.jsonld) for (const p of jsonLdProblems(body)) add("json-ld", self, `JSON-LD ${p}`);
+    for (const q of pageQuality(f)) add(q.kind, self, q.detail);
+    // React Router: an in-site click loads `<path>.data`; a 4xx there breaks the click while the page itself works
+    if (r.html.includes("__reactRouterContext")) {
+      const tried: string[] = [];
+      let ok = false;
+      for (const d of dataUrls(self)) {
+        const status = (await once(d)).status;
+        if (status > 0 && status < 400) {
+          ok = true;
+          break;
+        }
+        tried.push(`${d} answers ${status || "nothing"}`);
+      }
+      if (!ok)
+        add(
+          "client-nav",
+          self,
+          `${tried.join(", ")}: an in-site click to this page fails (loaders must read the page path without ".data")`,
+        );
+    }
     for (const alt of f.hreflang) {
       if (!HREFLANG.test(alt.lang)) add("hreflang", self, `invalid hreflang code "${alt.lang}"`);
       if (alt.href === self) continue;
@@ -418,10 +675,18 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     if (u.pathname !== "/") twins.add(`${u.origin}${u.pathname.replace(/\/$/, "")}.md`);
     for (const feed of facts.get(new URL(url).href)?.feeds ?? []) if (sameSite(feed, site)) twins.add(feed);
   }
+  const twinOf = new Map<string, string>();
+  for (const url of chosen.slice(0, TWIN_PAGES)) {
+    const u = new URL(url);
+    if (u.pathname !== "/") twinOf.set(`${u.origin}${u.pathname.replace(/\/$/, "")}.md`, u.href);
+  }
   await pool([...twins], o.concurrency ?? 6, async (url) => {
     const r = await once(url);
-    if (r.status === 200 && !/noindex|none/i.test(r.xRobots))
+    if (r.status !== 200) return;
+    if (!/noindex|none/i.test(r.xRobots))
       add("twin-index", url, "answers 200 without X-Robots-Tag: noindex (a machine twin of a page)");
+    else if (twinOf.has(url) && !canonicalLink(r.link ?? "", twinOf.get(url) as string))
+      add("twin-canonical", url, `no Link: <${twinOf.get(url)}>; rel="canonical" header (the page it mirrors)`);
   });
 
   // the product's other hosts: a 200 page there without noindex gets indexed next to the site
@@ -434,6 +699,18 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     if (!meta.some((c) => /noindex|none/.test(c)))
       add("host-index", url, "answers 200 without X-Robots-Tag: noindex (not the site: app, API, downloads, previews)");
   });
+
+  // own-site links with utm_* tags: each click would overwrite the visitor's real last touch
+  const tagged = new Set<string>();
+  for (const url of chosen) {
+    for (const l of facts.get(new URL(url).href)?.links ?? []) {
+      if (tagged.has(l) || !ownLink(l, site)) continue;
+      const keys = [...new URL(l).searchParams.keys()].filter((k) => k.toLowerCase().startsWith("utm_"));
+      if (!keys.length) continue;
+      tagged.add(l);
+      add("internal-utm", l, `linked from ${url} with ${keys.join(", ")}`);
+    }
+  }
 
   // broken internal links from the checked pages
   const from = new Map<string, string>();
@@ -464,6 +741,15 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
       return;
     }
   });
+  // one title per page: two sitemap pages with the same title compete for the same query
+  const byTitle = new Map<string, string>();
+  for (const url of chosen) {
+    const t = facts.get(new URL(url).href)?.title;
+    if (!t) continue;
+    const first = byTitle.get(t);
+    if (first) add("meta", url, `same title as ${first}: "${t}"`);
+    else byTitle.set(t, url);
+  }
   // status problems of sitemap URLs are also counted when another page links them: keep one line per URL and kind
   const seen = new Set<string>();
   const unique = problems.filter((p) => {
@@ -552,9 +838,21 @@ export const HOW_TO_FIX: Record<Kind, string> = {
   hreflang: "every hreflang alternate must answer 200 and list this page back (reciprocal, valid language codes)",
   "json-ld": "JSON-LD must parse and carry @context https://schema.org and an @type on every node",
   "broken-link": "fix or remove links to missing pages, or redirect the old path to the page that replaced it",
+  "internal-utm":
+    "drop the utm_* tags from links between the site's own pages (blog CTAs, banners, nav); UTM only on off-site links",
   "host-index": "make every response of that host send X-Robots-Tag: noindex (Worker middleware or zone header rule)",
   "twin-index":
     "send X-Robots-Tag: noindex on machine twins (llms.txt, .md twins, feeds, /__manifest); never on sitemaps",
+  "client-nav":
+    "React Router loaders get `<path>.data` on in-site clicks: strip the .data suffix before reading the path (or use params); click a link on the live site to confirm",
+  meta: "give every page its own <title> of at most 60 characters and one meta description of 50-155 characters",
+  headings:
+    "one <h1> per page; headings go down one level at a time (add the missing h2, or style a lower level instead)",
+  images:
+    'every <img> needs alt (alt="" when decorative); content images: alt of at most 125 characters (detail goes in a caption) and width/height from the file\'s real size',
+  lastmod:
+    "give every sitemap URL a <lastmod>: the date its content last changed (front matter updated, release date), never the build date",
+  "twin-canonical": 'send Link: <page URL>; rel="canonical" with each .md twin, next to X-Robots-Tag: noindex',
   "gsc-sitemap": "Search Console reports errors in a submitted sitemap: fix the sitemap, then resubmit it",
   "gsc-fetch": "Googlebot could not fetch sitemap URLs (server error, 403, redirect error): make them answer 200",
   "gsc-noindex": "Google saw noindex on sitemap URLs: remove it or drop the URLs from the sitemap",
@@ -572,7 +870,7 @@ export function healthItems(product: string, day: string, problems: Problem[], s
   for (const p of problems) byKind.set(p.kind, [...(byKind.get(p.kind) ?? []), p]);
   return [...byKind].map(([kind, list]) => {
     const first = list[0] as Problem;
-    const what = kind === "broken-link" ? "linked URLs" : "sitemap URLs";
+    const what = kind === "broken-link" || kind === "internal-utm" ? "linked URLs" : "sitemap URLs";
     return {
       type: "error",
       uuid: uuidOf(`${product}:site-health:${kind}:${day}`),
@@ -610,10 +908,11 @@ if (import.meta.main) {
   });
   if (args.includes("--json")) console.log(JSON.stringify({ ...res, urls: undefined }));
   else {
-    for (const p of res.problems) console.log(`FAIL ${p.kind} ${p.url}: ${p.detail}`);
+    for (const p of res.problems)
+      console.log(`${ADVISORY_KINDS.has(p.kind) ? "WARN" : "FAIL"} ${p.kind} ${p.url}: ${p.detail}`);
     console.log(
       `site health ${siteArg}: ${res.checked} of ${res.sitemapUrls} sitemap URLs, ${res.links} links checked, ${res.problems.length} problems`,
     );
   }
-  process.exit(res.problems.length ? 1 : 0);
+  process.exit(res.problems.some((p) => !ADVISORY_KINDS.has(p.kind)) ? 1 : 0);
 }

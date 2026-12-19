@@ -56,6 +56,20 @@ The telemetry paragraph: what is collected (the table above, in plain words), th
 retention of events and errors (today's values from the retention table of tracking.md, not the targets), and the
 opt-out (the switch, GPC / Do Not Track on the web, any blocker; errors are still reported without an id).
 
+### Web pack: signals, storage and replay
+
+The website's `lib/telemetry.ts` and the app's `src/lib/telemetry.ts` call the Watch browser wrapper. It checks
+Global Privacy Control (GPC) and Do Not Track before creating persistent state. Either signal overrides a stored
+opt-in: no new persistent Watch ID, analytics events or replay. `setTrackingAllowed(false)` also opts out; error
+reporting can continue without a stored ID. This is separate from application cookies such as sign-in.
+
+To configure the Watch ID rather than opt out, the wrapper's `sdk.persistence` accepts `"memory"` instead of
+the default `"localStorage+cookie"`. Memory mode keeps the ID in memory; it does not turn off analytics or replay.
+The web pack enables replay with `replay: { profile: "open" }`; use `"mask-all"` instead to mask all text,
+inputs and images. Both honour `data-watch-mask` and `data-watch-block`. Verify the settings in each shipped web
+surface and describe actual behaviour, including any non-Watch integrations, rather than assuming this is the
+entire site's data collection.
+
 ## Apple (App Review 2.5.14, `PrivacyInfo.xcprivacy`, App Store Connect)
 
 - **Onboarding line (decided: no banner, no dialog):** one line on the existing welcome or first screen, above its

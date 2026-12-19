@@ -75,7 +75,9 @@ Help people find the product through channels measured to the sale, and stop the
   live site (deploy step + daily collector sample, issues go to the bugfix job); noindex pages are never also
   robots-blocked; app/API/preview hosts and `.md`/`llms.txt`/feed/`__manifest` twins send `X-Robots-Tag: noindex`;
   redirector/API links get `rel="nofollow"`; ImageObject JSON-LD has creator, license, acquireLicensePage; after a fix
-  resubmit the sitemap and press Validate fix. Expected reasons (http/www redirects, tracked-link alternates,
+  resubmit the sitemap and press Validate fix. It also prints advisory WARN lines (bugfix issues, never a failed
+  deploy): `meta` (title <= 60, description 50-155), `headings`, `images`, `lastmod` (content date),
+  `twin-canonical` (`.md` twins send `Link: rel="canonical"`), `client-nav` (React Router `.data` URL fails). Expected reasons (http/www redirects, tracked-link alternates,
   guessed-URL 404s, `/cdn-cgi/`, crawled/discovered not indexed) are never "fixed".
 - Measure to the order before spending on any channel; no number, no spend.
 - Stop rules: 28 days without anyone reaching an intent step = run less; 56 days without a sign-up = stop. The

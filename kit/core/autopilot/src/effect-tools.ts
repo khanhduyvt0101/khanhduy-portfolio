@@ -17,6 +17,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import { markdownToText } from "./markdown.ts";
 import type { Exec } from "./types.ts";
 import { scrub, shell } from "./util.ts";
 
@@ -322,7 +323,8 @@ export async function sendMail(
     "Content-Type: text/plain; charset=utf-8",
     "Content-Transfer-Encoding: 8bit",
   ];
-  const text = `${body.trimEnd()}${p.footer ? `\n\n${p.footer}` : ""}\n`;
+  // the mail is plain text: markdown the session wrote reads as prose (no raw `**`, `#`, `[x](y)`; lists keep `- `)
+  const text = `${markdownToText(body, { breaks: true }).trimEnd()}${p.footer ? `\n\n${p.footer}` : ""}\n`;
   const out = await c.exec(shell(p.transport), {
     stdin: `${headers.join("\r\n")}\r\n\r\n${text.replace(/\n/g, "\r\n")}`,
     env: c.env,

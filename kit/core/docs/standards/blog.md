@@ -28,14 +28,20 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
    section opens with a sentence that stands alone; a visible FAQ of 3-6 real questions at the end. Every number
    has a source link or "our data, <date>". A visible author with a bio, Published and Updated dates that match the
    structured data (changed only after a real change), and a disclosure line ("written with AI assistance and
-   reviewed by ...; illustrations are AI-generated; screenshots are real").
+   reviewed by ...; illustrations are AI-generated; screenshots are real"). The author is a real person with an
+   author page on the site (`/authors/<id>`: name, the same one-line bio, public profiles, the list of their posts);
+   only public profile data, never a private address.
    Why: answer engines quote the top of a page; trust signals are judged on what the reader sees.
 
-5. Markup in the server HTML. One JSON-LD graph per post: `BlogPosting` (headline, description, author, publisher
-   with logo, dates, `image` with 16:9, 4:3 and 1:1 crops of at least 50,000 pixels each), `ImageObject` for the
+5. Markup in the server HTML. One JSON-LD graph per post (`kit/core/site` `articleGraphLd`, nodes tied by `@id`):
+   `BlogPosting` (headline, description, author = a `Person` whose `url` is the author page and `sameAs` the public
+   profiles, publisher = the `Organization` with logo, dates, `image` with 16:9, 4:3 and 1:1 crops of at least 50,000
+   pixels each); docs and changelog pages use `TechArticle`, comparison pages `Article`. `ImageObject` for the
    hero and key diagrams (caption, size, credit, plus `creator`, `license` and `acquireLicensePage`, which
    Search Console's Image metadata report asks for), `BreadcrumbList`; `FAQPage` only for a visible FAQ; never
-   `HowTo`. Self canonical with an absolute URL; title at most 60 characters, description 120-155. Several
+   `HowTo`. Self canonical with an absolute URL; title at most 60 characters, description 120-155; `twitter:title`,
+   `twitter:description` and `twitter:image` next to Open Graph. The sitemap's `lastmod` is the post's Updated date
+   (the same as `dateModified`), never the build date: IndexNow re-sends only URLs whose `lastmod` grew. Several
    languages: one URL per language, `hreflang` both ways plus `x-default`, canonical in the same language, slug,
    alt text and image file names translated.
    Check: the site's post test or the pre-publish checklist (skill reference) passes.
@@ -47,7 +53,11 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
    trademarked characters or logos are never generated: use real captures. Generated images are captioned as
    AI-generated and carry the IPTC digital source type `trainedAlgorithmicMedia` in their metadata; real captures
    never do. WebP at several widths with `width`/`height`, the hero eager with high fetch priority, the rest lazy,
-   about 200 KB for the hero and 100 KB for others; alt text of 10-125 characters in the page language.
+   about 200 KB for the hero and 100 KB for others; alt text of 10-125 characters in the page language (longer
+   detail goes into the caption). Charts are drawn in code from the real numbers, in the brand's `palette.json`
+   colours and the site's font (never a plotting library's default colours), with a source line and a claims row
+   per number. Covers of one site rotate through the palette's colours so an index never shows a row of identical
+   covers. Tables give the first column a header and mark row labels as row headers (`<th scope="row">`).
    Why: an image the reader cannot learn from is weight; AI-drawn interfaces and fake results mislead readers and
    break search engines' rules on AI content.
 
@@ -89,3 +99,32 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
    Why: the blog jobs ran unboxed only because the session drove the generator; the brief is session text, so only
    deterministic code reads it, and the generator sees nothing but a fixed template around plain words.
    Check: `host/autopilot/blog-images.test.ts`, `host/autopilot/blog.test.ts`.
+
+11. Links inside the site carry no UTM tags. Calls to action, product boxes, banners and body links from a post to
+   another page of the same site (or another host of its domain, such as the app's sign-up) are plain links; `utm_*`
+   tags go only on links placed off the site (`attribution.md` rule 1). Which post sent a visitor to sign up is read
+   from the page path in watch, not from tags.
+   Why: a tagged own-site click is counted as a new visit source and replaces the visitor's real first or last touch
+   (search, a referral), so search traffic is reported as `blog` and the post that ranked earns no credit.
+   Check: `site-health.ts` reports `internal-utm` (`host/autopilot/site-health.test.ts`).
+
+12. Releases get human changelog pages. A site whose product ships versions renders its release notes as HTML:
+   `/changelog` (newest first: date, a one-line headline, a two-line summary) and `/changelog/<version>`. The
+   headline names the main user-facing change ("Signed updates for every download"), not the version; the page
+   title is `<headline> · <product> <version>` within 60 characters, the H1 the headline with version and date
+   beneath, `TechArticle` + `BreadcrumbList` markup with `datePublished` = the release date, sitemap `lastmod` the
+   same date. Each page links its previous and next release and the docs pages of what changed. A patch with only
+   internal fixes joins the next real release's page instead of its own thin page. Raw notes (`.md`, `/releases/
+   <version>`) stay machine twins: `X-Robots-Tag: noindex` plus `Link: <the changelog page>; rel="canonical"`
+   (`kit/core/site` `noindexTwins` with a map). The release job writes the headline and summary with the notes.
+   Why: a version-numbered page answers no search; feature-named entries are what competitors' changelogs rank for,
+   and dated changes keep AI answers about the product current.
+   Check: the site's changelog test; live `site-health.ts` (`twin-canonical`, `meta`).
+
+13. A second look before a page ships. When the host offers an advisor (`product-decisions.md` rule 8; the blog job
+   has it by default), a new post, a comparison page or a rewritten page gets one critique of the draft before it
+   ships: does the title match the query's intent, does the first screen answer it, is every claim sourced, which
+   internal links are missing. Verify each point, apply what holds, rate the call. After the deploy the run reads
+   the live page's `site-health.ts` lines (`meta`, `headings`, `images`, `client-nav`) and fixes them.
+   Why: in a review of a twelve-page content release, the critique found two pages whose title missed the query
+   and a dozen missing hub links that every automated check had passed.

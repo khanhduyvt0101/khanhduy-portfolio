@@ -51,7 +51,7 @@ test("advisor: host setting, log rows of this product since a date, weekly summa
   expect(advisorCalls(join(h.dir, "missing.jsonl"), "acme", 0)).toEqual([]);
 });
 
-test("advisor prompt line: feature and growth by default, opted-in jobs, never others or without a host advisor", () => {
+test("advisor prompt line: feature, growth and blog by default, opted-in jobs, never others or without a host advisor", () => {
   const h = host("KIT_ADVISOR_CMD=acme-advisor\nKIT_ADVISOR_LOG={log}");
   writeFileSync(h.log, `${row(Date.now() - DAY, { product: "acme", job: "growth", cost_usd: 2, verdict: "kept" })}\n`);
   const raw = {
@@ -60,6 +60,7 @@ test("advisor prompt line: feature and growth by default, opted-in jobs, never o
       jobs: [
         { id: "feature", kind: "feature" },
         { id: "growth", kind: "growth" },
+        { id: "blog", kind: "blog" },
         { id: "bugfix", kind: "bugfix" },
         { id: "launch", kind: "custom", advisor: true },
         { id: "ops", kind: "custom" },
@@ -74,7 +75,7 @@ test("advisor prompt line: feature and growth by default, opted-in jobs, never o
     if (!job) throw new Error(`no job ${id}`);
     return buildPrompt(s, job, parts);
   };
-  for (const id of ["feature", "growth", "launch"]) {
+  for (const id of ["feature", "growth", "blog", "launch"]) {
     expect(prompt(id)).toContain('- second-opinion advisor: `acme-advisor "<facts + one question>"`');
     expect(prompt(id)).toContain("`product-decisions.md` rule 8");
     expect(prompt(id)).toContain("rate the call with the command it prints");
@@ -85,6 +86,8 @@ test("advisor prompt line: feature and growth by default, opted-in jobs, never o
   // the when-clause rides in the run facts, so product prompt overrides get it too
   expect(prompt("feature")).toContain("ask once per decision for ranking two or more open requests");
   expect(prompt("launch")).toContain("ask once per decision for your draft proposals, positioning");
+  // a new or rewritten page gets one critique before it ships (blog.md rule 13)
+  expect(prompt("blog")).toContain("ask once per decision for a critique of a new or rewritten page before it ships");
   for (const id of ["bugfix", "ops", "feature-quiet"]) expect(prompt(id)).not.toContain("second-opinion advisor:");
   const none = resolveSettings(raw as never, h.dir, { ...h.env, KIT_HOST_ENV: join(h.dir, "missing") });
   const feature = none.jobs.find((j) => j.id === "feature");

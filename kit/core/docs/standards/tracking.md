@@ -200,3 +200,17 @@ are `attribution.md` (skill `kit-attribution`); store labels and the privacy-pag
 
 Not built: a consent-banner framework, a region switch, a replay vendor, an OpenTelemetry mandate, a log
 sink, per-product dashboards, a compile-time tie between the Swift/Kotlin and the TypeScript catalogues.
+
+## Verify a web telemetry migration
+
+Removing an SDK from the repository does not remove a script injected by the CDN, hosting integration or tag
+manager. After cutover, inspect the raw HTML responses from the deployed site on representative routes, including
+any other hostname or cache variant that serves its own HTML. Search for the old script URL and inline loaders.
+Compare with the origin or built HTML where available: a script present only in the public response may have been
+added after the build.
+
+In a clean browser profile without blockers, check Network on the first load and after navigating between routes.
+Include requests sent during navigation and first-party collector paths, not just requests to known vendor domains.
+Use the initiator and the destination to find a remaining loader; an absent script tag alone does not prove that the
+old collector stopped. Remove the obsolete injection at its source, refresh affected caches if needed, and repeat
+the check on the live response. Confirm the expected new ingest path and that the old loader and requests are gone.

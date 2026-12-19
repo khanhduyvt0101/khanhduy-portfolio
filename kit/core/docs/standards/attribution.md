@@ -6,7 +6,9 @@ follow `tracking.md` rule 15: set for everyone, no consent prompt, not set under
 Track or the opt-out switch.
 
 1. Every link a product places outside itself MUST carry a channel tag (`utm_source`, `utm_medium`,
-    `utm_campaign`, optional `utm_content`; lowercase short codes, convention in the skill `kit-attribution`), best
+    `utm_campaign`, optional `utm_content`; lowercase short codes, convention in the skill `kit-attribution`), and a
+    link between its own pages or hosts MUST NOT (a tagged own-site click becomes a new touch and overwrites the
+    visitor's real source; `site-health.ts` reports it as `internal-utm`), best
     as the tracked link `/go/<channel>/<campaign>[/<content>]`, which redirects only to a page of the same site;
     posting tools build it with `goLink` (the post's id as `<content>`). A per-post short code `/go/<code>` (said or
     shown in a video) is handled by the Kit too: one segment that is not a known channel or alias (`GO_CHANNELS`)

@@ -40,13 +40,16 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
    `no fix made: <agent summary>`, `stopped: <why>` (quota, kill switch), else `not fixed: needs you (<one
    line>)`. An incident is open while any urgent message of the product is younger than `trigger.cooldownMin`:
    further issues of it (cooldown, duplicate, running, pending, a second claim) send nothing and their runs go to
-   the digest. Everything else waits for the digest.
+   the digest, except a run that ends on an owner money ask: its outcome is always sent. Everything else waits for
+   the digest.
    Why: owner rule against spam; one incident with several issues used to send one message per issue and run.
    Check: `classify()`, `reportUrgent()`; the contract test (`2 messages per incident`).
 
 7. An immediate `needs you` notice MUST be sent at most once per window (`report.dedupeWindowH`, 24 h).
-   The key is product + job + outcome, never the text. Repeats raise a counter that the digest shows (`×N`).
-   An urgent `no agent started` is also deduplicated within this window by product + reason.
+   The key is product + job + outcome, never the text; an owner money ask adds a digest of its whole ask, so two
+   different asks are two notices and the same ask repeated is one. Repeats raise a counter that the digest shows
+   (`×N`). An urgent `no agent started` is also deduplicated within this window by product + reason + issue title
+   (two issues held by quota are two incidents).
    Why: alerts repeat within hours, and comparing texts misses repeats that differ by an id or a time.
    Check: the contract test (`a spend cap ... the owner hears it once`, `2 messages per incident`).
 
@@ -118,15 +121,26 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
     `command` sink and every host script hand their message to it, and nothing else posts there. At once only: a
     product down, an owner-tagged ask (rule 10, a customer waiting for the owner's answer), an urgent issue not fixed
     (rule 6) and events the owner asked for by name (a new sale). Everything else waits for the router's summary, at
-    most twice a day, which is a decision list: asks; problems nobody works on, or still open after 24 h; cost
-    increases past a set amount per month. Then two count lines: problems agents are still on (product names
-    only) and problems fixed or gone since the last summary. No releases, routine work, run counts, ids, hashes,
-    paths or links; nothing is sent when the list is empty (the count lines alone never send). A sender check lists
-    every program and message pattern allowed to post to the chat, fails on any other, and hands each new finding
-    to an agent once.
+    most twice a day, which is a decision list: asks; new problems nobody works on; cost increases past a set
+    amount per month. Code renders it, never a model: the Hub's `hub-status --digest` (`owner-digest.ts`) takes the
+    router's finished lines and adds what the Hub knows itself, so every number is the Hub's (hub.md rule 18).
+    A product down for less than the router's page threshold is not paged: the router passes it as an `outage`
+    line and the evening summary names it once (`short outages: name N min (hh:mm)`).
+    A problem older than a day is no longer a bullet: it joins one `still open: name (N d)` line with the items past
+    their SLA (evening only). The evening summary always goes out with ONE money line (revenue net, cost, month
+    forecast against the budget, window named), ONE autopilot line (releases, failed releases, held runs, problems
+    agents are on, since the last summary) and one Hub link; the morning one carries only asks, new problems and
+    money exceptions (over or heading over budget, a cost increase) and is not sent without them. At most 6
+    bullets (asks never dropped), then `+N more on the Hub`; per-app lines only for exceptions, so 100 products
+    read like 10. No merges, PR counts, cents, ids, hashes or paths. A sender check lists every program and message
+    pattern allowed to post to the chat, fails on any other, and hands each new finding to an agent once; it runs
+    on its own timer, never inside the summary's send.
     Why: owner correction: each new script, timer and job that posted to the shared chat directly, and a summary
     full of releases, counts and fixed items, made the chat unreadable; the few lines that needed him were lost.
-    Check: the router's sender check exits 0; its summary of a day with only releases and fixed items is empty.
+    Owner 2026-12-19 ("the reports did not cover autopilot and costs"): a decision list with no money number left
+    him blind on cost and revenue, and the same open item as a full bullet in 7 reports in a row read as noise.
+    Check: the router's sender check exits 0; its morning summary of a day with only releases and fixed items is
+    empty; `hub-status --digest` prints the same revenue and cost figures as the Overview.
 
 Recommended channel (a capability, not a requirement): one bot in one group chat with one topic per product and
 one for the fleet; each product's `command` sink posts to its own topic, the fleet digest to the fleet topic.

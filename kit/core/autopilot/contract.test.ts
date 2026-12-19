@@ -1208,6 +1208,31 @@ describe("pipeline", () => {
     expect(classify({ ...r, kind: "bugfix" } as unknown as RunRecord)).toBeNull();
   });
 
+  test("urgent outcome: a fix PR the autopilot merges is not a needs-you page", () => {
+    const s = setup();
+    const r = { commit: null, status: "ok", outcome: "pr_open", detail: "", action: "", handoff: "" };
+    const end = urgentOutcome(
+      s,
+      { ...r, pr_url: "https://git.example/acme/demo/pull/12" } as unknown as RunRecord,
+      "x",
+    );
+    expect(end.severity).toBe("failed");
+    expect(end.text).toContain("not fixed yet: fix waits for its merge (https://git.example/acme/demo/pull/12)");
+    expect(end.text).not.toContain("needs you");
+    // an owner-tagged money ask on the same PR still waits for the owner
+    const money = urgentOutcome(
+      s,
+      {
+        ...r,
+        action: "needs: owner(money) raise the OpenAI cap to $40",
+        pr_url: "https://git.example/acme/demo/pull/12",
+      } as unknown as RunRecord,
+      "x",
+    );
+    expect(money.severity).toBe("needs you");
+    expect(money.text).toContain("needs you (needs: owner(money) raise the OpenAI cap to $40)");
+  });
+
   test("urgent issue: start + outcome = 2 messages per incident", async () => {
     const s = setup();
     script("fix", "fix");
@@ -2737,6 +2762,64 @@ describe("reporting", () => {
       expect(daily.text).toContain("release deploy_failed ×2");
       expect(daily.text).toContain("bugfix human_needed ×1");
       expect(sent()).toBe(daily.text);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("distinct owner money asks are distinct notices; the same ask repeated is one (rule 7)", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const now = Date.now();
+    try {
+      const ask = (i: number, action: string) => ({
+        ...record({ job: "feature", kind: "feature", outcome: "merged", action }),
+        run_id: `money-${i}`,
+        ended_at: now,
+      });
+      const lanes = [];
+      for (const [i, a] of [
+        "needs: owner(money) Approve the 20 US$ API top-up.",
+        "needs: owner(money) Renew the certificate for €90.",
+        "needs: owner(money) Approve the 20 US$ API top-up.",
+      ].entries())
+        lanes.push((await reportRun(ledger, s, ask(i, a), "", { env, now: now + i })).lane);
+      expect(lanes).toEqual(["sent", "sent", "repeat"]);
+      expect(sent()).toContain("top-up");
+      expect(sent()).toContain("€90");
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("urgent: a quota hold per issue, and a money ask from a second issue of an open incident still reaches the owner", async () => {
+    const s = setup();
+    const ledger = Ledger.open(s.stateDir);
+    const now = Date.now();
+    try {
+      expect(await reportNoStart(s, { reason: "quota", issue: "DEMO-101 TTS down" }, { env, now })).toBe(true);
+      // same issue, same reason inside the window: one message
+      expect(
+        await reportNoStart(s, { reason: "quota", issue: "DEMO-101 TTS down" }, { env, now: now + 3600_000 }),
+      ).toBe(false);
+      // another issue blocked by quota hours later is another incident (was one key per product + reason)
+      expect(
+        await reportNoStart(s, { reason: "quota", issue: "DEMO-102 TTS down" }, { env, now: now + 2 * 3600_000 }),
+      ).toBe(true);
+      // a run of a second issue inside the incident window owns no message, but its money ask is staged
+      const r = {
+        ...record({
+          status: "failed",
+          outcome: "human_needed",
+          action: "needs: owner(money) raise the TTS cap to €40",
+        }),
+        run_id: "urgent-2",
+        ended_at: now,
+      };
+      const lane = stageRunReport(ledger, s, r, "", now, { title: "DEMO-103 voice slow", owner: false }).lane;
+      expect(lane).toBe("held");
+      const plain = { ...r, run_id: "urgent-3", action: "" };
+      expect(stageRunReport(ledger, s, plain, "", now, { title: "DEMO-104", owner: false }).lane).toBe("silent");
     } finally {
       ledger.close();
     }

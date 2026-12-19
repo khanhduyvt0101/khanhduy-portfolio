@@ -133,6 +133,34 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
     at 62 % read like alarms next to the one real item. Check: `bun test services/hub/client/test/colour-rule.test.ts
     services/hub/client/test/cpu-tone.test.ts`.
 
+18. Money and users follow ONE metric contract (`services/hub/server/src/metric-contract.ts`); every card, tile,
+    table, digest line and report that shows revenue, sales or users reads it, and names its window on the card
+    ("Revenue · net · Dec 1–19", "Users 7 d · to Dec 18").
+    - Revenue = the cashbook revenue ledger once it books revenue for any product (then the only source; a watch
+      revenue metric is read only by a hub whose cashbook books none). Per currency: gross, refunds (count) /
+      refunded (amount), net = gross - refunded, sales = sale entries. Production only; test mode, staging, voided
+      owner tests and $0 / 100 %-off orders are never entries; a refund counts on the day it was made. USD is the
+      headline, another currency (VND) is shown beside it, never converted or added.
+    - Windows: "month to date" = calendar month of the business zone (`HUB_TIMEZONE` = cashbook's) through today
+      (header, Overview card, Money this month, fleet line, Costs, digest); a period tile = the last N business days
+      incl. today, from cashbook `/api/revenue` (per day), and says so. Paid sales = the ledger's sale entries.
+    - Users = unique persons with a production event (watch `person_day`, identities merged, bots/internal/server
+      counters excluded at ingest). DAU one UTC day, WAU the 7 days ending it, MAU the 30, exact for every day of any
+      range. "Users 7 d" = the WAU of the newest complete day, the same number as the Overview and Analytics WAU.
+    Why: the header and Overview read a watch metric that lagged the ledger by one sale ($1,990 / 11 sales) while
+    Costs read the ledger ($2,438 gross, $2,239 net, 12 sales), and a long watch read carried a week-old WAU (56)
+    beside the header's 5,680. Check: `bun test services/hub/server/test/metric-contract.test.ts`; daily
+    `bun services/hub/server/src/money-check.ts` (exit 1 on any drift, run under a watch cron check-in).
+    - Every other number shown in more than one place follows the same rule: one source, the window on the card,
+      same window = same number (`consistency.ts` checkPages, run by money-check and by any demo built from a
+      snapshot). Cost = cashbook (summary month = its daily rows; header, fleet table, Money this month, Costs:
+      "Cost · Dec 1–19"; the product Overview tile, Analytics and fleet Analytics: the period's business days incl.
+      today, "Cost · Nov 20 – Dec 19"). Profit / Net = USD net revenue - cost of the same month (Overview Net =
+      Costs Profit). Budget used and forecast = cashbook's summary (= its budget list), forecast window = the whole
+      month. Errors: "Errors · last 24 h" (watch rolling 24 h) and "Errors · <complete UTC days>" are two named
+      windows, never one label. Sign-ups = the product's own count (collector metric `signups`, `new_users`,
+      `accounts_created`, `waitlist_signups`), else its `signed_up` events; a store click is not a sign-up.
+
 ## Not built
 
 - `services/hub` itself is being built in phases; until it ships, a company's own hub follows these rules.

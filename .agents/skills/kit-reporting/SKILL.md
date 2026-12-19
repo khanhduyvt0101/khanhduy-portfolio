@@ -55,9 +55,11 @@ message from run data. You configure sinks; you do not write a notifier.
      `needs you` and an unfixed `urgent` outcome (`KIT_REPORT_JOB=urgent`, severity `needs you`), and queues
      everything else keyed by `KIT_REPORT_PRODUCT` + `KIT_REPORT_JOB` (a newer message replaces the older one) for
      the owner's own scheduled summary. The runner does not change; the router lives on the host, not in the kit.
-     The summary is a decision list, never a status page (`reporting.md` rule 15): asks, problems nobody works on or
-     open over 24 h, cost increases past a set amount; then one count line of what agents are on and one of what was
-     fixed; nothing at all when the list is empty. Give the router a sender check (allowed programs + message
+     The summary is a decision list, never a status page (`reporting.md` rule 15): asks, new problems nobody works on,
+     cost increases past a set amount. Let the Hub render it (`hub-status --digest <lines.json> --json`, owner-digest.ts):
+     the router passes its finished lines, the Hub adds products down, items past SLA, ONE money line and ONE autopilot
+     line from its own figures, problems older than a day become one `still open` line. Evening always sent, morning
+     only with an ask / new problem / money exception; fall back to the router's own layout when the Hub cannot answer. Give the router a sender check (allowed programs + message
      patterns) so a new script cannot post to the chat around it.
    - `webhook`: incoming webhooks of chat tools that take `text` or `content`.
    - `mail` (`{ type: "mail", to: "<owner address>", urlEnv: "<ENV_NAME>", secretEnv: "<ENV_NAME>" }`): one mail per

@@ -61,8 +61,9 @@ Blocking checks before a new post:
   their app. A post that names no winner, or where ours loses on every point, is not published.
 - Must include one of: own numbers, real screenshots or recordings, a tested procedure, a template, a free tool.
 - FAQ: 3-6 real questions (search numbers, support) at the end, visible.
-- Product mentions only where the product solves the step; at most one product box and one call to action with
-  UTM tags (`utm_source=blog&utm_medium=organic&utm_campaign=<slug>`).
+- Product mentions only where the product solves the step; at most one product box and one call to action, as
+  plain links: no `utm_*` on links to the site's own pages or app (standard `blog.md` rule 11; a tagged own-site
+  click replaces the visitor's real search or referral touch). UTM only on links posted off the site.
 - Visible author + bio link, Published and Updated dates equal to the JSON-LD, a disclosure line.
 - Internal links: 3-5 per 1,000 words with descriptive anchors (hub, siblings, product page), and edit 2 older posts
   to link to the new one. Sitemap with `lastmod` and image entries; ping the index-now endpoint on publish.
@@ -73,11 +74,15 @@ Blocking checks before a new post:
 
 ## 3. Markup
 
-One JSON-LD `@graph` in the server HTML: `BlogPosting` (headline, description, author Person with url, publisher
-Organization with logo, datePublished, dateModified, mainEntityOfPage, `image`: the hero's 16:9, 4:3 and 1:1 crops),
+One JSON-LD `@graph` in the server HTML, built with `kit/core/site` `articleGraphLd` (nodes tied by `@id`:
+`<site>/#organization`, `<site>/authors/<id>#person`): `BlogPosting` (headline, description, author Person whose
+`url` is the author page `/authors/<id>` and `sameAs` the public profiles, publisher Organization with logo,
+datePublished, dateModified, mainEntityOfPage, `image`: the hero's 16:9, 4:3 and 1:1 crops),
 `ImageObject` for hero and key diagrams (contentUrl, caption, width, height, creditText, copyrightNotice, creator
 Organization, license and acquireLicensePage, e.g. the terms page: Search Console mails about each missing one),
 `BreadcrumbList`; `FAQPage` only for a visible FAQ; no `HowTo`; `SoftwareApplication` belongs on product pages.
+Docs and changelog pages: `TechArticle`; comparison and landing pages: `Article`. The author page carries
+`profilePageLd` and lists the person's posts. Date-only values are fine; never invent a time of day.
 Several languages: `/<lang>/blog/<slug>` per language, each page lists every version and itself in `hreflang`
 plus `x-default`, canonical in the same language, each version written natively.
 
@@ -97,6 +102,12 @@ Hard rules: no generated image passed off as a screenshot, a result, a real pers
 images are real outputs; no trademarked characters, card art or game logos; for grief topics no photoreal people
 (still life, candles, hands, paper); medical diagrams checked or not used; no fake text, UI or badges. Caption
 generated images "Illustration (AI-generated)".
+
+**Charts and covers.** Charts come from the real numbers (the query or file named in the claims row) and are drawn
+in code in the brand's `palette.json` colours and the site's font: a plotting library's default colours and font
+look foreign next to the site. Label axes and units, put the source and date under the chart, keep SVG or WebP
+with `width`/`height`. Covers of one site rotate through the palette (background field and accent per post, noted
+in the brief) so the blog index never shows a row of same-coloured covers.
 
 **Brand kit** (`brand/` in the product repo, made once): `logo.png`, `palette.json` (3-5 `{name, hex}`), `style.md`
 (one paragraph: medium, lighting, line weight, mood, what to avoid), `style-ref.png` (one approved hero). Every
@@ -170,11 +181,15 @@ Content
 - [ ] Answer within the first 80 words; one H1; no skipped heading levels.
 - [ ] Every number sourced or "our data, <date>"; external links answer 200.
 - [ ] No filler phrasing, no invisible Unicode; facts checked against the product's docs and changelog.
-- [ ] Byline + bio link; visible dates equal the JSON-LD; disclosure line; at most 3 product mentions + 1 CTA.
+- [ ] Byline + bio link to the author page; visible dates equal the JSON-LD; disclosure line; at most 3 product
+      mentions + 1 CTA.
+- [ ] Second look done when the run has an advisor (standard rule 13): its points checked, applied or rejected, rated.
 Markup
 - [ ] Title <= 60, description 120-155, unique slug, self canonical (absolute).
 - [ ] hreflang both ways + `x-default` when multilingual; canonical in the same language.
-- [ ] JSON-LD parses; BlogPosting has headline, author, dates, 3 image ratios >= 50,000 px; no HowTo.
+- [ ] JSON-LD parses; one `@graph` with BlogPosting (headline, Person author with `@id` and url, dates, 3 image
+      ratios >= 50,000 px), BreadcrumbList, Organization; no HowTo.
+- [ ] Tables: first column has a header, row labels are `<th scope="row">`; every `<img>` has width/height.
 - [ ] >= 3 internal links in and out (hub, product page); sitemap entry with lastmod and image; index-now pinged.
 - [ ] The page renders its main content without JavaScript and is indexable.
 Images
@@ -182,7 +197,10 @@ Images
       after you looked at it.
 - [ ] `<cmd> check POST_DIR --publish` passes (no baked text, sizes, alt per language, metadata, captions); its
       result line is in the run summary. No image command: real captures + the OG image, alt on each.
-- [ ] og:image 1200x630 + og:image:alt; `twitter:card=summary_large_image`; descriptive hyphenated file names.
+- [ ] og:image 1200x630 + og:image:alt; `twitter:card=summary_large_image` + `twitter:title`/`description`/`image`;
+      descriptive hyphenated file names.
+- [ ] After the deploy: an in-site click from the blog index opens the post (React Router: its `.data` URL answers
+      200; `site-health.ts` `client-nav`), and the post has no `meta`/`headings`/`images` lines.
 
 ## 6. Monthly refresh and prune
 
@@ -192,3 +210,17 @@ product role is improved, merged or removed (or `noindex` if readers still need 
 that changed a price, limit, plan or feature name, search the content dir for the old value (fixed string, then
 read each hit: the same number can mean something else) and fix every page that states it in one refresh. Judge changes after core
 search updates over 1-2 update cycles, not weeks.
+
+## 7. Changelog pages (standard rule 12)
+
+- Source: the release notes the release job writes, plus one headline and a two-line summary per version (the
+  release prompt asks for them). Headline = the main user-facing change in plain words, about 45 characters at most.
+- `/changelog`: newest first, date + headline + summary, each linking its page and the docs page of what changed.
+  `/changelog/<version>`: title `<headline> · <product> <version>` (<= 60), H1 = headline, version and date under it,
+  the notes, previous/next release links, a "Related docs" line. `TechArticle` + `BreadcrumbList`
+  (`articleGraphLd` `type: "TechArticle"`), sitemap `lastmod` = release date; the index's `lastmod` = newest release.
+- Thin patch releases (only internal fixes) fold into the next real release's page; do not pad them.
+- Raw notes (`/releases/<v>`, `.md`) stay reachable for tools: `X-Robots-Tag: noindex` + `Link: <changelog page>;
+  rel="canonical"`, never in the sitemap. A manifest other tools read (`latest.json`) stays byte-stable.
+- React Router: loaders read the slug or version from params (or the path with `.data` stripped): in-site clicks
+  request `<path>.data`, and a loader that parses `request.url` as-is answers 404 there while a full load works.

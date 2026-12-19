@@ -5,6 +5,12 @@ current submission rules before you start: rules change.
 
 ## Site ready
 - Search console and the second search engine's webmaster tools verified for the domain; sitemap submitted to both.
+- Measurement wired where the jobs run (key names only, values in the product's secret store): `GSC_CREDENTIALS` or
+  `GSC_TOKEN_COMMAND`, `BING_WEBMASTER_API_KEY` (the site added on that webmaster account), `INDEXNOW_KEY` (served
+  at `/indexnow.txt`), `WATCH_URL`/`WATCH_KEY`; `autopilot.search` scheduled daily (`search.ts collect`). Proof: the
+  next deploy log says `submitted` (not `skipped`) per engine and watch shows `gsc_*` metric events.
+- Sitemap rows carry each page's content date as `lastmod`; `.md` twins send `noindex` + `Link: rel="canonical"`;
+  live `site-health.ts` prints no FAIL line (WARN lines become bugfix issues).
 - Every page has a title, description, canonical URL and social preview image; `robots.txt` blocks no
   crawler (`growth.md` rule 19): every search engine, AI search and assistant fetcher, and the training crawlers
   (`GPTBot`, `CCBot`, `Google-Extended`, ...) are allowed; a content signal, if set, says `ai-train=yes`; no edge or

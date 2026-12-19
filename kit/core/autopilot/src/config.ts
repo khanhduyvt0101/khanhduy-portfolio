@@ -357,7 +357,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
       : null,
     source: d.source ?? (j.kind === "bugfix" ? "watch-urgent" : "none"),
     toolsets: [...(d.toolsets ?? toolsets)],
-    advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth"),
+    advisor: d.advisor ?? (j.kind === "feature" || j.kind === "growth" || j.kind === "blog"),
     watch: d.watch ? { project: d.watch.project.trim(), keyEnv: d.watch.keyEnv.trim() } : null,
     protectedPaths: [...protectedPathsOf({ kind: j.kind, protectedPaths: d.protectedPaths, inputs: d.inputs })],
     effects: effectSpecs(j.id, d.effects ?? {}),

@@ -119,7 +119,9 @@ function advisorLine(s: Settings, job: Job, now: number): string {
   const when =
     job.kind === "feature"
       ? "ranking two or more open requests, a synthesis of 5+ feedback items, or choosing an own idea"
-      : "your draft proposals, positioning, a launch or channel plan, copy or a creative before it ships";
+      : job.kind === "blog"
+        ? "a critique of a new or rewritten page before it ships (intent and title fit, answer first, sources, internal links)"
+        : "your draft proposals, positioning, a launch or channel plan, copy or a creative before it ships";
   return [
     `- second-opinion advisor: \`${s.advisor.command} "<facts + one question>"\` (standard \`product-decisions.md\` rule 8)`,
     `  ask once per decision for ${when}; give it the facts and your draft; verify every claim, decide yourself,`,

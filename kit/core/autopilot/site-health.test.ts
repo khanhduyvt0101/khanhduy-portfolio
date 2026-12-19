@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import type { Get } from "./scripts/search.ts";
 import {
+  ADVISORY_KINDS,
+  canonicalLink,
   checkSite,
+  dataUrls,
   daySample,
   type Fetch,
   type Fetched,
@@ -9,6 +12,7 @@ import {
   inspectionProblems,
   jsonLdProblems,
   pageFacts,
+  pageQuality,
   robotsAllows,
   robotsRules,
   sitemapProblems,
@@ -17,8 +21,17 @@ import {
 // Search Console reports what a crawler sees on sitemap URLs; these checks catch it before Google does.
 
 const SITE = "https://acme.test";
-const page = (path: string, head: string, body = "") =>
-  `<!doctype html><html><head>${head}</head><body>${body}</body></html>`.replace("{self}", `${SITE}${path}`);
+// A page that passes the page-quality checks (title, description, one h1) unless the test gives its own.
+const page = (path: string, head: string, body = "") => {
+  const title = head.includes("<title")
+    ? ""
+    : `<title>Acme ${path}</title><meta name="description" content="The ${path} page of the acme test site, described in one plain sentence.">`;
+  const h1 = body.includes("<h1") ? "" : `<h1>Acme ${path}</h1>`;
+  return `<!doctype html><html><head>${title}${head}</head><body>${h1}${body}</body></html>`.replace(
+    "{self}",
+    `${SITE}${path}`,
+  );
+};
 const canon = '<link rel="canonical" href="{self}">';
 
 function fakeSite(pages: Record<string, Partial<Fetched> | string>, robots = "User-agent: *\nAllow: /\n") {
@@ -40,7 +53,7 @@ function fakeSite(pages: Record<string, Partial<Fetched> | string>, robots = "Us
 
 const sitemap = (paths: string[]) =>
   `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths
-    .map((p) => `<url><loc>${SITE}${p}</loc></url>`)
+    .map((p) => `<url><loc>${SITE}${p}</loc><lastmod>2026-01-01</lastmod></url>`)
     .join("")}</urlset>`;
 
 test("a clean site has no problems", async () => {
@@ -97,12 +110,43 @@ test("every problem kind a crawler reports on sitemap URLs is found", async () =
   expect(kinds("broken-link")).toEqual(["/gone"]); // /private/y is disallowed: Google never fetches it
 });
 
+test("own-site links never carry utm_* tags (they would replace the visitor's real last touch)", async () => {
+  const site = fakeSite({
+    "/sitemap.xml": sitemap(["/", "/blog/a"]),
+    "/": page("/", canon, '<a href="/pricing">p</a>'),
+    "/pricing": page("/pricing", canon),
+    "/blog/a": page(
+      "/blog/a",
+      canon,
+      [
+        '<a href="/pricing?utm_source=blog&utm_medium=organic&utm_campaign=a">CTA</a>',
+        '<a href="https://www.acme.test/?UTM_Campaign=x">home</a>',
+        '<a href="https://app.acme.test/signup?utm_source=blog">sign up</a>',
+        '<a href="/pricing?ref=blog">ref is fine</a>',
+        '<a href="https://other.example/?utm_source=acme">outbound may be tagged</a>',
+      ].join(""),
+    ),
+  });
+  const r = await checkSite(new URL(SITE), site);
+  const tagged = r.problems.filter((p) => p.kind === "internal-utm");
+  expect(tagged.map((p) => p.url).sort()).toEqual([
+    `${SITE}/pricing?utm_source=blog&utm_medium=organic&utm_campaign=a`,
+    "https://app.acme.test/signup?utm_source=blog",
+    "https://www.acme.test/?UTM_Campaign=x",
+  ]);
+  expect(tagged[0]?.detail).toContain(`linked from ${SITE}/blog/a with utm_source, utm_medium, utm_campaign`);
+  // the issue names the links and how to fix them
+  const [item] = healthItems("acme", "2026-01-01", tagged, SITE);
+  expect(item?.logentry.message).toContain("internal-utm on 3 linked URLs");
+  expect(item?.extra.fix).toContain("UTM only on off-site links");
+});
+
 test("machine twins must be noindex: llms.txt, feeds a page links, .md twins, /__manifest", async () => {
   const site = fakeSite({
     "/sitemap.xml": sitemap(["/", "/docs/a"]),
     "/": page("/", canon),
     "/docs/a": page("/docs/a", `${canon}<link rel="alternate" type="application/rss+xml" href="/news.xml">`),
-    "/docs/a.md": { html: "# A", xRobots: "noindex" },
+    "/docs/a.md": { html: "# A", xRobots: "noindex", link: `<${SITE}/docs/a>; rel="canonical"` },
     "/news.xml": "<rss/>",
     "/llms.txt": "# acme",
     "/__manifest?p=%2F": { html: "{}", xRobots: "noindex, nofollow" },
@@ -232,4 +276,85 @@ test("Search Console's view: sitemap errors and what Google saw at a recent craw
     now,
   );
   expect(got.map((p) => `${p.kind} ${p.url}`)).toEqual(["gsc-fetch a", "gsc-noindex b", "gsc-robots c"]);
+});
+
+test("page quality: title and description lengths, one h1, no skipped level, sized content images with alt", async () => {
+  const facts = (html: string) => pageFacts(html, `${SITE}/a`);
+  const good = await facts(
+    `<head><title>Acme &amp; co: plans</title><meta name="description" content="${"d".repeat(120)}"></head><body><header><img src="/logo.svg" alt="Acme" class="size-8"></header><main><svg><title>icon</title></svg><h1>A</h1><h2>B</h2><h3>C</h3><h2>D</h2><img src="/a.webp" alt="A chart of runs per day" width="800" height="450"><img src="/deco.svg" alt="" width="10" height="10"><img src="/x.gif" aria-hidden="true"></main></body>`,
+  );
+  expect(good.title).toBe("Acme & co: plans");
+  expect(pageQuality(good)).toEqual([]);
+  const bad = await facts(
+    `<head><title>${"t".repeat(61)}</title><meta name="description" content="short"></head><body><h1>A</h1><h1>B</h1><h2>C</h2><h4>D &amp; E</h4><img src="/a.webp"><img src="/b.webp" alt="${"a".repeat(126)}" width="1" height="1"></body>`,
+  );
+  expect(pageQuality(bad).map((q) => `${q.kind}: ${q.detail}`)).toEqual([
+    `meta: title has 61 characters (at most 60): "${"t".repeat(61)}"`,
+    "meta: description has 5 characters (50-155)",
+    "headings: 2 <h1> elements (one per page)",
+    'headings: <h4> "D & E" follows <h2> (skips a level)',
+    "images: 1 <img> without alt (e.g. /a.webp)",
+    "images: 1 alt texts over 125 characters (move the detail into a caption; e.g. /b.webp)",
+    "images: 1 <img> without width and height (layout shift; e.g. /a.webp)",
+  ]);
+  expect(pageQuality(await facts("<p>x</p>")).map((q) => q.detail)).toEqual([
+    "no <title>",
+    "no meta description",
+    "no <h1>",
+  ]);
+  // characters as a reader counts them (accents, emoji, named entities): 60 pass, 61 do not
+  const sixty = await facts(`<head><title>${"é".repeat(58)}&mdash;🙂</title></head>`);
+  expect(sixty.title).toBe(`${"é".repeat(58)}\u2014🙂`);
+  expect(pageQuality(sixty).map((q) => q.detail)).not.toContain(expect.stringContaining("title has"));
+  const over = await facts(`<head><title>${"é".repeat(59)}&rsquo;🙂</title></head>`);
+  expect(pageQuality(over).map((q) => q.detail)).toContainEqual(expect.stringContaining("title has 61 characters"));
+});
+
+test("page quality on the live crawl: duplicate titles, lastmod, .md twin canonical; advisory, never a failed exit", async () => {
+  const sitemapNoDates = `<?xml version="1.0"?><urlset><url><loc>${SITE}/</loc></url><url><loc>${SITE}/docs/a</loc><lastmod>2026-01-01</lastmod></url><url><loc>${SITE}/docs/b</loc><lastmod>2999-01-01</lastmod></url></urlset>`;
+  const site = fakeSite({
+    "/sitemap.xml": sitemapNoDates,
+    "/": page("/", canon),
+    "/docs/a": page("/docs/a", `<title>Docs</title><meta name="description" content="${"d".repeat(80)}">${canon}`),
+    "/docs/b": page("/docs/b", `<title>Docs</title><meta name="description" content="${"d".repeat(80)}">${canon}`),
+    "/docs/a.md": { html: "# A", xRobots: "noindex", link: `<${SITE}/docs/a>; rel="canonical"` },
+    "/docs/b.md": { html: "# B", xRobots: "noindex" },
+  });
+  const r = await checkSite(new URL(SITE), site);
+  expect(r.problems.map((p) => `${p.kind} ${new URL(p.url).pathname}: ${p.detail}`).sort()).toEqual([
+    "lastmod /: 1 of 3 sitemap URLs have no <lastmod> (use the content's updated date, never the build date)",
+    "lastmod /docs/b: <lastmod> 2999-01-01 is in the future",
+    `meta /docs/b: same title as ${SITE}/docs/a: "Docs"`,
+    `twin-canonical /docs/b.md: no Link: <${SITE}/docs/b>; rel="canonical" header (the page it mirrors)`,
+  ]);
+  expect(r.problems.every((p) => ADVISORY_KINDS.has(p.kind))).toBe(true);
+  expect(canonicalLink(`<${SITE}/x>; rel=preload, <${SITE}/a>; rel="canonical"`, `${SITE}/a`)).toBe(true);
+  expect(canonicalLink(`<${SITE}/a>; rel="alternate"`, `${SITE}/a`)).toBe(false);
+});
+
+test("React Router sites: an in-site click's data URL must answer, or the click 404s while the page loads", async () => {
+  const rr = (path: string) => page(path, canon, "<script>window.__reactRouterContext = {};</script>");
+  const site = fakeSite({
+    "/sitemap.xml": sitemap(["/", "/blog/a", "/blog/b", "/plain", "/docs"]),
+    "/": rr("/"),
+    "/_root.data": "[]", // an older React Router names the root data URL /_root.data
+    "/docs": rr("/docs"),
+    "/docs.data": { status: 500 },
+    "/blog/a": rr("/blog/a"),
+    "/blog/a.data": "[]",
+    "/blog/b": rr("/blog/b"), // its loader read "/blog/b.data" as the slug: 404
+    "/plain": page("/plain", canon), // not a React Router page: no data URL
+  });
+  const r = await checkSite(new URL(SITE), site);
+  expect(r.problems.map((p) => `${p.kind} ${new URL(p.url).pathname}`).sort()).toEqual([
+    "client-nav /blog/b",
+    "client-nav /docs",
+  ]);
+  expect(r.problems.find((p) => p.url.endsWith("/blog/b"))?.detail).toContain(`${SITE}/blog/b.data answers 404`);
+  expect(r.problems.find((p) => p.url.endsWith("/docs"))?.detail).toContain(`${SITE}/docs.data answers 500`);
+  // a live site may already have it: reported and filed, but a post-promotion check never fails the deploy for it
+  expect(ADVISORY_KINDS.has("client-nav")).toBe(true);
+  expect(dataUrls(`${SITE}/docs/x?q=1`)).toEqual([`${SITE}/docs/x.data?q=1`]);
+  expect(dataUrls(`${SITE}/fr/`)).toEqual([`${SITE}/fr/_.data`, `${SITE}/fr.data`]);
+  expect(dataUrls(`${SITE}/`)).toEqual([`${SITE}/_.data`, `${SITE}/_root.data`]);
 });

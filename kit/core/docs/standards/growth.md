@@ -8,8 +8,9 @@ Growth here means measuring where buyers come from and putting work where the nu
 The kit ships no posting robot, no social client and no client for any data vendor.
 
 1. Measure to the sale. Every channel is judged by people who reach a sign-up or a purchase, counted as real users
-   (`support.md` rule 2), not by views, posts or followers. Links the product controls carry UTM parameters, and the
-   first touch is kept until sign-up or purchase (`tracking.md` rule 11).
+   (`support.md` rule 2), not by views, posts or followers. Links the product places off its own site carry UTM
+   parameters (its own pages link to each other without them, `attribution.md` rule 1), and the first touch is kept
+   until sign-up or purchase (`tracking.md` rule 11).
    Why: hundreds of posts with thousands of views brought a few dozen visits and no sale; nobody knew until the
    visits were followed to the sale.
    Check: each active channel has a 28-day line in the product's `docs/growth.md` with visits, sign-ups and sales.
@@ -174,8 +175,11 @@ The kit ships no posting robot, no social client and no client for any data vend
     and "Best <category> for <persona>". Each page has at least 5 facts about the competitor, each linked to its
     public source with the date checked; at least 3 cases where the competitor is the better choice; prices worked
     out at 1, 5 and 25 seats (or the product's real unit); no competitor logos or screenshots of their product;
-    says which product is ours. A page that cannot meet this is not published; a fact that changed is fixed at
-    the next growth run. Procedure: skill `kit-growth`, `references/plays.md`.
+    says which product is ours. The source links sit on the page itself, next to the facts (a private claims file
+    does not count); the title and H1 hold the query people search ("Sentry alternative", "X vs Y"); markup is
+    `Article` + `BreadcrumbList`, never `Product` ratings or reviews; sibling comparison pages and the pricing page
+    link each other. A page that cannot meet this is not published; a fact that changed is fixed at the next growth
+    run. Procedure: skill `kit-growth`, `references/plays.md`.
     Why: owner decision; buyers search these phrases right before they choose, and only an honest, sourced page
     keeps ranking and stays out of trademark and false-advertising trouble.
 
@@ -206,13 +210,19 @@ The kit ships no posting robot, no social client and no client for any data vend
     links to a missing page (a removed or renamed page gets a 301 to its successor). A page kept out of search
     carries `noindex` and is not also disallowed in robots.txt (blocked pages cannot show their noindex and end up
     "Indexed, though blocked"); hosts that are not the site (app, API, downloads, previews) and machine twins
-    (`.md`, `llms.txt`, RSS/Atom feeds, React Router `/__manifest`) send `X-Robots-Tag: noindex`; links to
+    (`.md`, `llms.txt`, RSS/Atom feeds, React Router `/__manifest`) send `X-Robots-Tag: noindex`, and a twin that
+    mirrors one page (`/docs/a.md`, raw release notes) also sends `Link: <that page>; rel="canonical"`
+    (`kit/core/site` `noindexTwins`); each sitemap URL carries its content date as `lastmod` (never the build date);
+    React Router loaders read the page path without the `.data` suffix that in-site clicks request; links to
     redirectors and API endpoints (downloads, installs, `/go/`) carry `rel="nofollow"`. JSON-LD carries the fields
     Search Console's reports ask for (`ImageObject`: creator, license, acquireLicensePage; `Dataset`: license). Problems are found by code, never by waiting for
     Google's mail: the web pack's deploy runs `kit/core/autopilot/scripts/site-health.ts` on the live site after
     the smoke test, and the daily search collector (`tracking.md` rule 12) runs it on a rotating sample plus
     Search Console's sitemap errors and URL Inspection, filing each kind of problem as one watch issue for the
-    bugfix job. After a fix ships, the agent resubmits the sitemap (`search.ts submit`) and, for a Page indexing
+    bugfix job. Besides crawl problems it reports page quality and in-site navigation as advisory kinds (a WARN line,
+    never a failed deploy, still an issue): `meta` (title at most 60 characters, description 50-155, unique titles),
+    `headings` (one H1, no skipped level), `images` (alt on every image, width and height on content images),
+    `lastmod`, `twin-canonical` and `client-nav` (a React Router page whose `.data` URL fails). After a fix ships, the agent resubmits the sitemap (`search.ts submit`) and, for a Page indexing
     reason that names it, presses Validate fix. Reasons that are expected and never fixed: redirects of http/www
     variants, `Alternate page with proper canonical tag` for tracked links, 404s of URL-like text Google guesses,
     `/cdn-cgi/` paths, noindexed or blocked private paths, and `Crawled/Discovered - currently not indexed`

@@ -109,7 +109,7 @@ report-router commands). Add one scheduled lead agent job every 5 min whose pre-
 (no model turn while nothing is stuck), delivering to the local log; it acts on each item, then `kit-stuck ack`.
 A tool that ends with "a human must fix this" leaves a state file or a failed unit, never only an exit code. Prove
 an install with one injected stall per class you rely on (a quiet build job, an idle lock holder, an idle agent
-tool): each must show in `kit-stuck status` and be handled within its budget + 2 min.
+tool): each must show in `kit-stuck status` and be handled within its budget + 2 min. Item SLA: `kit-sla` README.
 
 ## Incidents and runbooks
 
@@ -119,6 +119,6 @@ production host down, serve from the spare machine `references/runbook-emergency
 
 ## Done when
 
-- Every installer's `--check` prints no difference (`infra/forgejo/install.sh --check`: `forgejo: no drift`),
-  `kit-fleet check` prints `no drift`.
+- Every installer's `--check` is clean (`kit-fleet-sync drift` exits 0, daily; `service-installers.md` rule 11 also
+  reinstalls them nightly, company services by their own deploy command + `rollback` verb), `kit-fleet check` no drift.
 - Each product row above is green or has an issue with the reason it cannot be yet.
