@@ -182,3 +182,18 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     refunds to another card), and the owner was asked to judge claims nobody had checked.
     Check: `bun test services/support-chat/test/selfserve.test.ts` (incl. the `money` red-team list in
     `test/attack-suite.json`).
+
+15. Asking the user is the last resort, and every feedback status has an age budget. Triage answers from what the
+    report carries (diagnostics, breadcrumbs, logs, session id), the Watch session and the server logs first;
+    `needs_info` only with the note `missing: <field>` (a boxed support run's other `needs_info` is refused), and a
+    missing field the client could have captured is a capture fix in the Kit. Budgets (host `kit-sla`, item SLA):
+    `new` 2 h to a first triage, `needs_info` 48 h after the ask (then the support job settles it from what is
+    attached or closes it with a polite note; never a second ask), `triaged` 24 h (a bug fixed or in progress, an
+    idea decided: build, plan or decline), `in_progress` 12 h. At 75 % of a budget kit-sla wakes the product's job
+    that owns the status (`new`/`needs_info`: support, triaged bug: bugfix, triaged idea: feature); past it, the
+    escalation ladder. Copies of one report (a product's own notification mail routed back to its support mailbox,
+    the same text twice) and sales mail close by themselves in the support precheck.
+    Why: reports sat 4 days in `needs_info`, `new` and `triaged` with nobody waking the job that owned them; an
+    empty report with a silent voice note waited for an answer that could never come.
+    Check: `bun test core/feedback/contract.test.ts host/autopilot/support-box.test.ts`;
+    `python3 host/host-tools/kit-sla/test_kit_sla.py`; host `kit-sla status`.

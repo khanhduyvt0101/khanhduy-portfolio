@@ -60,8 +60,8 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    plain full gate there re-ran a 58 min simulator lane for a server-only PR.
    Check: `git push` runs the pre-push hook; `bun test kit/core/autopilot/contract.test.ts` covers the runner.
 
-4. Every step MUST declare `inputs`, or it always runs. `kit.config.ts`, `.kit/packs/**` and the root lockfile are
-   inputs of every step; of the kit itself a step's key holds only the files it reaches (`host/gates/src/kit-reach.ts`:
+4. Every step MUST declare `inputs`, or it always runs. `kit.config.ts`, `.kit/packs/**`, the root lockfile and the
+   `workspace:` packages its package depends on (transitively) are inputs of every step; of the kit itself a step's key holds only the files it reaches (`host/gates/src/kit-reach.ts`:
    imports, `@kit/*` packages, `kit/core/...` paths named by its files, command and package scripts, transitively;
    data next to a reached file; a whole module on a non-literal dynamic import) plus the pin (`.kit/manifest.json`)
    when it runs pinned code (a thin-vendoring stub, `kit-release`) or reads the manifest. A kit update re-runs only
@@ -89,7 +89,8 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    Such a gate exits 0 on a dev machine but says `passed, incomplete (N steps need: ...)` (`data.incomplete`,
    `data.needs`). A release MUST call `bun run kit gate deploy --strict --platform <pack>`, which exits 5 instead
    when a skipped step belongs to that pack or to the product itself (no `--platform`: any skipped step); other
-   packs' skipped steps stay `incomplete`. Pack release scripts expect it and the autopilot runner calls it.
+   packs' skipped steps stay `incomplete` and their `deploy`-gate steps are left out (their `full` steps run). Pack
+   release scripts expect it and the autopilot runner calls it.
    A gate that posts its verdict (`kit/gate-full`) MUST cover the change: `passed, incomplete` and a pass with no
    step run or cached post `failure`, except a docs-only change (`DOCS_ONLY` in the CLI) posted as `docs-only`;
    steps needing a declared-only capability (`buildq`) run on the calling machine that declares it, not in its job.
@@ -142,6 +143,18 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
     Why: owner rule: simple and effective; knobs and watchdogs added upkeep without speed.
     Check: the PR states before and after seconds from the same host.
 
+## Pack steps next to own steps
+
+A pack update can add a step the product already runs under its own id: pack step ids carry the pack prefix
+(`web:website:test`), the product's own do not (`website:test`), so both run and nothing reports the overlap. After a
+`kit update` that adds pack steps, read `bun run kit gate full --plan --json` (and `deploy`): two steps with the same
+`run` and `cwd` are one check run twice. Keep one: drop the own step from `gates.full`/`gates.fast` and give the pack
+step the files it also reads with `gates.steps["web:website:test"].inputs` (without `run`, `inputs` is added to the
+pack's list, never replaces it: shared code the bundle imports, e.g. a content package); or keep the product's lane
+under the pack id with `gates.steps["web:website:test"].run` (+ `cwd`, `inputs`: replaced together); or drop the pack
+step with `gates.disable`. Check: the plan lists each check once, and a second gate on the same tree is all `hit`.
+The packs' default steps stay as they are.
+
 ## Security check
 
 The gate never fails on an old finding: it looks only at the commits and lockfile changes of this branch. The daily
@@ -158,3 +171,16 @@ and `osv-scanner.toml` `[[IgnoredVulns]]` with `reason` and `ignoreUntil`. Insta
 `bun kit/core/gates/src/security/tools.ts install` (versions and sha256 in `tools.json`; raise a pin only to a
 release at least 14 days old). osv-scanner sends package names and versions to the public OSV API. `KIT_GATE_SECURITY=0`
 turns the check off for one run.
+
+Where the scanners are found (`host/gates/src/security/tools.ts`): a tool is the file `<name>-<version>` of its pin
+(`gitleaks-<v>`, `osv-scanner-<v>`, `age-<v>`), looked up in `$KIT_SECURITY_BIN` alone when it is set, else
+`/usr/local/lib/kit-security/bin` (the `host-security` module installs there as root), then
+`~/.cache/kit/security-tools`. Copies on `PATH` (a package manager's gitleaks, even of the same version) are never
+used: only the pinned file, checksum-checked at install, runs. `bun kit/core/gates/src/security/tools.ts install`
+writes into the first writable one of those dirs (`--dir <dir>` to choose), `... tools.ts check` exits 1 while one is
+missing. Which paths need them: the pre-commit hook (gitleaks; missing = one warning line, the commit goes on);
+`kit gate full` on the machine that calls it (a gate offloaded to the build queue runs the security check on the
+calling machine, not in the job; missing = a `... is not installed` warning line in a green gate, so read the gate
+output or run `tools.ts check` on every machine that gates); the autopilot runner's scan of an untrusted change (strict:
+a missing scanner, a scanner error or a timeout holds the change; a boxed gate leaves it to the runner); the daily
+`security` job (a missing scanner is a line of the owner's digest). Gate defaults stay as they are.

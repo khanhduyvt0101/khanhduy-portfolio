@@ -86,6 +86,8 @@ apply as above; back to the upstream digest once it carries the fix.
    Once verified, back up data, env and
    config of the old one to durable storage, then delete it fully (`working-style.md` rule 16; deleting
    accounts and resources: `environments.md` rule 10).
+4. A live site on Cloudflare Pages custom domains moving to the web pack's Workers: manual checklist in
+   `references/pages-to-workers.md` (workers.dev first, smoke, then hostnames one by one, rollback).
 
 ## Stop and ask
 

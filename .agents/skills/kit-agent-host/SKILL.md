@@ -25,6 +25,11 @@ without chat, reports go to a webhook or a mail command (`kit-reporting`). Rules
 - Secrets (tokens, bot credentials, webhook URLs) are entered by the human or stay in the host's own store. Never
   print, copy into the repo or pass them on a command line.
 - One account is enough. Do not propose several accounts unless the user's usage needs it (step 6).
+- Agents leave the host clean (`docs/standards/stalls.md` rule 10): temporary files, units, `tmp-*` test monitors and
+  probe issues only through the host tool `kit-tmp` (TTL, `--by <agent>`, hourly sweep); before an agent reports
+  done it runs `kit-tmp clean --by <agent>` and the Hub status read shows no item it caused. Put this in every agent
+  brief and job prompt that may create such things. The Hub hands any item red for 10 min to a fixer
+  (`HUB_HEAL_COMMAND`); a run-log `ROOTFIX-NEEDED` line nobody owns wakes the escalation job after 2 h.
 
 ## What the host must be able to do
 

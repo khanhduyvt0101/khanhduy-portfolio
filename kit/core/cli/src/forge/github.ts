@@ -154,7 +154,17 @@ export class GitHubDriver implements Driver {
     const args = ["pr", "merge", ref, ...this.r(), `--${o.style}`];
     if (o.deleteBranch) args.push("--delete-branch");
     if (o.headSha) args.push("--match-head-commit", o.headSha);
-    this.gh(args);
+    const r = this.run(args);
+    if (r.code !== 0) {
+      // gh merges on the forge first, then updates the local base branch; from a linked worktree whose base is checked
+      // out elsewhere that local step fails ("main is already used by worktree") after a good merge. The forge decides.
+      const err = classify(redact(r.stderr || r.stdout));
+      const after = await this.prView(ref).catch(() => null);
+      if (!after || after.state !== "merged" || (o.headSha && after.headSha && after.headSha !== o.headSha)) throw err;
+      if (o.deleteBranch && after.head)
+        this.run(["api", "-X", "DELETE", `repos/${this.slug()}/git/refs/heads/${after.head}`]);
+      return after;
+    }
     // gh reports success by its exit code; reading the PR again is best effort (a read failure is no merge failure).
     try {
       return await this.prView(ref);

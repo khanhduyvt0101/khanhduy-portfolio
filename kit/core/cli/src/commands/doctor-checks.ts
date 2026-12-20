@@ -319,6 +319,24 @@ function hasPushGate(root: string): boolean {
   );
 }
 
+/** A tracked generated `.kit/map.md`: every `kit map` refresh dirties the checkout (gate status then needs a rerun). */
+export function checkTrackedMap(root: string, findings: Finding[]): void {
+  const r = spawnSync("git", ["ls-files", "--error-unmatch", "--", ".kit/map.md"], {
+    cwd: root,
+    encoding: "utf8",
+    env: gitEnv(),
+  });
+  if (r.status !== 0) return;
+  findings.push({
+    id: "map-tracked",
+    severity: "warn",
+    path: ".kit/map.md",
+    message:
+      "the generated map is tracked, so `kit map` dirties the tree: add /.kit/map.md to .gitignore and run " +
+      "`git rm --cached .kit/map.md` (the local file stays)",
+  });
+}
+
 /** The `run` lines of every active (not skipped) pre-push command; [] when the config cannot be read. */
 export function pushRuns(root: string): string[] {
   const commands = new Map<string, HookCommand>();

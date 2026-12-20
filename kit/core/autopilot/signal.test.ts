@@ -10,7 +10,7 @@ import { agedOpen, fileBreach } from "./src/issue-age.ts";
 import { Ledger } from "./src/ledger.ts";
 import { urgentIssueOf } from "./src/pipeline.ts";
 import { digest } from "./src/report.ts";
-import { applyCap, fromRealUser, type SignalReport } from "./src/signal.ts";
+import { agedIssues, applyCap, fromRealUser, type SignalReport } from "./src/signal.ts";
 import type { RunRecord } from "./src/types.ts";
 import { urgentPrecheck } from "./src/urgent-precheck.ts";
 
@@ -91,7 +91,7 @@ describe("real-signal gates", () => {
     ledger.close();
   });
 
-  test("owed issues: a failed fix is urgent without a real user; an issue open > 6 h with nobody on it starts bugfix", async () => {
+  test("owed issues: a failed fix is urgent without a real user; an issue open > 2 h with nobody on it starts bugfix", async () => {
     const stateDir = tmp("kit-owed-");
     const w = { url: "http://watch.test", project: "demo", token: "t" };
     const f = { stateDir, product: "demo" };
@@ -122,6 +122,14 @@ describe("real-signal gates", () => {
     });
     expect(owed.code).toBe(0);
     expect(owed.line).toContain("KIT_INPUT_ISSUES: DEMO-9");
+    // the unowned cutoff is 2 h (kit-sla wakes the bugfix job then; this precheck must name the issue to that run)
+    let sent = "";
+    const spy = (async (_u: string | URL | Request, init?: RequestInit) => {
+      sent = String(JSON.parse(String(init?.body ?? "{}")).query ?? "");
+      return Response.json({ rows: [] });
+    }) as typeof fetch;
+    await agedIssues(w, { fetcher: spy, now: 1_800_000_000_000 });
+    expect(sent).toContain(`coalesce(opened_at, first_seen) < ${1_800_000_000_000 - 2 * 3600_000}`);
   });
 
   test("feature precheck: a real user's idea or the issue book; team, internal and test reports are not", async () => {

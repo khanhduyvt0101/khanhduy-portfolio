@@ -70,6 +70,27 @@ inputs and images. Both honour `data-watch-mask` and `data-watch-block`. Verify 
 surface and describe actual behaviour, including any non-Watch integrations, rather than assuming this is the
 entire site's data collection.
 
+### Web pack: what Watch stores per browser event
+
+Field inventory of the shipped browser SDK (`kit/core/watch/js/src/browser/index.ts`, `heatmaps.ts`, `vitals.ts`) and
+the Watch ingest (`services/watch/server/src/enrich.ts`, `db.ts`), so the telemetry paragraph can name the fields. It
+lists what the code stores, not what a privacy page must say; a product adds its own events' properties (`track`
+drops email, names and free text: tracking.md rule 5) and anything outside Watch.
+
+| Event | Stored fields |
+|---|---|
+| Every analytics event | event name, time, random event id; `distinct_id` (random browser id, the server user id after sign-in), `device_id`, `session_id`, window id; release, environment, SDK name and version, `product`; page: URL (`$current_url`, query values of sensitive keys replaced by `[Filtered]`), host, path, referrer and referring domain (`$direct` when none); screen and viewport width and height; browser language; page view id; session entry URL, referrer and campaign values |
+| Added by the ingest (browser traffic only) | country (code and name), region (name and code) and city as the CDN resolved them from the address; the raw user agent and from it browser, browser version, OS, OS version, device type (Desktop/Mobile/Tablet) and a bot flag; once per person `$initial_*` copies of the first browser, OS, device, URL, referrer, geo and campaign values. The IP address is dropped (`$ip` deleted, never written); events of server SDKs get no geo or user agent |
+| `$pageview` | page title; campaign values in the URL (`utm_*`, `ref`, ad click ids such as `gclid`, `fbclid`, `msclkid`); the previous page's id, path, time on page and scroll depth |
+| `$pageleave` | the leaving page's time on page and scroll depth |
+| `$autocapture`, `$rageclick` | event type (click, submit); the clicked element and up to 9 parents: tag, classes, id, attributes (never `value`, `style` or handlers; only name, id, class, aria-label and type on sensitive inputs), link target (filtered query), position among siblings; the element's own text (up to 255 characters; none for password, hidden or sensitive inputs, card- or SSN-like numbers dropped) |
+| `$$heatmap` | per page URL: click, rage-click and dead-click coordinates, scroll position, whether the target was fixed, a short CSS selector |
+| `$web_vitals` | LCP, INP, CLS, FCP and TTFB values with their attribution (target element selector, resource URL with filtered query, timing parts) |
+| identify (sign-in) | the new id, the previous anonymous id, the device id; person properties the product passes (scrubbed like event properties) |
+| Errors | message, stack, release, tags; page URL (filtered query), referrer and user agent of the request; breadcrumbs. Address-like keys (`ip_address`, `$ip`, `cf_connecting_ip`, ...) are replaced by `[Filtered]` |
+
+Session replay is separate (masked by profile, paragraph above).
+
 ## Apple (App Review 2.5.14, `PrivacyInfo.xcprivacy`, App Store Connect)
 
 - **Onboarding line (decided: no banner, no dialog):** one line on the existing welcome or first screen, above its

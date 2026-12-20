@@ -248,6 +248,16 @@ test("worker: without a key nothing is sent and the handler still runs", async (
   ).toBe(false);
 });
 
+test("worker: a direct fetch without an execution context still runs the handler", async () => {
+  const worker = withKitWatch(config, {
+    fetch(_request: Request, _env: Env) {
+      return new Response("handled");
+    },
+  });
+  const response = await worker.fetch(new Request("https://api.kitdemo.test/"), {});
+  expect(await response.text()).toBe("handled");
+});
+
 test("node: initKit, feedback and a monitored job", async () => {
   expect(node.initKit({ ...config({ WATCH_KEY: KEY }), service: "bot", sdk: { captureUnhandled: false } })).toBe(true);
   node.capture("user-2", "job_started", { queue: "mail" });

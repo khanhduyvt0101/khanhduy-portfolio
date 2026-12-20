@@ -333,15 +333,16 @@ export const WRITABLE_CACHES = [".vite-temp", ".vite", ".vitest", ".vitest-cache
 const ONLY_WHEN_EMPTY = new Set<string>([".cache"]);
 
 /**
- * Mount points for WRITABLE_CACHES in each read-only whole `node_modules` folder of the host worktree (base files,
+ * Tool cache mount points in each read-only whole `node_modules` folder of the host worktree (base files,
  * the runner's own): made when missing, never through a link. `src:dst` binds from the box's
- * state dir. The list is this code constant only (never from the tree or a config).
+ * state dir. The names are fixed in code: only the host may also opt into Nitro's `.nitro` scratch.
  */
-export function cacheBinds(worktree: string, ro: string[], state: string): string[] {
+export function cacheBinds(worktree: string, ro: string[], state: string, nitroCache = false): string[] {
   const binds: string[] = [];
+  const names = nitroCache ? [...WRITABLE_CACHES, ".nitro"] : WRITABLE_CACHES;
   for (const [i, r] of ro.entries()) {
     if (basename(r) !== "node_modules") continue; // bun's store (`.bun`) sits in a copied folder: writable already
-    for (const name of WRITABLE_CACHES) {
+    for (const name of names) {
       const dst = join(worktree, r, name);
       let st = lstatSync(dst, { throwIfNoEntry: false });
       if (!st) {
@@ -369,6 +370,7 @@ function placeDependencies(
   repo: string,
   opened: Set<string>,
   state: string,
+  nitroCache: boolean | undefined,
 ): { ro: string[]; rw: string[] } {
   const d = dependencies(worktree);
   // every folder on the way checked: the copy is the session's tree, a committed link must not take root elsewhere
@@ -379,7 +381,10 @@ function placeDependencies(
     execFileSync("cp", ["-a", "--no-preserve=ownership", join(worktree, c), parent], { stdio: "ignore" });
   }
   for (const r of d.ro) openForBox(join(worktree, r), opened);
-  return { ro: d.ro.map((r) => `${join(worktree, r)}:${join(worktree, r)}`), rw: cacheBinds(worktree, d.ro, state) };
+  return {
+    ro: d.ro.map((r) => `${join(worktree, r)}:${join(worktree, r)}`),
+    rw: cacheBinds(worktree, d.ro, state, nitroCache),
+  };
 }
 
 /**
@@ -530,7 +535,7 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
         for (const f of BACK) rmSync(join(ap, f), { force: true });
         ownFile(ap, ".gitignore", "*\n");
         if (p.prompt !== undefined) ownFile(ap, "prompt.md", p.prompt);
-        ({ ro, rw: caches } = placeDependencies(o.worktree, repo, opened, b.state));
+        ({ ro, rw: caches } = placeDependencies(o.worktree, repo, opened, b.state, c.nitroCache));
         // the gate's verdict comes from the base's own kit (a change to `kit/` is a protected path, held anyway)
         if (p.kind === "gate" && lstatSync(join(o.worktree, "kit"), { throwIfNoEntry: false })?.isDirectory()) {
           ownDir(repo, "kit"); // the mount point: a real folder of the copy, never a link the tree committed

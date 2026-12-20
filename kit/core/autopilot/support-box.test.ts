@@ -79,6 +79,10 @@ test("a canary value anywhere refuses the whole file as an attack; a user withou
   );
   expect(capped.ok.map((e) => e.op)).toEqual(["reply", "link", "link", "link", "status"]);
   expect(capped.ok.at(-1)).toMatchObject({ status: "needs_info" });
+  // needs_info names the one missing field (that gap becomes a capture fix); a vague ask is refused
+  const ask = (note: string) => checkEffects([{ ...R, op: "status", status: "needs_info", note }], item, opts);
+  expect(ask("please send more details").refused[0]).toContain("missing: <field>");
+  expect(ask("missing: the screen the crash happened on").ok).toHaveLength(1);
   expect(supportHosts({ jobs: [{ verify: { url: "https://app.acme.example/health" } }] as never })).toEqual([
     "app.acme.example",
     "www.app.acme.example",

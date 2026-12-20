@@ -14,6 +14,25 @@ Apple's notary service, the signing tools and the update framework (Sparkle by d
 - If the signing keychain holds identities of more than one team, name the identity explicitly: one release that
   lost its config picked another team's certificate.
 
+### Ported apps signing from a dedicated keychain
+
+A ported app that keeps its own Xcode project and release script, with the Developer ID in a dedicated keychain that
+must stay off the user's keychain search list: the build tool's manual signing finds identities only through that
+search list, so it fails with "no signing certificate found", and passing the keychain through extra codesign flags
+of the build settings does not help. Split archive and signing, as the mac pack's `archive.sh` + `sign.sh` do:
+
+1. Archive with signing off (build setting `CODE_SIGNING_ALLOWED = NO`; the pack sets it in `Config/Base.xcconfig`).
+2. Unlock the dedicated keychain with its password from a file, never an argument (`sign.sh`: `KIT_SIGN_KEYCHAIN`,
+   `KIT_SIGN_KEYCHAIN_PASSWORD_FILE`); never add it to the search list.
+3. Sign inside-out with the signing tool pointed at that keychain (its `--keychain` option): nested helpers and
+   XPC services, then every framework and dylib deepest first, the app last with its entitlements; hardened runtime
+   and secure timestamp on every item; verify strictly at the end.
+4. The signing tool does not expand build settings: an entitlements file that holds `$(PRODUCT_BUNDLE_IDENTIFIER)`
+   or `$(TeamIdentifierPrefix)` must be written out with the real values first, and that expanded copy signed.
+
+The ported app owns this step in its own release script (copy the pack's `sign.sh` as a model); the kit has no
+generic signing entry point for apps outside the pack layout.
+
 ## Notarization
 
 - Submit, wait for the verdict, staple the ticket, then check with the system's Gatekeeper assessment that the

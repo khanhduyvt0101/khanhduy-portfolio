@@ -31,6 +31,10 @@ export function licenseAt(args: Args): { root: string; config: LicenseConfig | n
 }
 
 const BLOCK = "license";
+// The notice is only generated for kits that opt into a licence. This is guidance, not a licence result.
+const CONTAINED_NOTICE =
+  "**Contained runs.** Before starting the run, the operator must get a valid result from the licence check on the trusted runner host. " +
+  "Inside the sandbox, do not repeat the check or copy in the key or its cache. If the host check has not been confirmed, stop and report that it is required.";
 const SKILLS = ["kit-bootstrap", "kit-update", "kit-adopt", "kit-add-platform", "kit-autopilot-setup", "idea-research"];
 /** Where a configured kit checkout carries the notice: what agents and people read first, and every entry skill (flat paths, lanes.ts kitPath). */
 export const NOTICE_FILES = [
@@ -76,7 +80,7 @@ export function syncNotices(root: string, config: LicenseConfig, write: boolean)
     const text = readText(join(root, file));
     if (text === null) return { file, state: "absent" };
     const first = `${file.startsWith("skills/") ? "**Step 0.** " : ""}${notice[0] ?? ""}`;
-    const body = [first, ...notice.slice(1)];
+    const body = [first, ...notice.slice(1), "", CONTAINED_NOTICE];
     if (extractBlocks(text).get(BLOCK)?.join("\n") === body.join("\n")) return { file, state: "ok" };
     if (write) writeText(join(root, file), withNotice(text, body));
     return { file, state: write ? "written" : "stale" };

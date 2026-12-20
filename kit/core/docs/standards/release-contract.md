@@ -90,7 +90,7 @@ the owner saw "deploy failed" for problems no code change could fix.
      starts, then the command's process group; it survives the runner's death. The command runs in its own process
      group: a timeout stops the whole group before the verdict.
    - **Result contract:** the command writes JSON (at most 64 KB) to `$KIT_RESULT` (`writeResult` in
-     `kit/core/rollout/src/release-result.ts`, self-contained; the CLI re-exports it); only the contract's fields
+     `kit/core/rollout/src/release-result.ts`, self-contained; the CLI keeps a byte copy, since rollout is not a base module); only the contract's fields
      are kept in the journal and events. Exit 0 counts with `targets[].current` (or `receipt`) or `state: "noop"`; 3 with `human[]` and
      no target moved; 4 with `state: "unchanged"` and every target `previous == current`; 5 with every target back on
      `previous` (`restored`). Exit 1, any other code, a timeout, a signal, a missing file or evidence that does not

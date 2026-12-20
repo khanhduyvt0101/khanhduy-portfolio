@@ -13,7 +13,8 @@
 - API (`create-app.ts`): `API_SECURITY_HEADERS` on every response; `csrfRefused(request, trustedOrigins())` before
   routing unsafe methods; signed webhooks and bearer calls are exempt by construction (no cookie or a bearer header).
 - Website: set CSP and headers on the final SSR response (redirects and errors too) with `siteCsp({ nonce, ... })`;
-  add Turnstile and payment origins only where used; compose with the support-chat helper's sources.
+  add Turnstile and payment origins only where used; compose with the support-chat helper's sources. Worked example,
+  Permissions-Policy and the test: `kit/core/security/README.md` "Website header policy".
 - A meta tag cannot set `frame-ancestors`: headers only.
 
 ## Rate limits (rows 13-17)

@@ -234,6 +234,26 @@ describe("a contained phase's unit", () => {
     // bun's store sits in a copied (writable) folder: no cache binds there
     expect(binds.some((b) => b.includes("packages/web"))).toBe(false);
   });
+
+  test("Nitro scratch is host opt-in and never uses an existing symlink as a mount point", () => {
+    const wt = temp();
+    const state = temp();
+    const deps = ["node_modules", "packages/web/node_modules"];
+    for (const dir of deps) mkdirSync(join(wt, dir), { recursive: true });
+    const dst = join(wt, "node_modules/.nitro");
+    const link = join(wt, "packages/web/node_modules/.nitro");
+    symlinkSync(dst, link);
+    const nitro = (binds: string[]) => binds.filter((bind) => bind.endsWith("/.nitro"));
+
+    expect(nitro(cacheBinds(wt, deps, state))).toEqual([]);
+    expect(lstatSync(dst, { throwIfNoEntry: false })).toBeUndefined();
+    const src = join(state, "caches/0.nitro");
+    expect(nitro(cacheBinds(wt, deps, state, true))).toEqual([`${src}:${dst}`]);
+    expect(statSync(dst).isDirectory()).toBe(true);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    writeFileSync(join(src, "scratch.mjs"), "export {};");
+    expect(readdirSync(dst)).toEqual([]);
+  });
 });
 
 describe("work out of the box", () => {

@@ -330,6 +330,11 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     throw new Error(
       `autopilot job ${j.id}: lane ${d.lane} is not one of care, release, growth, custom, digest, platform`,
     );
+  if (
+    d.minIntervalH !== undefined &&
+    !(typeof d.minIntervalH === "number" && d.minIntervalH > 0 && d.minIntervalH < 24 * 366)
+  )
+    throw new Error(`autopilot job ${j.id}: minIntervalH must be a positive number of hours`);
   if (d.profile !== undefined && d.profile !== "contained" && d.profile !== "reader")
     throw new Error(`autopilot job ${j.id}: profile must be contained or reader (a job can only ask for less power)`);
   // support reads its reports itself (one box per report, security.md rule 16); a shared prefetch would mix users' text
@@ -367,6 +372,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
       services: serviceSpecs(j.id, d.sandbox?.services ?? {}),
     },
     ...(d.lane ? { lane: d.lane } : {}),
+    ...(d.minIntervalH ? { minIntervalH: d.minIntervalH } : {}),
     ...(d.inputs?.length ? { inputs: [...d.inputs] } : {}),
     ...(d.profile ? { profile: d.profile } : {}),
   };

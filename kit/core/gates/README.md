@@ -10,6 +10,8 @@ shell (`sh` on POSIX, `cmd` on Windows): keep it a plain command without shell-s
   `kit/core/**`, `kit.config.ts` and `.kit/packs/**` are inputs of every step: a kit update re-runs all of them, except
   for kit files no step reads (docs, Markdown, the autopilot runner apart from its config types `src/types.ts`).
   A step without `inputs` always runs, except in `deploy` when `full` already passed it on the same tree.
+  A step's inputs also take every workspace package its directory's package.json depends on (`workspace:`,
+  transitively; Kit modules aside, they are keyed by reach): a shared package change re-runs its dependents.
 - `outputs` (repo-relative files or directories the step produces): the cache stores the pass, not the artifact, so a
   hit counts only while every output exists; otherwise the step re-runs. Declare them on build steps.
 - `{changed}` in `run` expands to the changed files (filtered by `inputs`); the step is skipped when there are none.
@@ -47,7 +49,8 @@ shell (`sh` on POSIX, `cmd` on Windows): keep it a plain command without shell-s
 - A step the machine cannot run is skipped, not passed, unless `gates.remote` is set (below). The gate still exits 0 but is
   `passed, incomplete (N steps need: ...)` with `data.incomplete`, `data.needs`, `data.needsHost`. `--strict` makes
   that exit 5: releases call `kit gate deploy --strict --platform <pack>` (repeat or `a,b`), which counts only the
-  skipped steps of those packs and the product's own; other packs' stay reported as incomplete.
+  skipped steps of those packs and the product's own; other packs' stay reported as incomplete. The other packs'
+  release steps (gate `deploy`: archive, signing and release checks) are left out; their `full` steps still run.
 - Passes are recorded per checkout and OS user in Git's common directory (`kit-gate/`), shared by linked worktrees.
   Non-Git trees keep passes in `.kit/cache/gate/`. Failing output stays in each worktree's `.kit/cache/logs/`.
 - `gates.disable` in `kit.config.ts` drops steps by id; a trailing `*` matches a prefix (`web:*`).

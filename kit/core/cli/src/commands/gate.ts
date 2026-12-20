@@ -26,7 +26,7 @@ import {
   unproven,
   verdict,
 } from "../../../gates/src/index.ts";
-import { isSha, kitPath } from "../../../gates/src/pin.ts";
+import { isSha, isThinRepo, kitPath } from "../../../gates/src/pin.ts";
 import { gateSecurity } from "../../../gates/src/security/gate-check.ts";
 import { quoteArg, shellArgv } from "../../../gates/src/shell.ts";
 import { agentsOverBudget } from "../agents-budget.ts";
@@ -52,6 +52,7 @@ import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
 import { hasPinnedPackages, installPinnedWorkspace } from "../pinned-bun-install.ts";
 import { proofKey, proofParts, treeHash } from "../proof.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
+import { workspaceDeps, workspacePackages } from "../workspace-deps.ts";
 import { commandNeeds } from "./doctor-release.ts";
 
 const GATES: GateName[] = ["fast", "full", "deploy", "extended"];
@@ -176,7 +177,7 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
             root,
             {
               id: "kit:release-plan",
-              run: `bun ${kitPath(`${moduleDir("cli", manifest)}/src/main.ts`)} release plan --check`,
+              run: `bun ${kitStepPath(root, `${moduleDir("cli", manifest)}/src/main.ts`)} release plan --check`,
               cwd: ".",
               inputs: [
                 "kit.config.ts",
@@ -205,7 +206,11 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         steps.push(
           resolveStep(
             root,
-            { id: "csp", run: `bun ${kitPath(`${moduleDir("support-chat", manifest)}/src/csp-check.ts`)}`, cwd: "." },
+            {
+              id: "csp",
+              run: `bun ${kitStepPath(root, `${moduleDir("support-chat", manifest)}/src/csp-check.ts`)}`,
+              cwd: ".",
+            },
             from,
             {},
             "support-chat",
@@ -220,7 +225,7 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         manifest.modules.cli &&
         existsSync(join(root, "telemetry", "events.json"))
       ) {
-        const cli = `bun ${kitPath(`${moduleDir("cli", manifest)}/src/main.ts`)} events`;
+        const cli = `bun ${kitStepPath(root, `${moduleDir("cli", manifest)}/src/main.ts`)} events`;
         steps.push(
           resolveStep(
             root,
@@ -241,7 +246,7 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
           root,
           {
             id: "kit:compat-replay",
-            run: `bun ${kitPath(`${moduleDir("rollout", manifest)}/compat-replay.ts`)} compat/compat.json`,
+            run: `bun ${kitStepPath(root, `${moduleDir("rollout", manifest)}/compat-replay.ts`)} compat/compat.json`,
             cwd: ".",
           },
           from,
@@ -250,6 +255,15 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         // A `previous` target needs this checkout's git (history or origin) to get the live commit's tree: an
         // offloaded gate copy has none, so the calling machine runs the step.
         if (compatHasPrevious(join(root, "compat", "compat.json"))) compat.dispatch = true;
+        // The autopilot's OS sandbox has no network: the servers cannot install or start (wrangler, packages) and the
+        // live release cannot be read, so the step fails there on every base. In the box it runs only outside it:
+        // skipped as `unaffected` when the change leaves the compat inputs alone, held (`needs host`) when it touches
+        // them; the release gate outside the box still runs it in full.
+        if (process.env.KIT_GATE_SANDBOX === "1") {
+          compat.inputs = compatInputs(join(root, "compat", "compat.json"));
+          compat.host = [...[compat.host ?? []].flat(), OUTSIDE_SANDBOX];
+          compat.dispatch = false;
+        }
         steps.push(compat);
       }
       for (const step of config.gates?.[from] ?? []) {
@@ -303,6 +317,21 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
         step.dispatch = true;
       } else if (override.host !== undefined) step.host = override.host;
     }
+  }
+  // A step keyed by `inputs` also reads the workspace packages its package depends on (`workspace:` dependencies of
+  // its directory's package.json, transitively): a change to a shared package (a contract the client imports)
+  // re-runs every dependent step instead of passing them as unaffected. Added in front, so the step's own `!`
+  // exclusions still apply to them.
+  let packages: Map<string, string> | undefined;
+  for (const step of unique) {
+    if (!step.inputs?.length || step.invalid) continue;
+    packages ??= workspacePackages(root);
+    if (!packages.size) break;
+    const inputs = step.inputs;
+    const extra = workspaceDeps(root, step.cwd, packages)
+      .map((dir) => `${dir}/**`)
+      .filter((glob) => !inputs.includes(glob));
+    if (extra.length) step.inputs = [...extra, ...inputs];
   }
   const unknownOverrides = Object.keys(overrides).filter((id) => !steps.some((step) => step.id === id));
   const remoteWaitSec = config.gates?.remoteWaitSec;
@@ -376,6 +405,46 @@ function noStepsDetail(changed: string[] | null): string {
 }
 
 /** compat.json declares a previous-server target (`previous`, src/compat.ts of the rollout module). */
+/**
+ * What a compat replay reads in the repo (the box's affected check): `inputs` of compat.json when given, else
+ * `compat/**` plus every repo folder a target's `serve` command changes into (`cd packages/server`).
+ */
+export function compatInputs(file: string): string[] {
+  try {
+    const c = JSON.parse(readFileSync(file, "utf8")) as { inputs?: unknown; targets?: { serve?: unknown }[] };
+    if (Array.isArray(c.inputs) && c.inputs.every((i) => typeof i === "string") && c.inputs.length)
+      return [...new Set(["compat/**", ...(c.inputs as string[])])];
+    const dirs = (c.targets ?? []).flatMap((t) =>
+      typeof t.serve === "string"
+        ? [...t.serve.matchAll(/(?:^|[;&|(]\s*)cd\s+([A-Za-z0-9_.\-/]+)/g)].map((m) => m[1]!.replace(/^\.\/|\/+$/g, ""))
+        : [],
+    );
+    return [
+      ...new Set([
+        "compat/**",
+        ...dirs
+          .filter((d) => d && d !== "." && !d.startsWith("/") && !d.split("/").includes(".."))
+          .map((d) => `${d}/**`),
+      ]),
+    ];
+  } catch {
+    return ["compat/**"];
+  }
+}
+
+/**
+ * The path a Kit step runs: the pinned revision's file (`kitPath`) when the gate runs pinned; else the product's
+ * copy; a thin-vendored product has no copy of most Kit files (only entry stubs), so there the product's launcher
+ * runs the file of its pinned revision (the autopilot's box has no `KIT_PIN`: before this, steps such as
+ * `support-chat:csp` failed there with "Module not found" on every base).
+ */
+export function kitStepPath(root: string, rel: string, env: Record<string, string | undefined> = process.env): string {
+  const mapped = kitPath(rel, env);
+  if (mapped !== rel || existsSync(join(root, rel)) || !isThinRepo(root)) return mapped;
+  const launcher = "kit/core/config/bin/kit.ts";
+  return existsSync(join(root, launcher)) ? `${launcher} ${rel}` : mapped;
+}
+
 export function compatHasPrevious(file: string): boolean {
   try {
     const c = JSON.parse(readFileSync(file, "utf8")) as { targets?: { previous?: unknown }[] };
@@ -624,10 +693,12 @@ function offloadedResult(gate: string, code: number, stdout: string): Result {
 }
 
 /**
- * Inside a build-queue job ($BUILDQ_OUT set), the first failed gate leaves its step and exit code as the job's
- * summary (buildq f309: `.buildq-summary.json`, shown by build-run at the end), so a caller reading a failed pre-push
- * or check job sees which gate step failed without reading the logs. The first failure wins (a later hook's gate does
- * not overwrite it); never written for a pass.
+ * Inside a build-queue job ($BUILDQ_JOB and $BUILDQ_OUT set), the first failed gate leaves its step and exit code as
+ * the job's summary (buildq f309: `.buildq-summary.json`, shown by build-run at the end), so a caller reading a failed
+ * pre-push or check job sees which gate step failed without reading the logs. The first failure wins (a later hook's
+ * gate does not overwrite it); never written for a pass. A gate a test starts in a fixture (BUILDQ_JOB cleared, or
+ * the test preload drops BUILDQ_OUT) never writes it: a fixture's expected failure became the summary of a green job
+ * ("verify failed" on a passing pre-push).
  */
 export function noteJobSummary(
   gate: string,
@@ -637,7 +708,7 @@ export function noteJobSummary(
   env: Record<string, string | undefined> = process.env,
 ): void {
   const out = env.BUILDQ_OUT;
-  if (!out || !existsSync(out)) return;
+  if (!out || !env.BUILDQ_JOB || !existsSync(out)) return;
   const file = join(out, ".buildq-summary.json");
   if (existsSync(file)) return;
   const note = `gate ${gate} failed: ${failed.join(", ")}`.slice(0, 200);
@@ -735,6 +806,32 @@ export function callerDeps(steps: ResolvedStep[], caps: string[], leave: string[
   };
   for (const id of capableHere(steps, caps)) if (left.has(id)) visit(id);
   return steps.filter((step) => want.has(step.id)).map((step) => step.id);
+}
+
+/**
+ * `--platform` (the packs a release ships): the `deploy`-gate steps of the product's other platform packs (their
+ * archive, signing and release checks) are left out, so a web release on a host that declares `signing` does not run
+ * and fail the mac release check. `full` steps of every pack, service-module steps and the product's own steps stay.
+ */
+export function releaseScope(
+  steps: ResolvedStep[],
+  platforms: string[],
+  productPlatforms: string[],
+): { steps: ResolvedStep[]; left: string[] } {
+  if (!platforms.length) return { steps, left: [] };
+  const other = new Set(productPlatforms.filter((id) => !platforms.includes(id)));
+  const left = steps
+    .filter((step) => step.from === "deploy" && step.pack !== undefined && other.has(step.pack))
+    .map((step) => step.id);
+  if (!left.length) return { steps, left };
+  const out = new Set(left);
+  return {
+    steps: onlySteps(
+      steps,
+      steps.filter((step) => !out.has(step.id)).map((step) => step.id),
+    ),
+    left,
+  };
 }
 
 /** `steps` narrowed to `ids`; ordering on steps outside them is dropped (those ran and passed elsewhere). */
@@ -837,10 +934,18 @@ export async function gate(ctx: Ctx): Promise<Result> {
   // in the autopilot's OS sandbox a step this box cannot run is reported (the run is held), never wrapped: no network
   const remote = process.env.KIT_GATE_SANDBOX === "1" ? undefined : collected.remote;
   let steps = outsideSandbox(collected.steps);
-  // --platform a,b: the packs being released. It narrows --strict only; every step still runs.
+  // --platform a,b: the packs being released. It narrows --strict, and the release steps (gate `deploy`) of the other
+  // packs are left out; every `full` step still runs.
   const platforms = (str(ctx.args, "platform") ?? "").split(",").filter(Boolean);
   const unknown = platforms.filter((id) => !manifest.platforms[id]);
   if (unknown.length) throw new KitError(`--platform ${unknown.join(", ")}: not a platform of this product`);
+  const scoped = releaseScope(steps, platforms, Object.keys(manifest.platforms));
+  if (scoped.left.length) {
+    steps = scoped.steps;
+    console.error(
+      `kit gate ${name}: --platform ${platforms.join(",")}: release steps of packs not released left out: ${scoped.left.join(", ")}`,
+    );
+  }
   // Declared (KIT_HOST_CAPS) or detected: only what the steps ask for is probed.
   const host = hostCaps(steps.flatMap((step) => [step.host ?? [], step.wants ?? []].flat()));
   if (ctx.args.flags.plan === true || ctx.dryRun) {

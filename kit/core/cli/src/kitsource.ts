@@ -221,8 +221,17 @@ export function moduleFiles(kit: Kit, id: string): { rel: string; abs: string }[
     }));
   const dir = join(kit.root, moduleSource(kit.root, id));
   const nestedParent = kit.modules.some((other) => other.startsWith(`${id}/`));
-  return walk(dir, !nestedParent).map((f) => ({ rel: `kit/core/${id}/${f}`, abs: join(dir, f) }));
+  return walk(dir, !nestedParent)
+    .filter((f) => !kitRepoTest(id, f))
+    .map((f) => ({ rel: `kit/core/${id}/${f}`, abs: join(dir, f) }));
 }
+
+/**
+ * The CLI's own tests read the kit checkout (templates, packs, scripts, other lanes) and fail in a repo made from it:
+ * a repo gets only the module's contract test (`kit/core/cli/contract.test.ts`).
+ */
+export const kitRepoTest = (id: string, rel: string) =>
+  id === "cli" && /\.test\.ts$/.test(rel) && rel !== "contract.test.ts";
 
 /** Layers sit beside the packs (`packs/layers/<id>/`, no pack.json), like channel adapters (`packs/channels/<id>/`). */
 export const layerTemplate = (kit: Kit, layer: string) => join(packsDir(kit.root), "layers", layer, "template");

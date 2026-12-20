@@ -62,7 +62,7 @@ Four lanes plus flat notes:
 | `host/<module>/` | runner (`host/autopilot`), `kit` CLI (`host/cli`), gate engine (`host/gates`), rollout (`host/rollout`); host tools (`host/host-tools`, `host/hermes-fast-rotation`, `host/forge-ci`) and the repo skeletons (`host/templates/product|platform`) |
 | `services/<name>/` | self-hosted services (watch, hub, cashbook, buildq, feedback, support-chat, support-desk, host-security, webmail) |
 | `packs/<id>/` | platform packs: `pack.json`, `template/<package key>/`, `AGENTS.md`, `README.md` (no version of their own: a pack is the one in its kit version); beside them shared layers `packs/layers/<id>/` and channel adapters `packs/channels/<id>/` (section 10) |
-| `notes/<id>.json` | one note per change; the id starts with the version line (`0.2.0-<slug>`) |
+| `notes/<id>.json` | one note per change; the id starts with the version line (`0.2.0-<slug>`), never the patch: the first tag that contains the file shipped it |
 
 Every module, whatever its lane, is copied FLAT to `<product>/kit/core/<module>/`, so module code
 imports across lanes with flat paths (`../../config/src/index.ts`). Inside the kit those paths resolve through lane
@@ -164,7 +164,7 @@ customized. `product` may also carry `bundlePrefix` and `company` (needed to re-
 
 Use a unique topic slug; keep migrated numeric ids. The CLI sorts notes by id, also reads legacy `changes.json`
 and rejects duplicates. `class`: `core`, `scaffold`, `platform` (new pack: `optIn: true`), or `agents` (skills and
-managed blocks). `touches.db/env/secrets = true` stops the update for a human (exit 3) until `--yes`. Optional: `audience` (`fleet`, `edition`, `both` = default), `breaking: true` with a required non-empty `migration` text.
+managed blocks). `touches.db/env/secrets = true` stops the update for a human (exit 3) until `--yes` (`env` = a value the product or its host must set or change; env the Kit's own runner/gate sets for its child processes is not a touch); an `optIn` note that touches only env is `optional` instead (nothing changes until someone sets it). While such a note naming a pack is open, the copy `.kit/packs/<id>/pack.json` keeps the repo's env declarations for the names it changes (`envHeld`): `--done <id>` writes the target's, `--skip` keeps the repo's through later updates. A human-class note is closed with `--done <id>` only after a person approved it (the agent names who in the update PR); a runner note's env is the host's (product: nothing). Optional: `audience` (`fleet`, `edition`, `both` = default), `breaking: true` with a required non-empty `migration` text.
 
 `fleet.json` (platform):
 `{ "schema": 1, "company": "acme", "products": [{ "id", "name", "repo", "host", "platforms", "services",

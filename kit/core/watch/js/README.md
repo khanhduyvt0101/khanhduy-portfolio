@@ -72,6 +72,8 @@ process-level handlers and the flush on termination signals), `feedback({ kind, 
 `await kitMonitor({ slug, schedule }, job)` (flushes the final check-in), `await shutdown()` before exit.
 Servers: `traces: true` starts the tracer; `traceRequest({ method, traceparent, user }, "/route/:id", handle)` = one
 SERVER span per request (`wrapHandler` adds the error scope), `setRequestUser(id)` names span and errors, `kitTracer()`.
+The package reads no file outside its own directory (`kit/environment.ts` is the config core's vocabulary, copied),
+so a server installed from only the workspace packages it depends on starts with it.
 ## Feedback
 `kind` is one of `thumbs | free_text | cancel_reason | paywall_reason | scan_correction`; anything else sends
 nothing. `text` is trimmed and capped at 500 characters, `reason` (snake_case code) at 100. watch owns feedback:

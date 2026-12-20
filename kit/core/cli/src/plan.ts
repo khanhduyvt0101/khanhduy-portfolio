@@ -136,6 +136,16 @@ function classify(
   const touched = Object.entries(change.touches)
     .filter(([, yes]) => yes)
     .map(([what]) => what);
+  // An opt-in setting (touches env only) changes nothing until someone sets it: optional, not a stop for every repo.
+  // db and secrets still stop (secrets.md rule 5).
+  if (
+    touched.length &&
+    change.optIn &&
+    touched.every((what) => what === "env") &&
+    action !== "not-applicable" &&
+    action !== "optional"
+  )
+    return { action: "optional" as const, note: "opt-in setting (env): nothing changes until someone sets it" };
   if (touched.length && action !== "not-applicable" && action !== "optional")
     return { action: "human" as const, note: `touches ${touched.join(", ")}: a human must approve` };
   return { action, note };

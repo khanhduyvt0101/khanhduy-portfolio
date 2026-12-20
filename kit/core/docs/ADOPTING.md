@@ -98,12 +98,16 @@ Release archive as your baseline. Do not mix the rebuild with a change of billin
    `kit init product --id <id> --dir <scratch-dir> --platforms ios --bundle-id <shipped-bundle-id>`.
    Copy the scaffold, not its Git history. Restore the shipped minimum iOS version with
    `scripts/min-ios.sh <version>` in the generated iOS package if it differs from the default.
+   The script keeps one floor for the app and its package; a package floor kept lower on purpose is the
+   product's own check (iOS pack README, next to the minimum iOS).
 2. Port the app code, data models and resources unchanged first. Carry over the signing team, capabilities and
    Release identities of the app and each embedded target. Keep the app's existing storage locations, product IDs
    and purchase/restore behaviour; record deviations from the template in `.kit/customizations.md`.
 3. Before uploading, compare the shipped and candidate Release archives: bundle IDs, effective signed entitlements,
    minimum OS versions, and the bundle layout and resources for the app and every embedded target. Explain each
-   difference before proceeding. Check the actual signed artefacts, not just the settings in `project.yml`.
+   difference before proceeding. Check the actual signed artefacts, not just the settings in `project.yml`. Print
+   the values of keys the build injects into Info.plist (ingest keys, SDK keys) only masked: set or empty plus a short
+   hash, so the comparison can sit in release logs that are kept and shared.
 4. Prove an in-place upgrade without uninstalling. On a simulator, use builds from the shipped and candidate
    sources with the same Release bundle identity (not the Debug `.dev` identity): create representative data and
    preferences in the old build, install the candidate over it and verify that the app can read them. A store IPA

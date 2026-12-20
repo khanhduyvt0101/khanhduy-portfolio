@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  chownSync,
   closeSync,
   copyFileSync,
   cpSync,
@@ -141,8 +142,12 @@ export interface BoxConfig {
    * prepared Python venv bound by KIT_SANDBOX_BINDS). Owner/host files only; never a credential; never overrides.
    */
   gateEnv?: Record<string, string>;
+  /** Host opt-in `KIT_SANDBOX_NITRO_CACHE=1`: add only the box-local `.nitro` scratch mount. */
+  nitroCache?: boolean;
   /** why KIT_SANDBOX_ENV was refused ("" = fine): the box does not start (fail closed) */
   envProblem?: string;
+  /** Host opt-in for systemd hosts whose raw binds don't carry the DynamicUser state directory's ID mapping. */
+  legacyStateOwnership?: boolean;
   /** the runner's home (its `.config`/`.ssh` are never bound) */
   home?: string;
 }
@@ -270,6 +275,8 @@ export function boxConfig(s: Settings, env: Record<string, string | undefined> =
     gateTasksMax: Number(hostSetting("KIT_SANDBOX_GATE_TASKS_MAX", env)) || 4096,
     gateMemoryMax: hostSetting("KIT_SANDBOX_GATE_MEMORY_MAX", env) ?? "8G",
     tmpSize: hostSetting("KIT_SANDBOX_TMP_SIZE", env) ?? "1G",
+    legacyStateOwnership: hostSetting("KIT_SANDBOX_LEGACY_STATE_OWNERSHIP", env) === "1",
+    nitroCache: hostSetting("KIT_SANDBOX_NITRO_CACHE", env) === "1",
     // files only: the folders above the worktree exist in the box as empty mount points
     secrets: [
       ...s.security.canaryFiles,
@@ -388,6 +395,7 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
     "Type=exec",
     "DynamicUser=yes",
     `StateDirectory=kit-sandbox/${tag}`,
+    ...(c.legacyStateOwnership ? ["StateDirectoryMode=0700"] : []),
     `RootDirectory=${p.run}/root`,
     "MountAPIVFS=yes",
     // /root and /home as empty, traversable dirs (a worktree under them is mounted inside)
@@ -821,6 +829,11 @@ function boxUsers(name: "passwd" | "group", line: (id: number) => string): strin
 
 /** The dirs every box needs besides its copy of the tree: its lib (inner.ts + the drivers), its root, its /etc/hosts. */
 export function furnish(c: BoxConfig, b: Reserved, extra: string[] = []): void {
+  // systemd 259 ID-maps new root:root private state directories on their managed mount, but not on the raw
+  // BindPaths/BindReadOnlyPaths sourced below that directory. A root-owned, non-root-group state directory
+  // selects systemd's backward-compatible on-disk DynamicUser ownership handoff instead. The 0700 state
+  // and its root-only private parent remain closed, and the runner never assigns or reuses a session UID.
+  if (c.legacyStateOwnership) chownSync(b.state, 0, 65534);
   mkdirSync(join(b.state, "lib"), { mode: 0o700 });
   mkdirSync(join(b.run, "root"), { mode: 0o755 });
   // the box's `/` must be searchable by its uid whatever the runner's umask (a unit with UMask=0077 made it 0700)

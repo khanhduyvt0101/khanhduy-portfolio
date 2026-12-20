@@ -102,6 +102,17 @@ describe("sandbox unit", () => {
     expect(c.binds).toEqual(["/var/lib/kb/acme", "/srv/x/"]);
     expect(c.drivers).toBe("/k/core/autopilot/agent-hosts");
   });
+  test("legacy sandbox state ownership is a host opt-in and keeps the private DynamicUser unit", () => {
+    const s = { moduleDir: "/k/core/autopilot", security: { canaryFiles: [] }, repoDir: "/r", stateDir: "/s" };
+    const env = { KIT_HOST_ENV: join(temp(), "absent") };
+    const standard = boxProperties(boxConfig(s as unknown as Settings, env), plan);
+    expect(standard).not.toContain("StateDirectoryMode=0700");
+    const config = boxConfig(s as unknown as Settings, { ...env, KIT_SANDBOX_LEGACY_STATE_OWNERSHIP: "1" });
+    const compatible = boxProperties(config, plan);
+    expect(compatible).toContain("StateDirectoryMode=0700");
+    expect(compatible.filter((p) => p !== "StateDirectoryMode=0700")).toEqual(standard);
+    expect(compatible).toContain("DynamicUser=yes");
+  });
   test("KIT_SANDBOX_ENV: paths inside the extra binds only; a credential, startup or steering name refuses it", () => {
     const binds = ["/srv/venv", "/opt/t/"];
     expect(sandboxEnv("PDF_VENV=/srv/venv  TOOL_DIR=/opt/t/bin", binds)).toEqual({

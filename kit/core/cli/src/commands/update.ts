@@ -17,7 +17,7 @@ import {
   validFromPin,
   writePinLink,
 } from "../from-pin.ts";
-import { copyFile, hashFile, normalizeJson, tryReadJson, walk, writeJson } from "../fsx.ts";
+import { copyFile, hashFile, normalizeJson, readJson, tryReadJson, walk, writeJson } from "../fsx.ts";
 import { isLocalUpstream } from "../git.ts";
 import { packCopyPath } from "../install.ts";
 import {
@@ -45,6 +45,7 @@ import {
   pendingOf,
   saveManifest,
 } from "../manifest.ts";
+import { heldEnv, holdingNotes, packCopy, releaseHeldEnv } from "../pack-env.ts";
 import { buildPlan, type Plan, type PlannedChange, planData } from "../plan.ts";
 import { actionRequired, EXIT, KitError, ok, type Result } from "../result.ts";
 import { compareVersions, isVersion, tagHoldsLine } from "../semver.ts";
@@ -218,7 +219,11 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
   for (const id of Object.keys(manifest.platforms)) {
     const pack = join(packsDir(kit.root), id, "pack.json");
     if (!existsSync(pack)) continue;
-    copyFile(pack, join(root, packCopyPath(id)));
+    // env declarations a human-class note of this pack changes wait for that note (pack-env.ts)
+    const copy = join(root, packCopyPath(id));
+    const held = packCopy(readJson(pack), tryReadJson(copy), holdingNotes(plan.changes, id), manifest.changes.applied);
+    if (held) writeJson(copy, held);
+    else copyFile(pack, copy);
     // packs carry no version of their own: a pack is the one in this kit version
     (manifest.platforms[id] ?? { version: kit.version, paths: {} }).version = kit.version;
   }
@@ -307,7 +312,12 @@ function apply(root: string, manifest: Manifest, kit: Kit, plan: Plan, merge: Re
   return all;
 }
 
-function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
+function applyResult(
+  plan: Plan,
+  manifest: Manifest,
+  pending: Pending,
+  envHeld: Record<string, { notes: string[]; names: string[] }> = {},
+): Result {
   const paths = (action: string) => plan.files.filter((f) => f.action === action).map((f) => f.path);
   const brief = (c: PlannedChange) => ({
     id: c.id,
@@ -318,6 +328,11 @@ function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
     note: c.note,
   });
   const of = (action: string) => pending.changes.filter((c) => c.action === action);
+  // customized files the target ships unchanged: counted as customized by the plan, but nothing to merge (said so,
+  // instead of an empty left.customized)
+  const kept = plan.files
+    .filter((f) => f.local === "customized" && f.upstream === "unchanged")
+    .map((f) => ({ path: f.path, why: `upstream unchanged ${plan.from} -> ${plan.to}: the product's edit stays` }));
   const data = {
     from: plan.from,
     to: plan.to,
@@ -337,11 +352,15 @@ function applyResult(plan: Plan, manifest: Manifest, pending: Pending): Result {
       optional: of("optional").map(brief),
       managed: pending.managed,
     },
+    kept: { customized: kept },
+    // pack env declarations waiting for a human-class note: `--done <note>` writes them, `--skip` keeps the repo's
+    ...(Object.keys(envHeld).length ? { envHeld } : {}),
     manifest: { version: manifest.kit.version, commit: manifest.kit.commit },
     pendingFile: pending.changes.length + pending.files.length + pending.managed.length ? PENDING : null,
   };
   const todo = [...of("agent"), ...of("human")];
-  const summary = `kit ${plan.from} -> ${plan.to}: ${data.replaced.length} replaced, ${data.added.length} added, ${data.removed.length} removed, ${data.managed.length} managed parts rewritten`;
+  const keptText = kept.length ? `, ${kept.length} customized files kept (upstream unchanged, nothing to merge)` : "";
+  const summary = `kit ${plan.from} -> ${plan.to}: ${data.replaced.length} replaced, ${data.added.length} added, ${data.removed.length} removed, ${data.managed.length} managed parts rewritten${keptText}`;
   const openWork = todo.length + pending.files.length + pending.managed.length;
   if (openWork === 0) return ok(data, summary, ["kit gate full --json"]);
   const loose = pending.files.filter((f) => f.changes.length === 0).map((f) => f.path);
@@ -386,9 +405,13 @@ function resolveChange(
         delete manifest.changes.skipped[id];
         if (!manifest.changes.applied.includes(id)) manifest.changes.applied.push(id);
       }
+      const released = skip ? [] : releaseHeldEnv(root, manifest, id, !ctx.dryRun);
       if (!ctx.dryRun) saveManifest(root, manifest);
       const recorded = skip ? "skipped" : "applied";
-      return ok({ id, recorded }, `${id} recorded as ${recorded}`);
+      return ok(
+        { id, recorded, ...(released.length ? { envReleased: released } : {}) },
+        `${id} recorded as ${recorded}`,
+      );
     }
     if (manifest.changes.applied.includes(id) || id in manifest.changes.skipped)
       return ok({ id, already: true }, `${id} is already recorded`);
@@ -398,6 +421,8 @@ function resolveChange(
   if (skip && !reason) throw new KitError("--skip needs --reason <text>");
   if (skip) manifest.changes.skipped[id] = reason ?? "";
   else manifest.changes.applied.push(id);
+  // a closed note releases the pack env declarations it held; a skipped one keeps the repo's (pack-env.ts)
+  const released = skip ? [] : releaseHeldEnv(root, manifest, id, !ctx.dryRun);
   pending.changes = pending.changes.filter((c) => c.id !== id);
   // A file leaves the list with the last change that concerned it; closing every change closes every file a change
   // concerned. A file no change concerns (a customized file an earlier update left) stays until `--done <path>`.
@@ -414,7 +439,7 @@ function resolveChange(
   if (!ctx.dryRun) saveManifest(root, manifest);
   const remaining = pending.changes.map((c) => c.id);
   return ok(
-    { id, recorded: skip ? "skipped" : "applied", remaining },
+    { id, recorded: skip ? "skipped" : "applied", remaining, ...(released.length ? { envReleased: released } : {}) },
     `${id} recorded as ${skip ? "skipped" : "applied"}; ${remaining.length} pending`,
   );
 }
@@ -788,5 +813,5 @@ async function planOrApply(
     },
     { root },
   );
-  return withCompany(applyResult(plan, manifest, pending));
+  return withCompany(applyResult(plan, manifest, pending, heldEnv(root, manifest)));
 }

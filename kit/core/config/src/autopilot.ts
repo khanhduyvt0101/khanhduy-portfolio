@@ -49,6 +49,12 @@ export interface JobConfig {
    */
   lane?: string;
   /**
+   * Least hours between two shipped runs of this job (a release cadence, e.g. 44 = at most every 2 days), when the
+   * job's own precheck holds starts closer than that. Declared here so host tools read it from the product instead
+   * of a per-product host setting: `kit-sla` dates a fix waiting for this release by it. Default: none.
+   */
+  minIntervalH?: number;
+  /**
    * UTC. `daily HH:MM` | `weekly <mon..sun> HH:MM` | `hourly :MM` | `every <N>m` (N divides 60) | a 5-field cron
    * expression.
    */

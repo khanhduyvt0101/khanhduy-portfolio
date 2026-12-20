@@ -144,8 +144,11 @@ export async function recurringClaimed(
     .filter((i) => i.users > 0);
 }
 
-/** An issue open this long with nobody on it is work even without a real user (rule 18: target 24 h, two runs a day). */
-export const AGED_MS = 6 * 3600_000;
+/**
+ * An issue open this long with nobody on it is work even without a real user (rule 18: target 24 h). 2 h: the host's
+ * `kit-sla` wakes the product's bugfix job for such an issue then, and this precheck must name it to that run.
+ */
+export const AGED_MS = 2 * 3600_000;
 /** A claim, an investigation or a PR with no work update for this long holds nothing: the issue is open work again. */
 export const STALE_WORK_MS = 24 * 3600_000;
 

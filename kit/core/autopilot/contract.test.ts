@@ -18,7 +18,7 @@ import { basename, dirname, join } from "node:path";
 import { gitEnv } from "../gates/src/git-env.ts";
 import { hostCaps } from "../gates/src/host.ts";
 import { toolFile } from "../gates/src/security/tools.ts";
-import { isLost, parseUsage, quotaSignal, readResult } from "./src/agent.ts";
+import { isLost, parseUsage, quotaSignal, readResolve, readResult } from "./src/agent.ts";
 import { askOf, waitsForOwner } from "./src/asks.ts";
 import { INFRA_GRACE_MS, RETRY_EVERY_MS, RETRY_FOR_MS, readMarker } from "./src/busy-retry.ts";
 import { agentRuns, eventsOff, prDefaults, resolveJob, resolveSettings, toCron } from "./src/config.ts";
@@ -49,7 +49,7 @@ import {
   retryBusy,
   runJob,
 } from "./src/pipeline.ts";
-import { buildPrompt } from "./src/prompt.ts";
+import { buildPrompt, RESOLVE_LINE } from "./src/prompt.ts";
 import {
   classify,
   compose,
@@ -1868,6 +1868,31 @@ describe("pipeline", () => {
     } finally {
       ledger.close();
     }
+  });
+
+  test("bugfix: the resolve shape reaches the run even under a product's own prompt, and the runner reads it", () => {
+    const s = setup();
+    mkdirSync(join(s.repoDir, "autopilot", "prompts"), { recursive: true });
+    writeFileSync(
+      join(s.repoDir, "autopilot", "prompts", "bugfix.md"),
+      "# Widget bugfix\nUse the runner's resolve path.\n",
+    );
+    const job = { ...s.jobs[0], id: "bugfix", kind: "bugfix" } as (typeof s.jobs)[number];
+    const prompt = buildPrompt(s, job, { runId: "R1", briefing: "", deadline: Date.now() + 3600_000 });
+    expect(prompt).toContain("# Widget bugfix");
+    expect(prompt).toContain(RESOLVE_LINE);
+    const shape = /`\.autopilot\/result\.json` `(.*?)` \(exactly/.exec(RESOLVE_LINE)?.[1] ?? "";
+    const dir = mkdtempSync(join(tmpdir(), "kit-resolve-"));
+    mkdirSync(join(dir, ".autopilot"));
+    writeFileSync(
+      join(dir, ".autopilot", "result.json"),
+      `{${shape.replace("<ISSUE-ID>", "WIDGET-7").replace("<cause + proof>", "synthetic test event, no user")}}`,
+    );
+    expect(readResolve(dir)).toEqual([{ id: "WIDGET-7", note: "synthetic test event, no user" }]);
+    // other kinds do not get the line
+    expect(
+      buildPrompt(s, { ...job, kind: "feature" }, { runId: "R2", briefing: "", deadline: Date.now() }),
+    ).not.toContain(RESOLVE_LINE);
   });
 
   test("close: a settled needs_you run gets one decided row + ok event (clears hub waiting); not a run in the digest", async () => {

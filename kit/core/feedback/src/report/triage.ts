@@ -6,8 +6,12 @@
  * - unsolicited sales mail that came in through the support mailbox (guest posts, backlinks, "free audit", cold
  *   follow-ups) is closed `wont_fix` with a note and never answered. Only mail is judged: a report sent from inside
  *   the product is never closed as spam;
- * - what is left and comes from a real user is `waiting`: every `new` report, and a `triaged` report that is not a bug
- *   (a question the bug job looked at and could not settle). Reports open longer than 48 h are `stale`.
+ * - a copy of another open report (the product's own notification mail of a report that came back through the support
+ *   mailbox, or the same text sent twice) is closed as a duplicate of the first one, never answered twice;
+ * - what is left and comes from a real user is `waiting`: every `new` report, a `triaged` report that is not a bug
+ *   (a question the bug job looked at and could not settle), and a `needs_info` report nobody answered for 48 h (asked
+ *   once: the job settles it from the attached context and logs, or closes it with a polite note; never asks twice).
+ *   Reports open longer than 48 h are `stale`.
  *
  * Rules are deliberately narrow (two independent sales signals): a real user's mail must never be closed unread.
  */
@@ -18,6 +22,8 @@ export type TriageReport = {
   status: string;
   internal?: boolean;
   created_at: number;
+  /** last status change (the service's `updated_at`): a `needs_info` report's wait starts there */
+  updated_at?: number | null;
   bug_id?: string | null;
   message?: string | null;
   message_preview?: string | null;
@@ -26,7 +32,7 @@ export type TriageReport = {
   deleted?: boolean;
 };
 
-export type Verdict = { close: "internal_test" | "spam"; note: string } | null;
+export type Verdict = { close: "internal_test" | "spam" | "duplicate"; note: string } | null;
 
 /**
  * What a change expects of the report (a boxed support run): the status it read and, for a reply, the newest message
@@ -107,6 +113,12 @@ const SALES_SIGNALS: [string, RegExp][] = [
     /\b(our|my) (agency|team) (can|will|helps?)\b|\bwe help (startups|founders|apps|companies|businesses)\b/i,
   ],
   ["marketing footer", /\b(unsubscribe|opt[- ]out)\b|\breply ["']?stop\b/i],
+  ["free credits", /\bfirst \$\d+[\w ]{0,25}\bcredits?\b|\bcredits? (are|is) on us\b/i],
+  ["we built a tool", /\bthat'?s (exactly )?why we built\b|\bwe built \w+ (to|for|so)\b/i],
+  [
+    "growth-service list",
+    /\b(reddit posts?|watch ?time|social reach|mass (content|posting|publishing)|GEO boost|growth stack)\b/i,
+  ],
 ];
 
 /** A quoted earlier mail that is not ours ("On <date>, X <x@y> wrote:" without our team address). */
@@ -148,10 +160,38 @@ export function classifyReport(r: TriageReport): Verdict {
 }
 
 /** A real user's report a person (the support job) still has to settle. */
-export function isWaiting(r: TriageReport): boolean {
+export function isWaiting(r: TriageReport, now = Date.now()): boolean {
   if (r.internal || r.deleted) return false;
   if (r.status === "new") return true;
+  // asked once and no answer for 48 h: settle it from what is attached (diagnostics, logs, session) or close it
+  if (r.status === "needs_info") return now - (r.updated_at ?? r.created_at) > STALE_MS;
   return r.status === "triaged" && r.kind !== "bug" && !r.bug_id;
+}
+
+const norm = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * Open reports that copy an earlier one: the same text (>= 40 characters) inside a later report of the same app. The
+ * copy is the mail one when one side came by mail (a product's own "new report" notification routed back into its
+ * support mailbox), else the later one. Returns copy id -> the id it duplicates.
+ */
+export function duplicates(rows: TriageReport[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const open = rows.filter((r) => !r.deleted && (r.status === "new" || r.status === "triaged") && !r.bug_id);
+  const all = rows.filter((r) => !r.deleted);
+  for (const copy of open) {
+    const body = norm(text(copy));
+    for (const first of all) {
+      if (first.id === copy.id || out.has(first.id)) continue;
+      const msg = norm(first.message ?? first.message_preview ?? "");
+      if (msg.length < 40 || !body.includes(msg)) continue;
+      const copyIsMail = fromMail(copy);
+      if (copyIsMail === fromMail(first) ? first.created_at > copy.created_at : !copyIsMail) continue;
+      out.set(copy.id, first.id);
+      break;
+    }
+  }
+  return out;
 }
 
 export type SweepResult = {
@@ -168,6 +208,7 @@ export async function sweep(
   { apply = true, now = Date.now() }: { apply?: boolean; now?: number } = {},
 ): Promise<SweepResult> {
   const out: SweepResult = { closed: [], waiting: [], stale: [], errors: [] };
+  const rows: TriageReport[] = [];
   for (const row of await admin.list(app)) {
     if (row.deleted) continue;
     let r = row;
@@ -179,11 +220,20 @@ export async function sweep(
         out.errors.push(`${row.id}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    const verdict = r.status === "new" || r.status === "triaged" ? classifyReport(r) : null;
+    rows.push(r);
+  }
+  const dups = duplicates(rows);
+  for (const r of rows) {
+    const of = dups.get(r.id);
+    const verdict: Verdict = of
+      ? { close: "duplicate", note: `auto-triage: duplicate of report ${of} (same text). Closed, handled there.` }
+      : r.status === "new" || r.status === "triaged"
+        ? classifyReport(r)
+        : null;
     if (verdict) {
       if (apply) {
         try {
-          await admin.setStatus(r.id, "wont_fix", verdict.note);
+          await admin.setStatus(r.id, verdict.close === "duplicate" ? "duplicate" : "wont_fix", verdict.note);
         } catch (error) {
           out.errors.push(`${r.id}: ${error instanceof Error ? error.message : String(error)}`);
           continue;
@@ -192,7 +242,7 @@ export async function sweep(
       out.closed.push({ id: r.id, close: verdict.close });
       continue;
     }
-    if (isWaiting(r)) out.waiting.push(r);
+    if (isWaiting(r, now)) out.waiting.push(r);
     if (!r.internal && now - r.created_at > STALE_MS) out.stale.push(r);
   }
   return out;

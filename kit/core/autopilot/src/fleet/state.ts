@@ -53,6 +53,8 @@ export type Entry = {
   priority: number;
   cron: string;
   timeoutS?: number;
+  /** Least seconds between two shipped runs (the job's `minIntervalH`): host tools (kit-sla) read it from here. */
+  minIntervalS?: number;
   shim: string;
   /** Held off on purpose (the product paused the job before the fleet took it over): lanes never enqueue it. */
   paused?: boolean;
