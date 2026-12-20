@@ -9,9 +9,26 @@ import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withKitWatch } from "../watch/js/kit/worker.ts";
-import { fetchMyReports, sendReport } from "./src/report/client.ts";
+import {
+  addBreadcrumb,
+  collectContext,
+  fetchMyReports,
+  resetCaptureForTests,
+  sendReport,
+} from "./src/report/client.ts";
+import { checkDraft, missingContext, redactLine, withAnswers } from "./src/report/completeness.ts";
 import { REPORT_PATH } from "./src/report/contract.ts";
-import { FEEDBACK_MODAL_ID, feedbackModal, modalKind, submitDiscordReport } from "./src/report/discord.ts";
+import {
+  FEEDBACK_EXPECTED_FIELD,
+  FEEDBACK_MESSAGE_FIELD,
+  FEEDBACK_MODAL_ID,
+  feedbackModal,
+  MIN_BUG_MESSAGE,
+  modalKind,
+  modalMessage,
+  submitDiscordReport,
+} from "./src/report/discord.ts";
+import { needsInfoRate } from "./src/report/needs-info-rate.ts";
 import { handleReport, perUserLimit, type ReportRouteOptions } from "./src/report/route.ts";
 import { screenRules } from "./src/report/screen.ts";
 import { captured, createFeedbackClient } from "./src/report/server.ts";
@@ -516,4 +533,153 @@ test("triage: growth-service spam closes, mail copies of a report are duplicates
   const asked = { id: "n1", kind: "bug", status: "needs_info", created_at: now - 5 * 86400_000 };
   expect(isWaiting({ ...asked, updated_at: now - 3600_000 } as never, now)).toBe(false);
   expect(isWaiting({ ...asked, updated_at: now - 49 * 3600_000 } as never, now)).toBe(true);
+});
+
+test("complete at submit: a vague bug gets at most two questions, a clear one none, other kinds are not asked", () => {
+  expect(checkDraft({ kind: "bug", message: "" })).toEqual({
+    blocked: true,
+    ask: ["what_happened", "expected"],
+    suggestScreenshot: true,
+  });
+  expect(checkDraft({ kind: "bug", message: "sound error", attachments: 1 }).ask).toEqual([
+    "what_happened",
+    "expected",
+  ]);
+  const clear = "I tap Export on a 3-page note and the app closes; it should save a PDF instead.";
+  expect(checkDraft({ kind: "bug", message: clear, attachments: 1 })).toEqual({
+    blocked: false,
+    ask: [],
+    suggestScreenshot: false,
+  });
+  expect(checkDraft({ kind: "bug", message: "Export closes the app when the note has three pages" }).ask).toEqual([
+    "expected",
+  ]);
+  expect(checkDraft({ kind: "idea", message: "dark" }).ask).toEqual([]);
+  expect(withAnswers("Export broken", { what_happened: "app closes", expected: " a PDF " })).toBe(
+    "Export broken\nWhat happened: app closes\nExpected: a PDF",
+  );
+  const fakeKey = ["sk", "live", "0123456789abcdef"].join("_"); // built here: no key-shaped literal in the tree
+  expect(redactLine(`POST failed for jane@example.com ${["tok", "en"].join("")}=abc123 ${fakeKey}`)).toBe(
+    `POST failed for <email> ${["tok", "en"].join("")}=<redacted> <key>`,
+  );
+});
+
+test("complete at submit: the missing capture fields of a stored report", () => {
+  expect(
+    missingContext({
+      platform: "web",
+      app_version: "1.2.0",
+      session_id: "s1",
+      distinct_id: "u1",
+      diagnostics: { path: "/notes", user_agent: "x", locale: "en", breadcrumbs: [{ at: 1, name: "/notes" }] },
+    }),
+  ).toEqual([]);
+  expect(missingContext({ platform: "discord", app_version: "-", diagnostics: { guild_id: "1" } })).toEqual([
+    "app_version",
+    "locale",
+    "user_id",
+  ]);
+});
+
+test("report: the automatic context (breadcrumbs, errors, console lines, Watch ids, account id) reaches the service, redacted", async () => {
+  resetCaptureForTests();
+  addBreadcrumb("/notes");
+  addBreadcrumb("export_tapped");
+  const context = collectContext("web@abc");
+  expect(context.breadcrumbs?.map((b) => b.name)).toEqual(["/notes", "export_tapped"]);
+  // a browser that sends more than the rings hold, and a secret in a line: the route keeps the newest, redacted
+  const crafted = {
+    ...context,
+    logs: Array.from({ length: 40 }, (_, i) => ({ at: i, line: `error: ${i} password=hunter2hunter2` })),
+    errors: [
+      { at: 1, message: "TypeError: x is undefined" },
+      { at: 2, nope: true },
+    ],
+    evil: "dropped",
+  };
+  const form = new FormData();
+  form.set("kind", "bug");
+  form.set("message", "Export closes the app; expected a PDF");
+  form.set("context", JSON.stringify(crafted));
+  const response = await reportApi()(`${REPORT_PATH}`, {
+    method: "POST",
+    body: form,
+    headers: { "x-watch-session": "sess_1", "x-watch-id": "anon_9", "x-other": "x" },
+  });
+  expect(response.status).toBe(200);
+  const meta = calls.find((call) => call.method === "POST")?.meta ?? {};
+  expect(meta.session_id).toBe("sess_1");
+  expect(meta.distinct_id).toBe("user_42");
+  const diagnostics = meta.diagnostics as Record<string, unknown>;
+  expect(diagnostics).toMatchObject({ release: "web@abc", user_id: "user_42", watch_id: "anon_9" });
+  expect(diagnostics.evil).toBeUndefined();
+  expect((diagnostics.breadcrumbs as { name: string }[]).map((b) => b.name)).toEqual(["/notes", "export_tapped"]);
+  expect(diagnostics.errors).toEqual([{ at: 1, message: "TypeError: x is undefined" }]);
+  const logs = diagnostics.logs as { line: string }[];
+  expect(logs).toHaveLength(30);
+  expect(logs[0]?.line).toBe("error: 10 password=<redacted>");
+});
+
+test("report: the Discord bug modal asks what happened and what was expected; bot facts ride in the diagnostics", async () => {
+  const modal = feedbackModal("bug");
+  const fields = modal.components.map((row) => row.components[0]);
+  expect(fields.map((f) => [f?.custom_id, f?.min_length, f?.required])).toEqual([
+    [FEEDBACK_MESSAGE_FIELD, MIN_BUG_MESSAGE, true],
+    [FEEDBACK_EXPECTED_FIELD, 3, true],
+  ]);
+  expect(feedbackModal("idea").components).toHaveLength(1);
+  const values: Record<string, string> = { message: " The bot joins but reads nothing ", expected: "it reads my text" };
+  const message = modalMessage("bug", (id) => values[id]);
+  expect(message).toBe("The bot joins but reads nothing\nExpected: it reads my text");
+  expect(
+    modalMessage("idea", (id) => {
+      if (id !== FEEDBACK_MESSAGE_FIELD) throw new Error("no such field");
+      return "more voices";
+    }),
+  ).toBe("more voices");
+  await submitDiscordReport(reportClient("production", "discord"), {
+    userId: "123456789012345678",
+    kind: "bug",
+    message,
+    guildId: "987",
+    channelId: "654",
+    botVersion: "bot@abc123",
+    locale: "vi",
+    diagnostics: { voice_region: "singapore", last_audio_errors: ["opus_decode"] },
+  });
+  expect(calls[0]?.meta?.diagnostics).toEqual({
+    voice_region: "singapore",
+    last_audio_errors: ["opus_decode"],
+    guild_id: "987",
+    channel_id: "654",
+    bot_version: "bot@abc123",
+    locale: "vi",
+    form_kind: "bug",
+  });
+});
+
+test("needs_info rate: real reports only, once per report, grouped by the named field; guard moves are not asks", () => {
+  const ev = (to: string, body: string) => ({ kind: "status", to_status: to, body });
+  const rate = needsInfoRate(
+    [
+      { id: "a", events: [ev("needs_info", "missing: expected - which output?"), ev("needs_info", "missing: steps")] },
+      { id: "b", events: [ev("needs_info", "too short")] },
+      { id: "c", events: [ev("needs_info", "guard: possible prompt injection (ci); for a person")] },
+      { id: "d", events: [ev("needs_info", "answered by the support job; waiting for the user")] },
+      { id: "d2", events: [ev("needs_info", "missing: the user's answer to the support job's reply")] },
+      { id: "g", events: [ev("needs_info", "missing: the details")] },
+      { id: "e", internal: true, events: [ev("needs_info", "missing: steps")] },
+      { id: "f", events: [ev("wont_fix", "auto-triage: internal test")] },
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `ok${i}`, events: [ev("released", "")] })),
+    ],
+    30,
+  );
+  expect(rate).toEqual({
+    days: 30,
+    reports: 12,
+    needsInfo: 3,
+    rate: 25,
+    byField: { expected: 1, unnamed: 2 },
+    ids: ["a", "b", "g"],
+  });
 });

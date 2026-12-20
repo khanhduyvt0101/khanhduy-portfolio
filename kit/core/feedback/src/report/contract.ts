@@ -47,7 +47,18 @@ export interface ReportContext {
   viewport?: string;
   user_agent?: string;
   locale?: string;
+  /** The last `MAX_BREADCRUMBS` route changes and marks, oldest first (`{ at, name }`, name = path or a code). */
+  breadcrumbs?: { at: number; name: string }[];
+  /** The last `MAX_ERRORS` uncaught errors of the page, redacted (`{ at, message }`). */
+  errors?: { at: number; message: string }[];
+  /** The last `MAX_LOG_LINES` console warnings and errors, redacted. */
+  logs?: { at: number; line: string }[];
 }
+
+/** Ring sizes of the automatic context (the same on every client). */
+export const MAX_BREADCRUMBS = 20;
+export const MAX_ERRORS = 5;
+export const MAX_LOG_LINES = 30;
 
 export type ReportError =
   | "unauthorized"

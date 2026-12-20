@@ -6,11 +6,15 @@
  *
  * The browser never sees the server key or the service: it talks to this route with its session.
  */
+import { redactLine } from "./completeness.ts";
 import {
   capMessage,
   isReportKind,
+  MAX_BREADCRUMBS,
+  MAX_ERRORS,
   MAX_IMAGE_BYTES,
   MAX_IMAGES,
+  MAX_LOG_LINES,
   MAX_REQUEST_BYTES,
   type Report,
   type ReportContext,
@@ -83,7 +87,34 @@ function readContext(raw: unknown): ReportContext {
   if (userAgent) context.user_agent = userAgent;
   const locale = text("locale", 35);
   if (locale) context.locale = locale;
+  // The rings: the newest items only, each re-redacted here (the browser's redaction is not trusted).
+  const ring = <K extends string>(key: string, field: K, max: number, chars: number) => {
+    const list = Array.isArray(input[key]) ? (input[key] as unknown[]).slice(-max) : [];
+    return list.flatMap((raw) => {
+      const item = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+      const value = typeof item[field] === "string" ? redactLine(item[field] as string, chars) : "";
+      const at = typeof item.at === "number" && Number.isFinite(item.at) ? Math.trunc(item.at) : 0;
+      return value ? [{ at, [field]: value } as { at: number } & Record<K, string>] : [];
+    });
+  };
+  const breadcrumbs = ring("breadcrumbs", "name", MAX_BREADCRUMBS, 120);
+  if (breadcrumbs.length) context.breadcrumbs = breadcrumbs;
+  const errors = ring("errors", "message", MAX_ERRORS, 300);
+  if (errors.length) context.errors = errors;
+  const logs = ring("logs", "line", MAX_LOG_LINES, 300);
+  if (logs.length) context.logs = logs;
   return context;
+}
+
+/** The browser's Watch ids (`watchHeaders()` of the telemetry wrapper), when the client sent them. */
+function watchIds(request: Request): { sessionId?: string; watchId?: string } {
+  const id = (name: string) => {
+    const value = request.headers.get(name)?.trim() ?? "";
+    return /^[\w.:-]{1,100}$/.test(value) ? value : undefined;
+  };
+  const sessionId = id("x-watch-session");
+  const watchId = id("x-watch-id");
+  return { ...(sessionId ? { sessionId } : {}), ...(watchId ? { watchId } : {}) };
 }
 
 /** Handles one request of the report route. Never throws: a failing service must not break the page. */
@@ -139,6 +170,7 @@ export async function handleReport(request: Request, options: ReportRouteOptions
   if (options.allow && !(await options.allow(request, user))) return fail("rate_limited", 429);
 
   const context = readContext(form.get("context"));
+  const watch = watchIds(request);
   const id = form.get("id");
   const result = await service.submitReport({
     userId: user.id,
@@ -147,7 +179,9 @@ export async function handleReport(request: Request, options: ReportRouteOptions
     images,
     internal: user.internal === true,
     distinctId: user.id,
-    diagnostics: { ...context },
+    ...(watch.sessionId ? { sessionId: watch.sessionId } : {}),
+    // the account id and the anonymous browser id before sign-in: triage finds the user's events with either
+    diagnostics: { ...context, user_id: user.id, ...(watch.watchId ? { watch_id: watch.watchId } : {}) },
     ...(typeof id === "string" && /^[0-9a-f-]{36}$/.test(id) ? { id } : {}),
     ...(context.locale ? { locale: context.locale } : {}),
     ...(form.get("notify") === "1" && user.email ? { contactEmail: user.email } : {}),

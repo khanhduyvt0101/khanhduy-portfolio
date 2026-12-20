@@ -1,6 +1,10 @@
 /** Browser side of reports without UI: posts one report to the product API and reads the user's list back. */
+import { redactLine } from "./completeness.ts";
 import {
+  MAX_BREADCRUMBS,
+  MAX_ERRORS,
   MAX_IMAGE_BYTES,
+  MAX_LOG_LINES,
   REPORT_PATH,
   type Report,
   type ReportContext,
@@ -14,6 +18,11 @@ export interface ReportClientOptions {
   /** Send cookies cross-origin (API on another subdomain). Default true. */
   credentials?: boolean;
   fetch?: typeof fetch;
+  /**
+   * Extra request headers, read at send time: pass the telemetry wrapper's `watchHeaders` so the report carries the
+   * Watch session and person id (the route stores them as the report's `session_id` / `distinct_id`).
+   */
+  headers?: () => Record<string, string>;
 }
 
 export interface ReportDraft {
@@ -28,10 +37,80 @@ export interface ReportDraft {
   id?: string;
 }
 
-/** Path, viewport, user agent and locale of the page: collected automatically, never typed by the user. */
+const trail = {
+  breadcrumbs: [] as { at: number; name: string }[],
+  errors: [] as { at: number; message: string }[],
+  logs: [] as { at: number; line: string }[],
+  started: false,
+};
+const push = <T>(ring: T[], item: T, max: number) => {
+  ring.push(item);
+  if (ring.length > max) ring.splice(0, ring.length - max);
+};
+
+/** One breadcrumb (a screen, a step, an action code; never user text). Route changes are recorded by themselves. */
+export function addBreadcrumb(name: string): void {
+  const value = redactLine(name, 120);
+  if (value) push(trail.breadcrumbs, { at: Date.now(), name: value }, MAX_BREADCRUMBS);
+}
+
+const errorText = (value: unknown) =>
+  value instanceof Error ? `${value.name}: ${value.message}` : typeof value === "string" ? value : String(value);
+
+/**
+ * Starts the automatic context once per page: route changes (history API) as breadcrumbs, uncaught errors and
+ * rejections, console warnings and errors (redacted, last lines only). Call it at startup (the web pack's telemetry
+ * seam does); the widget calls it too, so a page that skipped it still gets what happens after the form opened.
+ */
+export function startCapture(): void {
+  if (trail.started || typeof window === "undefined") return;
+  trail.started = true;
+  const route = () => addBreadcrumb(window.location.pathname);
+  route();
+  for (const method of ["pushState", "replaceState"] as const) {
+    const original = history[method].bind(history);
+    history[method] = (...args: Parameters<History["pushState"]>) => {
+      original(...args);
+      route();
+    };
+  }
+  window.addEventListener("popstate", route);
+  window.addEventListener("error", (event) =>
+    push(trail.errors, { at: Date.now(), message: redactLine(errorText(event.error ?? event.message)) }, MAX_ERRORS),
+  );
+  window.addEventListener("unhandledrejection", (event) =>
+    push(trail.errors, { at: Date.now(), message: redactLine(errorText(event.reason)) }, MAX_ERRORS),
+  );
+  for (const level of ["warn", "error"] as const) {
+    const original = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      push(
+        trail.logs,
+        { at: Date.now(), line: redactLine(`${level}: ${args.map(errorText).join(" ")}`) },
+        MAX_LOG_LINES,
+      );
+      original(...args);
+    };
+  }
+}
+
+/** Tests only: forget the trail. */
+export function resetCaptureForTests(): void {
+  trail.breadcrumbs.length = 0;
+  trail.errors.length = 0;
+  trail.logs.length = 0;
+}
+
+/**
+ * Path, viewport, user agent, locale, the last breadcrumbs, errors and console lines of the page: collected
+ * automatically, never typed by the user.
+ */
 export function collectContext(release?: string): ReportContext {
   const context: ReportContext = {};
   if (release) context.release = release;
+  if (trail.breadcrumbs.length) context.breadcrumbs = [...trail.breadcrumbs];
+  if (trail.errors.length) context.errors = [...trail.errors];
+  if (trail.logs.length) context.logs = [...trail.logs];
   if (typeof window === "undefined") return context;
   context.path = window.location.pathname;
   context.viewport = `${window.innerWidth}x${window.innerHeight}`;
@@ -39,6 +118,37 @@ export function collectContext(release?: string): ReportContext {
   context.locale = navigator.language;
   return context;
 }
+
+/**
+ * One-tap screenshot of the screen through the browser's screen-share prompt (one frame, then the share stops).
+ * Null when the browser has no screen capture or the user cancelled; the file picker and paste stay available.
+ */
+export async function captureScreenshot(): Promise<Blob | null> {
+  const media = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+  if (!media?.getDisplayMedia || typeof document === "undefined") return null;
+  let stream: MediaStream | null = null;
+  try {
+    stream = await media.getDisplayMedia({ video: true, audio: false });
+    const video = document.createElement("video");
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return blob ? await prepareImage(blob) : null;
+  } catch {
+    return null;
+  } finally {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+  }
+}
+
+/** True when `captureScreenshot` can work here (desktop browsers; most mobile browsers cannot). */
+export const canCaptureScreen = (): boolean =>
+  typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
 /**
  * Re-encodes a screenshot as JPEG at most 2000 px wide or high: under the 2 MB cap and without metadata (the
@@ -82,6 +192,7 @@ export async function sendReport(draft: ReportDraft, options: ReportClientOption
       method: "POST",
       body: form,
       ...init(options),
+      ...(options.headers ? { headers: options.headers() } : {}),
     });
     return (await response.json()) as ReportResult;
   } catch {

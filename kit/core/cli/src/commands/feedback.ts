@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Args, bool, parseArgs, str } from "../args.ts";
 import type { Ctx } from "../ctx.ts";
@@ -82,12 +82,62 @@ function preview(item: Item, url: string): string {
 
 const flushed = (results: SendOutcome[]) => results.filter((r) => r.state === "sent").length;
 
+/** Lines of `--log` kept: the end of the output, where the failure is. */
+export const LOG_TAIL_LINES = 40;
+
+/**
+ * A bug is complete when it is sent (standard support.md rule 12): repro steps, what was expected, the command and its
+ * exit code, and the end of its output. The kit version, OS and runtime ride in `client` by themselves. Missing
+ * fields stop the send with their names, so an autopilot fixes the call instead of a maintainer asking back later.
+ */
+function bugBody(ctx: Ctx, root: string, body: string): string {
+  const steps = (str(ctx.args, "steps") ?? "").trim();
+  const expected = (str(ctx.args, "expected") ?? "").trim();
+  const command = (str(ctx.args, "command") ?? "").trim();
+  const exitCode = (str(ctx.args, "exit-code") ?? "").trim();
+  const log = str(ctx.args, "log");
+  const noCommand = command.toLowerCase() === "none";
+  const missing = [
+    ...(steps || body.trim() ? [] : ["--steps"]),
+    ...(expected ? [] : ["--expected"]),
+    ...(command ? [] : ["--command (or --command none)"]),
+    ...(noCommand || /^-?\d{1,3}$/.test(exitCode) ? [] : ["--exit-code <n>"]),
+  ];
+  if (missing.length)
+    throw new KitError(
+      `a bug report needs ${missing.join(", ")}: kit feedback send --kind bug --title <one line> --steps <what you ran, in order> ` +
+        "--expected <what should have happened> --command <the kit command> --exit-code <n> [--log <file with its output>]",
+      EXIT.internal,
+      { missing },
+    );
+  let excerpt = "";
+  if (log) {
+    let text: string;
+    try {
+      text = readFileSync(resolve(log), "utf8");
+    } catch {
+      throw new KitError(`--log ${log}: cannot read the file`, EXIT.internal, { missing: ["--log"] });
+    }
+    excerpt = scrub(text.split(/\r?\n/).slice(-LOG_TAIL_LINES).join("\n").trimEnd(), root);
+  }
+  return [
+    body.trim(),
+    steps ? `## Steps\n${steps}` : "",
+    `## Expected\n${expected}`,
+    noCommand ? "" : `## Command\n\`${scrub(command, root)}\` exited ${exitCode}`,
+    excerpt ? `## Log (last ${LOG_TAIL_LINES} lines, redacted)\n\`\`\`\n${excerpt}\n\`\`\`` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 async function send(ctx: Ctx, root: string, config: FeedbackConfig): Promise<Result> {
   const kind = str(ctx.args, "kind") ?? "";
   const title = str(ctx.args, "title") ?? "";
   if (!(FEEDBACK_KINDS as readonly string[]).includes(kind))
     throw new KitError(`--kind must be one of ${FEEDBACK_KINDS.join(", ")}`);
-  const body = str(ctx.args, "body") ?? (await feedbackIo.stdin());
+  const raw = str(ctx.args, "body") ?? (await feedbackIo.stdin());
+  const body = kind === "bug" ? bugBody(ctx, root, raw) : raw;
   const attach = bool(ctx.args, "attach-doctor");
   const item = newItem(root, { kind, title, body, ...(attach ? { doctor: await doctorText(root) } : {}) });
   const shown = preview(item, config.url);
@@ -174,7 +224,7 @@ export async function feedback(ctx: Ctx): Promise<Result> {
   const sub = ctx.args.positionals[0];
   if (sub !== "send" && sub !== "list" && sub !== "flush")
     throw new KitError(
-      "usage: kit feedback send --kind bug|feature|question|other --title <text> [--body <text> | stdin] [--attach-doctor] | list | flush",
+      "usage: kit feedback send --kind bug|feature|question|other --title <text> [--body <text> | stdin] [--attach-doctor] (bug: --steps --expected --command --exit-code [--log <file>]) | list | flush",
     );
   const root = feedbackRoot(ctx.args);
   const self = selfKitRoot();

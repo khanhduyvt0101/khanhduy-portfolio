@@ -349,13 +349,29 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   // docs/standards/app-security.md and engineering.md findings (warnings; the ratchet below gives them teeth)
   checkSecurity(root, manifest, config, files, findings);
   if (manifest.kind !== "platform") await checkReleaseFlows(root, config.release as never, findings);
-  const stepIds = configError
+  const steps = configError
     ? null
     : await collectSteps(root, manifest, "full").then(
-        (plan) => plan.steps.map((step) => step.id),
+        (plan) => plan.steps,
         () => null,
       );
-  checkEngineering(root, manifest, files, stepIds, findings);
+  checkEngineering(root, manifest, files, steps?.map((step) => step.id) ?? null, findings);
+  if (steps && ctx.args.flags["check-package-gates"] === true) {
+    const directories = new Set(steps.filter((step) => !step.invalid).map((step) => resolve(root, step.cwd)));
+    for (const path of new Set(files)) {
+      if (!/(^|\/)package\.json$/.test(path) || /^(kit\/|\.kit\/|\.agents\/)/.test(path)) continue;
+      if (directories.has(resolve(root, dirname(path)))) continue;
+      const { scripts } = tryReadJson<{ scripts?: Record<string, unknown> }>(join(root, path)) ?? {};
+      if (typeof scripts?.test !== "string" && typeof scripts?.typecheck !== "string") continue;
+      findings.push({
+        id: "package-without-gate",
+        severity: "warn",
+        path,
+        message:
+          "has a test or typecheck script but no full-gate step runs in this directory; check for coverage from another directory",
+      });
+    }
+  }
 
   // Off unless the kit names a latest-release URL and the owner left it on; never a failure, silent when up to date.
   const newer = updateLine(await checkLatestRelease(updateCheckUrl(manifest.kit), manifest.kit.version, ctx.offline));

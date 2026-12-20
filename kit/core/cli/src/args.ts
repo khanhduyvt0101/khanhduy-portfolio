@@ -45,6 +45,7 @@ export const COMMANDS: CommandSpec[] = [
       ...PRODUCT_FLAGS,
       opt("--platforms", "Packs to add (product default: kit.json productPlatforms; none = bare root)"),
       flag("--no-git", "Skip git init"),
+      flag("--paths", "With --dry-run, list scaffold, pack and module paths in data.paths (--json)"),
     ],
   },
   {
@@ -113,6 +114,10 @@ export const COMMANDS: CommandSpec[] = [
       ),
       flag("--baseline", "Record today's finding counts in .kit/doctor-baseline.json (they count as legacy)"),
       flag("--ratchet", "Exit 5 when a finding id has more hits than the baseline (pre-push)"),
+      flag(
+        "--check-package-gates",
+        "Warn when a package with a test or typecheck script has no full-gate step in its directory",
+      ),
     ],
   },
   {
@@ -190,13 +195,18 @@ export const COMMANDS: CommandSpec[] = [
   {
     name: "feedback",
     usage:
-      "kit feedback send --kind bug|feature|question|other --title <text> [--body <text> | stdin] [--attach-doctor] | list | flush",
+      "kit feedback send --kind bug|feature|question|other --title <text> [--body <text> | stdin] [--attach-doctor] (bug: --steps --expected --command --exit-code [--log <file>]) | list | flush",
     summary:
       "Off unless kit.json / the manifest configures `feedback`: send a bug report, feature request or question about the kit itself to its maintainers (licence key from KIT_LICENSE_KEY; queued in .kit/feedback-outbox when offline, retried on the next run); list: what was sent from here and its status",
     options: [
       opt("--kind", "send: bug | feature | question | other"),
       opt("--title", "send: one line naming the problem or the request"),
       opt("--body", "send: what you did, what happened, what you expected (default: read from stdin)"),
+      opt("--steps", "send, bug: the steps that show it, in order (required for a bug unless the body has them)"),
+      opt("--expected", "send, bug: what should have happened (required for a bug)"),
+      opt("--command", "send, bug: the kit command that failed, or `none` (required for a bug)"),
+      opt("--exit-code", "send, bug: that command's exit code (required with --command)"),
+      opt("--log", "send, bug: a file with the command's output; its last 40 lines are attached, redacted"),
       flag(
         "--attach-doctor",
         "send: attach `kit doctor --support` (secrets redacted); shown first, sent only with --yes",

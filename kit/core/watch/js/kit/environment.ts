@@ -36,6 +36,15 @@ export function resolveEnvironment(value: string | undefined): KitEnvironment | 
   return (ENVIRONMENTS as readonly string[]).includes(raw) ? (raw as KitEnvironment) : "unknown";
 }
 
+/**
+ * The cost-ledger name of an environment (Cashbook `--env`, request label `env`): production -> prod, preview ->
+ * staging, test -> test; development and anything undeclared -> dev, so an unknown runner never books prod.
+ */
+export function costEnv(value: string | undefined): "prod" | "staging" | "dev" | "test" {
+  const e = resolveEnvironment(value);
+  return e === "production" ? "prod" : e === "preview" ? "staging" : e === "test" ? "test" : "dev";
+}
+
 /** True under bun test, vitest, jest or `NODE_ENV=test`. */
 export function isTestRunner(): boolean {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};

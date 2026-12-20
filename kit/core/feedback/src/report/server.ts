@@ -57,6 +57,8 @@ export interface ReportSubmission {
   contactEmail?: string;
   /** The product's analytics person id. */
   distinctId?: string;
+  /** The analytics session id of the report (Watch `getSessionId()`): triage reads that session's events. */
+  sessionId?: string;
   locale?: string;
   /** Small free JSON object (page path, viewport, guild id, ...). */
   diagnostics?: Record<string, unknown>;
@@ -182,6 +184,7 @@ export function createFeedbackClient(config: FeedbackServiceConfig): FeedbackCli
       if (input.distribution && SLUG.test(input.distribution)) meta.distribution = input.distribution;
       if (input.contactEmail) meta.contact_email = input.contactEmail;
       if (input.distinctId) meta.distinct_id = input.distinctId.slice(0, 200);
+      if (input.sessionId) meta.session_id = input.sessionId.slice(0, 200);
       if (input.locale) meta.locale = input.locale.slice(0, 200);
       const form = new FormData();
       form.set("meta", JSON.stringify(meta));

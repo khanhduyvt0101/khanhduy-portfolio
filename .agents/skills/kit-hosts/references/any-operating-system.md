@@ -33,3 +33,15 @@ Use the system's own service manager; look up its current docs for every OS comm
   kind unboxed instead: the owner's choice, never the default, each such run in the digest.
 - Record what you set up in `hosts.json` (`os`, `roles`) and the human steps (sleep, sign-in, encryption) in
   `.kit/human-checklist.md`.
+
+### Support desk in a Linux VM on a Mac
+
+1. Use a Linux guest with systemd. In the guest, satisfy the support desk README's setup prerequisites, including
+   the container runtime, tools and secret store. Run the existing installer there with root privileges, the same
+   Kit revision and the product-owned site config. Do not copy secret values into the config.
+2. Keep the desk's loopback listeners private. Prefer running the tunnel in the guest so it can reach them. If
+   the tunnel stays on the Mac, use a private host-to-guest forward and test each configured origin from the
+   tunnel's host. Confirm the public widget loads and the operator UI still requires access control.
+3. Restart the guest and verify the desk, responder and tunnel recover. Send one synthetic notification through
+   the configured notifier from inside the guest and confirm it arrives at the intended team destination. A
+   working widget does not prove that the notification route works.

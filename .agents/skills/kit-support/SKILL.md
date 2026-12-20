@@ -42,8 +42,10 @@ a person.
 - From the session id: the replay (agent format) and the events just before the report; from the release and the
   time: the error group, its agent bundle and the server log lines around it.
 - Several reports, one cause: one bug id, every report linked to it (`feedbackctl link <report> <bug-id>`).
-- Nothing in the data (diagnostics, logs, session): ask once for the one missing fact, status `needs_info` with note
-  `missing: <field>` (a field the app could capture = a Kit capture fix). Budgets: `support.md` rule 15.
+- Read the attached diagnostics first (route, breadcrumbs, errors, log tail, device, version; `support.md` rule 16).
+- Nothing in the data or Watch: ask the reporter for the one missing fact and set `needs_info` with the note
+  `missing: <field>`; a capture field there is a client gap (kit feedback). Rate: `needs-info-rate.ts`;
+  budgets: `support.md` rule 15.
 
 ## 4. Act
 
@@ -111,8 +113,8 @@ bump of `image.rev`, then install. A fix to desk code goes to the kit (`kit-cont
 
 Kit command, template, skill or doc wrong or missing (not the product's own code), and the kit docs plus
 `bun run kit doctor` did not answer it: `bun run kit feedback send --kind bug|feature|question|other --title "<one
-line>" --body "<steps, what happened, what you expected>"` (add `--attach-doctor`, check the shown report, then
-`--yes`). No secrets, keys, customer data or user messages. `bun run kit feedback list` shows its status. Exit 1
+line>" --body "<what happened>"`; a bug also needs `--steps`, `--expected`, `--command <cmd>|none`, `--exit-code
+<n>` and `--log <file>` with the output (add `--attach-doctor`, check the shown report, then `--yes`). No secrets, keys, customer data or user messages. `bun run kit feedback list` shows its status. Exit 1
 "not configured": tell the owner instead. Rule: `support.md` rule 12.
 
 ## Pitfalls

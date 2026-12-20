@@ -96,6 +96,7 @@ export async function init(ctx: Ctx): Promise<Result> {
   // A target given as a positional was silently ignored and the repo landed in ./<id> of the current directory.
   if (ctx.args.positionals.length > 1)
     throw new KitError(`unexpected argument "${ctx.args.positionals[1]}": pass the target as --dir <dir>`);
+  if (ctx.args.flags.paths === true && !ctx.dryRun) throw new KitError("--paths requires --dry-run");
   const company = companySlug(str(ctx.args, "company"));
   const id = str(ctx.args, "id") ?? (kind === "platform" && company ? `${company}-platform` : undefined);
   if (!id || !ID_PATTERN.test(id)) throw new KitError("--id is required: lowercase letters, digits and dashes");
@@ -164,9 +165,11 @@ async function install(
   const defaults = kind === "product" ? kit.productPlatforms.join(",") : "";
   const platforms = (asked ?? defaults).split(",").filter((id) => id && id !== "none");
   const human: unknown[] = [];
+  const packPaths: Record<string, string[]> | undefined = ctx.args.flags.paths === true ? {} : undefined;
   at.step = "platforms";
   for (const platform of platforms) {
     const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
+    if (packPaths) packPaths[platform] = [...new Set(installed.written)].sort();
     human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
   }
   // a known-good lockfile from the first pack that ships one: the first install does not depend on today's registry
@@ -202,6 +205,15 @@ async function install(
       platforms: manifest.platforms,
       human,
       dryRun: ctx.dryRun,
+      ...(packPaths && {
+        paths: {
+          scaffold: [...new Set([...copied.written, ...(seeded ? [seeded] : [])])].sort(),
+          packs: packPaths,
+          modules: Object.fromEntries(
+            Object.entries(manifest.modules).map(([id, mod]) => [id, Object.keys(mod.files).sort()]),
+          ),
+        },
+      }),
     },
     `created ${kind} ${id} in ${root} (kit ${kit.version}, ${modules.length} core modules, ${platforms.length} platforms)`,
     next,

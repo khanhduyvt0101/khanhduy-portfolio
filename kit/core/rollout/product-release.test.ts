@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { type InstallOps, install, publishCopy, stripMaps } from "./product-release-cli.ts";
 import {
   type Deps,
@@ -409,8 +409,8 @@ describe("product release: host pieces", () => {
     const links: Record<string, string> = {};
     const calls: string[] = [];
     const ops: InstallOps = {
-      read: (p) =>
-        fs[p] ?? (existsSync(p) && !p.startsWith("/units") && !p.startsWith("/srv") ? readFileSync(p) : null),
+      // Only sources in the fixture checkout are real files, even when TMPDIR is under /srv.
+      read: (p) => fs[p] ?? (p.startsWith(repo + sep) && existsSync(p) ? readFileSync(p) : null),
       write: (p, d) => {
         fs[p] = d;
       },

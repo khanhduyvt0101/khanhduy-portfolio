@@ -144,6 +144,7 @@ if (fixes.includes(scenario)) {
         { op: "reply", report, text: `Fixed in 2.1, see https://www.acme.example/help (${report})` },
         { op: "reply", report, text: "a second reply" },
         { op: "status", report, status: "released", note: "done" },
+        { op: "status", report, status: "wont_fix", note: "answered: fixed in 2.1" },
         { op: "link", report: "other-report", bug: "DEMO-7" },
         { op: "link", bug: "DEMO-7" },
       ];

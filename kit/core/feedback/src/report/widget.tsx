@@ -17,7 +17,16 @@ import {
   useId,
   useState,
 } from "react";
-import { fetchMyReports, prepareImage, type ReportClientOptions, sendReport } from "./client.ts";
+import {
+  canCaptureScreen,
+  captureScreenshot,
+  fetchMyReports,
+  prepareImage,
+  type ReportClientOptions,
+  sendReport,
+  startCapture,
+} from "./client.ts";
+import { type CaptureQuestion, checkDraft, withAnswers } from "./completeness.ts";
 import {
   MAX_IMAGES,
   MAX_MESSAGE_CHARS,
@@ -43,6 +52,13 @@ export interface ReportLabels {
   rateLimited: string;
   /** Shown when Send is pressed with no message and no screenshot. */
   empty: string;
+  /** A bug with a screenshot but no words. */
+  needWhat: string;
+  /** Above the inline questions a vague bug gets (asked once; Send again sends). */
+  askIntro: string;
+  questions: Record<CaptureQuestion, string>;
+  /** One-tap screenshot (browsers with screen capture). */
+  takeScreenshot: string;
   mine: string;
   statuses: Record<ReportStatus, string>;
 }
@@ -62,6 +78,13 @@ export const DEFAULT_REPORT_LABELS: ReportLabels = {
   error: "Could not send. Please try again.",
   rateLimited: "You sent a lot just now. Please try again later.",
   empty: "Write a message or add a screenshot.",
+  needWhat: "Tell us in a few words what happened.",
+  askIntro: "Two quick questions help us fix it without asking you later:",
+  questions: {
+    what_happened: "What did you do, and what happened?",
+    expected: "What did you expect to happen?",
+  },
+  takeScreenshot: "Take screenshot",
   mine: "My reports",
   statuses: {
     received: "Received",
@@ -105,7 +128,7 @@ export interface ReportWidgetProps extends ReportClientOptions {
   onSubmitted?: (id: string) => void;
 }
 
-type Status = "idle" | "sending" | "sent" | "error" | "rate_limited" | "empty";
+type Status = "idle" | "sending" | "sent" | "error" | "rate_limited" | "empty" | "ask";
 /** Hidden but still focusable, so the screenshot picker is reachable with the keyboard (`display: none` is not). */
 const VISUALLY_HIDDEN = {
   position: "absolute",
@@ -133,6 +156,14 @@ export function ReportWidget(props: ReportWidgetProps) {
   // One id per draft: a retry after an error sends the same id, so the service stores it once.
   const [draftId, setDraftId] = useState(() => crypto.randomUUID());
   const [mine, setMine] = useState<Report[] | null>(null);
+  // Questions of the completeness rules, asked once per draft; the answers go into the message under fixed labels.
+  const [asked, setAsked] = useState<CaptureQuestion[] | null>(null);
+  const [answers, setAnswers] = useState<Partial<Record<CaptureQuestion, string>>>({});
+  const [canShoot, setCanShoot] = useState(false);
+  useEffect(() => {
+    startCapture();
+    setCanShoot(canCaptureScreen());
+  }, []);
   const titleId = useId();
   const errorId = useId();
   const hasContent = message.trim() !== "" || images.length > 0;
@@ -164,17 +195,43 @@ export function ReportWidget(props: ReportWidgetProps) {
     }
   }
 
+  async function shoot() {
+    const shot = await captureScreenshot();
+    if (shot) setImages((current) => [...current, shot].slice(0, MAX_IMAGES));
+  }
+
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     if (status === "sending") return;
+    const form = event.currentTarget as HTMLFormElement;
+    const focus = (name: string) => (form.elements.namedItem(name) as HTMLElement | null)?.focus();
     if (!hasContent) {
       // Inline error with focus on the field, instead of a disabled button that does not say why.
       setStatus("empty");
-      ((event.currentTarget as HTMLFormElement).elements.namedItem("message") as HTMLElement | null)?.focus();
+      focus("message");
+      return;
+    }
+    const full = withAnswers(message, answers);
+    const check = checkDraft({ kind, message: full, attachments: images.length });
+    if (asked === null && check.ask.length > 0) {
+      setAsked(check.ask);
+      setStatus("ask");
+      return;
+    }
+    if (check.blocked) {
+      setStatus("empty");
+      focus(asked?.includes("what_happened") ? "what_happened" : "message");
       return;
     }
     setStatus("sending");
-    const draft = { kind, message, images, notify, id: draftId, ...(props.release ? { release: props.release } : {}) };
+    const draft = {
+      kind,
+      message: full,
+      images,
+      notify,
+      id: draftId,
+      ...(props.release ? { release: props.release } : {}),
+    };
     const result = await sendReport(draft, props);
     if (!result.ok) {
       setStatus(result.error === "rate_limited" ? "rate_limited" : "error");
@@ -189,6 +246,8 @@ export function ReportWidget(props: ReportWidgetProps) {
     setMessage("");
     setImages([]);
     setNotify(false);
+    setAsked(null);
+    setAnswers({});
     setDraftId(crypto.randomUUID());
     setStatus("idle");
   }
@@ -259,6 +318,11 @@ export function ReportWidget(props: ReportWidgetProps) {
               </Button>
             </span>
           ))}
+          {images.length < MAX_IMAGES && canShoot ? (
+            <Button type="button" onClick={() => void shoot()}>
+              {labels.takeScreenshot}
+            </Button>
+          ) : null}
           {images.length < MAX_IMAGES ? (
             <label data-slot="report-add-image">
               {labels.addImage}
@@ -275,6 +339,26 @@ export function ReportWidget(props: ReportWidgetProps) {
             </label>
           ) : null}
         </div>
+        {asked && asked.length > 0 ? (
+          <div data-slot="report-questions">
+            <p data-slot="report-questions-intro">{labels.askIntro}</p>
+            {asked.map((question) => (
+              <Textarea
+                key={question}
+                name={question}
+                rows={2}
+                value={answers[question] ?? ""}
+                maxLength={1000}
+                placeholder={labels.questions[question]}
+                aria-label={labels.questions[question]}
+                onChange={(event) => {
+                  setAnswers((current) => ({ ...current, [question]: event.target.value }));
+                  if (status === "empty") setStatus("idle");
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
         <label data-slot="report-notify">
           <input type="checkbox" checked={notify} onChange={(event) => setNotify(event.target.checked)} />{" "}
           {labels.notify}
@@ -284,7 +368,13 @@ export function ReportWidget(props: ReportWidgetProps) {
         </Button>
         {status === "error" || status === "rate_limited" || status === "empty" ? (
           <p id={errorId} data-slot="report-error" role="alert">
-            {status === "rate_limited" ? labels.rateLimited : status === "empty" ? labels.empty : labels.error}
+            {status === "rate_limited"
+              ? labels.rateLimited
+              : status === "empty"
+                ? hasContent
+                  ? labels.needWhat
+                  : labels.empty
+                : labels.error}
           </p>
         ) : null}
       </form>
