@@ -211,8 +211,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     real user (`--all-issues` for jobs that keep our own machines running). Reports from internal installs and the
     host's team installs (`KIT_TEAM_INSTALLS`) do not count. A feature job builds requests only, never ideas of its
     own; a bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
-    without a real user: a failed fix (it came back after a recorded fix: urgent at once), an issue open > 6 h with
-    nobody on it, and a claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
+    without a real user: a failed fix (it came back after a recorded fix: urgent at once), an issue open > 2 h with
+    nobody on it (the host's `kit-sla` wakes the product's bugfix job for it then, not at its next daily slot), and a
+    claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
     > 24 h unless it is `blocked` with a note naming the owner's step: the product digest checks it daily
     (`autopilot issue-age`) and hands a breach to the follow-up job as ONE task a day. A fix names its repro and how
     it was verified; a close without a code change names the fix that shipped and the proof; watch records a resolve

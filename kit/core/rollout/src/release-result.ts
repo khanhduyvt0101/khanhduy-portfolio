@@ -13,6 +13,8 @@
  *
  * Product commands import `writeResult` from `kit/core/rollout/src/release-result.ts` (self-contained: deploy scripts that
  * typecheck only the rollout sources keep working); any language may write the same JSON by hand.
+ * `kit/core/cli/src/release/result.ts` is a byte copy of this file: the CLI is a base module and must not import rollout,
+ * which iOS-only products lack (test/base-modules-closed.test.ts keeps both equal; edit here, then copy).
  */
 import { writeFileSync } from "node:fs";
 

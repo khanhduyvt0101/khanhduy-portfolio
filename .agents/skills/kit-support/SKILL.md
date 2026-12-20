@@ -42,7 +42,8 @@ a person.
 - From the session id: the replay (agent format) and the events just before the report; from the release and the
   time: the error group, its agent bundle and the server log lines around it.
 - Several reports, one cause: one bug id, every report linked to it (`feedbackctl link <report> <bug-id>`).
-- Nothing in the data: ask the reporter for the one missing fact and set `needs_info`.
+- Nothing in the data (diagnostics, logs, session): ask once for the one missing fact, status `needs_info` with note
+  `missing: <field>` (a field the app could capture = a Kit capture fix). Budgets: `support.md` rule 15.
 
 ## 4. Act
 

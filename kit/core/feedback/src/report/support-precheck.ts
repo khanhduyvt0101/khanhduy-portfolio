@@ -1,9 +1,9 @@
 /**
  * Zero-token precheck of the `support` autopilot job (`docs/standards/support.md`, skill `kit-support`). It first
- * settles what needs no session (`triage.ts`: our own test reports and unsolicited sales mail are closed with a note,
- * never answered), then says whether a real user's report still waits for a person: every `new` report, and a
- * `triaged` report that is not a bug (a question the bug job left). So questions get an answer within a day instead
- * of sitting next to the bugs.
+ * settles what needs no session (`triage.ts`: our own test reports, unsolicited sales mail and copies of another
+ * report are closed with a note, never answered), then says whether a real user's report still waits for a person:
+ * every `new` report, a `triaged` report that is not a bug (a question the bug job left) and a `needs_info` report
+ * with no answer for 48 h. So questions get an answer within a day instead of sitting next to the bugs.
  *
  *   bun kit/core/feedback/src/report/support-precheck.ts
  *
@@ -68,6 +68,7 @@ export async function supportPrecheck(
     const flagged: string[] = [];
     const held: string[] = [];
     const labels = new Set<string>();
+    const forPerson: string[] = [];
     let left = 0;
     for (const w of r.waiting) {
       const subject = typeof w.diagnostics?.email_subject === "string" ? w.diagnostics.email_subject : "";
@@ -79,6 +80,11 @@ export async function supportPrecheck(
       }
       if (!s.flagged) {
         left += 1;
+        continue;
+      }
+      // already held for a person by an earlier screen: it stays there (the item SLA escalates it), no new move
+      if (w.status === "needs_info") {
+        forPerson.push(w.id);
         continue;
       }
       for (const l of s.labels) labels.add(l);
@@ -95,12 +101,14 @@ export async function supportPrecheck(
     const flagLine = hostile.length ? `\nKIT_UNTRUSTED_FLAGGED: ${hostile.join(" ")} (${[...labels].join(", ")})` : "";
     const guard =
       flagged.length || held.length ? `; guard: ${flagged.length} moved to needs_info, ${held.length} held` : "";
-    return r.waiting.length
+    const waiting = r.waiting.length - forPerson.length;
+    const person = forPerson.length ? `; ${forPerson.length} held for a person` : "";
+    return waiting
       ? {
           code: 0,
-          line: `support precheck: ${r.waiting.length} waiting for ${app}${closed}${stale}${guard}${flagLine}`,
+          line: `support precheck: ${waiting} waiting for ${app}${closed}${stale}${guard}${person}${flagLine}`,
         }
-      : { code: 1, line: `support precheck: nothing waiting for ${app}${closed}${stale}` };
+      : { code: 1, line: `support precheck: nothing waiting for ${app}${closed}${stale}${person}` };
   } catch (error) {
     return { code: 2, line: `support precheck: ${error instanceof Error ? error.message : String(error)}` };
   }

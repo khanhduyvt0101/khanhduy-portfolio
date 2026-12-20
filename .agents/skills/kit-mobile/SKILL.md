@@ -52,6 +52,9 @@ shared telemetry events or the update gate. Rules: `kit/core/docs/standards/appc
 Native builds and unit suites never run in `gate:fast`. `gate:full` runs the app's unit suite, one smoke per
 platform and `core:mobile` (the module's own tests, only when `kit/core/mobile/**` changed). A failed suite is
 retried at most once, in place; a pass on the retry is recorded in `flaky-tests.txt` (skill `kit-testing`).
+iOS purchase tests against a StoreKit configuration cannot run in the package's Mac tests (no app host): they
+need an app-hosted Simulator test target the product owns, outside `fast`/`full` (iOS pack README, "StoreKit
+configuration tests need an app-hosted target").
 
 ## Stop and ask
 

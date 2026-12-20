@@ -16,6 +16,39 @@ Import from `@kit/security` on Workers or Bun. Only Bun hosts can import
 - Screen upload size and signature with `checkUpload(bytes, { maxBytes: 500000, allow: ["png"] })`.
   Validate the full file separately before processing.
 
+## Website header policy (product-owned)
+
+The website's CSP, framing and Permissions-Policy belong to the product: the kit sets no default for them beyond the
+template's base line and adds no blanket allowance. Build them in one function of the website (add
+`"@kit/security": "workspace:*"` to its package), set them on the final SSR response (`entry.server.tsx`, redirects
+and error pages too) and mirror them in `public/_headers` for static assets:
+
+```ts
+import { siteCsp } from "@kit/security";
+import { supportChatPermissions, withSupportChat } from "@kit/support-chat/csp";
+
+export function siteHeaders(nonce: string, deskUrl: string): Record<string, string> {
+  // connect-src 'self' covers the first-party telemetry proxy (/k); list another origin only where the page calls it
+  const csp = siteCsp({ nonce, connectSrc: ["'self'"], imgSrc: ["'self'", "data:"] });
+  return {
+    "content-security-policy": withSupportChat(csp, deskUrl),
+    "permissions-policy": supportChatPermissions(deskUrl, "geolocation=(), payment=(), usb=()"),
+    "x-frame-options": "DENY",
+  };
+}
+```
+
+- `siteCsp` brings `default-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`,
+  `form-action 'self'` and a nonce `script-src`; pass the nonce to the scripts React renders. Add Turnstile, payment or
+  a direct telemetry ingest origin only on the product's own decision, by exact origin (never `https:` or `*`).
+- Third-party code may need more: zod 4 probes `Function("")` on its first parse (a CSP eval report) unless
+  `z.config({ jitless: true })` runs first; wasm decoders need `'wasm-unsafe-eval'`. Add what the page really uses.
+- Test it in the website's tests: `siteHeaders("n", "https://desk.example.com")` contains `frame-ancestors 'none'`,
+  `object-src 'none'`, the nonce, and `supportChatGaps(desk, csp, permissions)` from `@kit/support-chat/csp` is empty;
+  the full-gate step `support-chat:csp` passes code built with these helpers and checks `public/_headers` (it carries
+  no per-response nonce: `'self'` scripts or hashes there). After the deploy, the page, a redirect and a 404 answer with
+  the headers and the browser console shows no CSP report.
+
 ## Rate limits
 
 - Read a budget with `BUCKETS.costly.limit`.

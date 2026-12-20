@@ -17,7 +17,17 @@ export interface Job
   extends Required<
     Omit<
       JobConfig,
-      "schedule" | "prompt" | "verify" | "effort" | "model" | "precheck" | "watch" | "lane" | "inputs" | "profile"
+      | "schedule"
+      | "prompt"
+      | "verify"
+      | "effort"
+      | "model"
+      | "precheck"
+      | "watch"
+      | "lane"
+      | "inputs"
+      | "profile"
+      | "minIntervalH"
     >
   > {
   schedule: string | null;
@@ -31,6 +41,8 @@ export interface Job
   sandbox: { hosts: string[]; prefetch?: string; services: Record<string, ServiceSpec> };
   /** Fleet lane from kit.config (`JobConfig.lane`), else unset (the kind decides). */
   lane?: string;
+  /** Least hours between two shipped runs (`JobConfig.minIntervalH`), else unset. */
+  minIntervalH?: number;
   /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
   watch: { project: string; keyEnv: string } | null;
   precheck: string | null;

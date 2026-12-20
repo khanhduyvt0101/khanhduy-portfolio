@@ -89,7 +89,12 @@ export function makeEntry(
   cron: string,
   shim: string,
   kinds: Record<string, string>,
-  opts: { platform?: boolean; lanes?: Record<string, string>; timeoutS?: number } = {},
+  opts: {
+    platform?: boolean;
+    lanes?: Record<string, string>;
+    timeoutS?: number;
+    minIntervalH?: Record<string, number>;
+  } = {},
 ): Entry {
   const job = id.slice(product.length + 1);
   const kind = entryKind(job, kinds);
@@ -102,6 +107,7 @@ export function makeEntry(
     priority: priorityOf(kind, lane),
     cron,
     ...(opts.timeoutS ? { timeoutS: opts.timeoutS } : {}),
+    ...(opts.minIntervalH?.[job] ? { minIntervalS: Math.round(opts.minIntervalH[job] * 3600) } : {}),
     shim,
   };
 }

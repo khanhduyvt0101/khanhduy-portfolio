@@ -118,7 +118,7 @@ function labelRequests<E, H extends KitHandler<E>>(handler: H): H {
   const out = Object.create(handler) as H;
   for (const key of Object.keys(handler)) (out as KitHandler<E>)[key] = handler[key];
   out.fetch = function (this: unknown, request: Request, env: E, ctx: KitContext) {
-    const watch = ctx.watch;
+    const watch = ctx?.watch;
     if (watch) {
       const ids = watchIdsFrom(request.headers);
       if (ids.distinctId) watch.distinctId ??= ids.distinctId;

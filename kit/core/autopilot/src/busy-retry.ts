@@ -25,6 +25,8 @@ export interface BusyMarker {
   run_id: string;
   /** Parked marker (`noteParked`): the run whose unmerged change the retry resumes (`autopilot run --resume`). */
   resume?: string;
+  /** Wake marker written by a host tool (`kit-sla`: an unowned watch issue, busy 0): why the job starts early. */
+  wake?: string;
 }
 
 const dir = (s: Settings) => join(s.stateDir, "retry");

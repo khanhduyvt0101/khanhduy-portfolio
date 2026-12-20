@@ -20,6 +20,9 @@ One component, mounted once; products never call the desk themselves:
 | `src/node.ts` | `@kit/support-chat/node` | `nodeSupportChat(options)`: Express/Connect adapter |
 | `contract.test.ts` | | JWT, route, cookies, sign-out reset, CORS: `bun test kit/core/support-chat/contract.test.ts` |
 
+React comes from the app (`react` is an optional peer, never a dependency of this module): bun links the app's copy,
+so the page never bundles two Reacts (a second copy = blank page, invalid hook call).
+
 ## Server: one route on the product API
 
 ```ts
@@ -52,6 +55,31 @@ chat is off (outside `production`, `LIBREDESK_URL` unset or `none`, no inbox id)
   `kit-chat-identified-<inbox>`); the first call without a user drops that session (`reset: true`), so the next
   person on the device never sees it. An anonymous visitor's session is never dropped.
 - CORS with credentials for the own domain's origins only.
+
+Mount the route BEFORE the product's own CORS or origin allow-list (middleware or a `fetch` check that refuses other
+origins before routing). The route answers CORS itself for every origin on `ownDomain` (`https://example.com`,
+`https://www.example.com`, `https://app.example.com`), with credentials and its own `OPTIONS` answer; a guard in front
+that allows only the apex refuses the chat on www. Hono: register `app.get(SUPPORT_CHAT_PATH, ...)` (and
+`app.options(SUPPORT_CHAT_PATH, ...)` when a preflight can reach it) above the guard's `app.use("*", ...)`. Worker /
+Bun.serve: call `chat(request)` first in `fetch` and run the guard only when it returned null. Check: a request to the
+route with `Origin: https://www.<domain>` answers 200 with `access-control-allow-origin: https://www.<domain>`.
+
+Behind a TLS tunnel or reverse proxy that reaches the API over plain http (a Bun/Node server under launchd or systemd
+behind a tunnel), `supportChatResponse` takes the scheme from `request.url`, so the re-issued desk cookies lose
+`Secure`. It reads no forwarded header itself. Fix the scheme at the trusted proxy boundary, in the product's server:
+only when the listener is reachable by the proxy alone (bound to loopback or a unix socket, the tunnel's own
+connector in front) and the proxy sets `x-forwarded-proto` itself (overwrites, never appends a client's value):
+
+```ts
+// The listener is on 127.0.0.1 and only the tunnel connects to it: its x-forwarded-proto is the proxy's word.
+const atProxy = (r: Request) =>
+  r.url.startsWith("http:") && r.headers.get("x-forwarded-proto") === "https" ? new Request(`https:${r.url.slice(5)}`, r) : r;
+const r = await chat(atProxy(request)); if (r) return r;
+```
+
+A listener the internet can reach directly never trusts the header (anyone can send it). `nodeSupportChat`'s
+`trustProto: true` (Express sample above) is the same rule: set it only behind such a proxy. Check: through the public
+host, a chat config call with a desk session cookie answers `Set-Cookie: libredesk-session-<inbox>=...; Secure`.
 
 ## Browser: one line
 
@@ -181,3 +209,11 @@ licenses page links to it. A page that sends `Permissions-Policy: microphone=()`
 ## Security headers
 
 Every product allows the chat in its CSP and Permissions-Policy: build them with `withSupportChat()` / `supportChatPermissions()` (`./csp`). The full-gate step `support-chat:csp` (`src/csp-check.ts`) fails a policy that misses the desk; see docs/standards/support.md.
+
+The step needs the desk URL (`supportDesk` in kit.config.ts, `KIT_SUPPORT_DESK_URL`, or a `Support desk:` line in
+AGENTS.md). Without one it prints `desk URL unknown ... nothing checked` and exits 0, and a passing gate shows only
+the step's one line: a green `support-chat:csp` then means the headers were NOT checked. A product that mounts the
+chat sets `supportDesk` in kit.config.ts. Verify by running the step yourself:
+`bun kit/core/support-chat/src/csp-check.ts` must print `N header source(s) allow the support chat (<desk origin>)`
+with N > 0 (0 = it found no header source: nothing checked either) or list the gaps; `--desk <desk URL>` checks once without the config. A policy rendered by a build script
+needs `supportDeskRender` too, else only the source files are read. The gate's default steps stay as they are.

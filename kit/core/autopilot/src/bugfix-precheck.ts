@@ -7,7 +7,7 @@
  * - a claimed/investigating issue that still hurts real users and nobody really works on: errors after the claim, or
  *   a claim older than 6 h (same cap); or
  * - an open `bug` report from a real user in the Feedback service (new, or triaged without a bug id);
- * - an issue the fix loop owes an answer for, real user or not (`agedIssues`): a failed fix, open > 6 h with nobody
+ * - an issue the fix loop owes an answer for, real user or not (`agedIssues`): a failed fix, open > 2 h with nobody
  *   on it, or a claim/PR with no update for 24 h (owner target: no issue open > 24 h unless it waits on him).
  *
  *   bun kit/core/autopilot/src/bugfix-precheck.ts
@@ -62,7 +62,7 @@ export async function bugfixPrecheck(
     ).filter((i) => !runningOn(s.stateDir, s.product, i.id, now));
     for (const i of again) if (!issues.some((x) => x.id === i.id)) issues.push(i);
     if (again.length) notes.push(`claimed but recurring/stale: ${again.map((i) => i.id).join(", ")}`);
-    // owed regardless of users: failed fixes, open > 6 h with nobody on it, stale claims/PRs (best effort: an older
+    // owed regardless of users: failed fixes, open > 2 h with nobody on it, stale claims/PRs (best effort: an older
     // watch without the work columns leaves the real-user signal alone)
     const owed = (await agedIssues(watch, { fetcher: deps.fetcher, now }).catch(() => [])).filter(
       (i) => !issues.some((x) => x.id === i.id) && !runningOn(s.stateDir, s.product, i.id, now),

@@ -133,6 +133,14 @@ function advisorLine(s: Settings, job: Job, now: number): string {
   ].join("\n");
 }
 
+/**
+ * The exact result.json shape of a close without a code change (`agent.ts readResolve`), in every bugfix run: a
+ * product's own bugfix prompt replaces the Kit's and may name the `resolve` path without its shape (a run then guessed
+ * one, the runner dropped it and the issue stayed open).
+ */
+export const RESOLVE_LINE =
+  '- a Watch issue you close without a code change (cause gone or not a product bug, with proof): `.autopilot/result.json` `"resolve": [{ "id": "<ISSUE-ID>", "note": "<cause + proof>" }]` (exactly this shape; the runner resolves it in Watch); a fix commit carries `Fixes: <ISSUE-ID>` instead';
+
 const hhmm = (ms: number) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 
 export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
@@ -155,6 +163,7 @@ export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
       effectsPromptLines(job),
       servicesLine(job),
       p.issue ? `- claimed for you: ${p.issue.id} ${p.issue.title}`.trimEnd() : "",
+      job.kind === "bugfix" ? RESOLVE_LINE : "",
       askLines(p),
       p.tasks?.length ? `- open tasks (oldest first):\n${taskLines(s, p.tasks)}` : "",
     ]

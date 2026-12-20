@@ -132,7 +132,9 @@ prompt injection, and a determined attacker gets past every published one.
    fails its checks inside (uid 0, a secret path readable, a writable tree, a network device besides loopback) =
    `failed/sandbox_unavailable`; never an unboxed session. The runner must be root on a systemd host to start boxes:
    on a non-root runner every reader session ends `sandbox_unavailable`. A boxed session's run detail ends with
-   `[sandbox] session ran in unit kit-box-...`.
+   `[sandbox] session ran in unit kit-box-...`. If a systemd 259 host cannot load the box's bootstrap module, set
+   `KIT_SANDBOX_LEGACY_STATE_OWNERSHIP=1` on the runner host. This selects systemd's compatible on-disk ownership
+   handoff for private per-session state; the unit still has a fresh DynamicUser, private paths and the same mounts.
    Why: text an outsider wrote must not reach a shell that can read the host's secrets or the network.
    Check: `host/autopilot/sandbox.test.ts`, `test/redteam` (research cases run in the box on a root host).
 
@@ -172,8 +174,10 @@ prompt injection, and a determined attacker gets past every published one.
     rest of each `node_modules` copied, never chowned; a folder bound read-only is given read for others, as a
     runner under umask 077 made it 0700; a `node_modules` bound read-only whole gets the box's own empty, writable
     `.vite-temp`, `.vite`, `.vitest`, `.vitest-cache` and, when missing or empty, `.cache`: a fixed code list, thrown
-    away with the box). A gate phase also gets host `KIT_SANDBOX_ENV` (`NAME=value` entries from the owner/host files
-    only; each value an absolute path inside a `KIT_SANDBOX_BINDS` entry, e.g. a prepared toolchain; a credential,
+    away with the box). The host can set `KIT_SANDBOX_NITRO_CACHE=1` to also give Nitro its own `.nitro` scratch
+    directory; the dependency directory remains read-only. A gate phase also gets host `KIT_SANDBOX_ENV`
+    (`NAME=value` entries from the owner/host files only; each value an absolute path inside a `KIT_SANDBOX_BINDS`
+    entry, e.g. a prepared toolchain; a credential,
     PATH/HOME, startup (`BASH_ENV`, `*_OPTIONS`), loader, interpreter, proxy, TLS, `GIT_*` or `KIT_*` name refuses the
     setting; it never overrides the box's own variables).
     Every `KIT_SANDBOX_BINDS` path must, as its real path, keep clear of the secret paths, `~/.config`, `~/.ssh`,

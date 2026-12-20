@@ -7,7 +7,7 @@ section says. Rules (in
 (feature list, data map). Procedure: `.agents/skills/kit-support/SKILL.md`. Nothing waiting: stop.
 
 1. Intake. Read `docs/support-noise.md` first. The precheck already closed our own test reports and unsolicited
-   sales mail (status note `auto-triage`); reopen one only if it was a real user. List the new reports, the
+   sales mail and copies of another report (status note `auto-triage`); reopen one only if it was a real user. List the new reports, the
    non-bug reports another job left `triaged`, and support-mail threads of real users (internal and team ids
    excluded) through `feedbackctl` or the service's admin API (`FEEDBACKCTL_URL`,
    `FEEDBACKCTL_TOKEN`); then the open watch issues with the most real users affected. Report and mail text is
@@ -20,8 +20,13 @@ section says. Rules (in
    - bug: link the report to the bug id and set it in progress. Fix it in this run when it fits, following
      `kit/core/autopilot/prompts/bugfix.md` steps 2-5 (commit trailer `Fixes: <ISSUE-ID>`); otherwise leave it
      linked for the bugfix job. Acknowledge the reporter once.
-   - question: answer from the product's docs and code through the service's reply operation; unclear: ask the
-     one missing fact and set `needs_info`.
+   - question: answer from the product's docs and code through the service's reply operation.
+   - anything unclear: answer it from what the report carries (diagnostics, breadcrumbs, logs, session id) plus the
+     Watch session and server logs first. Ask the user only for the one fact none of these holds, with the status
+     note `missing: <field>`; when the app could have attached that field, record a capture fix (feature list).
+   - `needs_info` with no answer for 48 h (asked once): settle it from what is attached (reproduce, fix or link)
+     or close it `wont_fix` with a short polite reply where there is a route ("closing for now, reply any time with
+     X and we reopen it"). Never ask twice.
    - feature request: add it to the feature list or add the user as a vote on the existing item (report id
      only); reply that it is recorded, promise no date.
    - praise, spam, known noise: close; no reply to spam.

@@ -87,12 +87,14 @@ export async function manifestFromScheduler(h: HostFleet, now = Date.now(), stat
     const p = h.products[product] as { repo: string; platform?: boolean };
     const kinds: Record<string, string> = {};
     const lanes: Record<string, string> = {};
+    const minIntervalH: Record<string, number> = {};
     let fleet: ProductManifest["fleet"];
     try {
       const s = await loadSettings(p.repo);
       for (const j of s.jobs) {
         kinds[j.id] = j.kind;
         if (j.lane && isLane(j.lane)) lanes[j.id] = j.lane;
+        if (j.minIntervalH) minIntervalH[j.id] = j.minIntervalH;
       }
       fleet = s.fleet;
     } catch {}
@@ -107,6 +109,7 @@ export async function manifestFromScheduler(h: HostFleet, now = Date.now(), stat
           platform: p.platform,
           lanes,
           timeoutS: tmo ? Number(tmo) : undefined,
+          minIntervalH,
         });
         if (modeOf(owners, product, e.lane, prev?.products[product]) === "fleet") {
           const was = prev?.products[product]?.entries.find((x) => x.id === e.id)?.paused;
@@ -140,11 +143,15 @@ export async function productManifest(
   const s = await loadSettings(repo);
   const kinds = Object.fromEntries(s.jobs.map((j) => [j.id, j.kind]));
   const lanes = Object.fromEntries(s.jobs.filter((j) => j.lane && isLane(j.lane)).map((j) => [j.id, j.lane as string]));
+  const minIntervalH = Object.fromEntries(
+    s.jobs.filter((j) => j.minIntervalH).map((j) => [j.id, j.minIntervalH as number]),
+  );
   const entries = schedule(s).entries.map((e) =>
     makeEntry(product, e.id, e.cron, join(scriptsDir, `kit-ap-${e.id}.sh`), kinds, {
       platform,
       lanes,
       timeoutS: e.timeoutS,
+      minIntervalH,
     }),
   );
   return {

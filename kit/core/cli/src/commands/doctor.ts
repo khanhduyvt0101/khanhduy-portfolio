@@ -23,6 +23,7 @@ import {
   checkAutopilot,
   checkEnforcement,
   checkPinLink,
+  checkTrackedMap,
   checkWatchKeys,
   checkWiring,
 } from "./doctor-checks.ts";
@@ -326,6 +327,7 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   const fleet = checkFleet(ctx, root, manifest, config.fleet, findings);
   checkWiring(root, manifest, files, findings);
   checkPinLink(root, manifest, findings);
+  checkTrackedMap(root, findings);
   checkWatchKeys(root, manifest, files, findings);
   checkEnvironments(root, manifest, files, findings);
   checkIndexes(root, files, findings);

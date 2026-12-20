@@ -2,10 +2,10 @@
  * The one watch config every runtime entry (worker, browser, node) takes, and the one place that decides whether
  * anything is sent. Rule: telemetry is sent only from production. Every other environment is a no-op sink.
  */
-// Relative on purpose: core modules sit side by side in the kit and in a product (`kit/core/<module>`).
-import { isTestRunner, type KitEnvironment, resolveEnvironment } from "../../../config/src/environment.ts";
+// The vocabulary and its resolver are defined in `core/config` (one definition for watch, cashbook and pack scripts);
+// `./environment.ts` is its byte-identical copy, so this package reads nothing outside its own directory.
+import { isTestRunner, type KitEnvironment, resolveEnvironment } from "./environment.ts";
 
-// The vocabulary and its resolver live in `core/config` (one definition for watch, cashbook and pack scripts).
 export {
   deployTarget,
   ENVIRONMENT_VAR,
@@ -13,7 +13,7 @@ export {
   isTestRunner,
   type KitEnvironment,
   resolveEnvironment,
-} from "../../../config/src/environment.ts";
+} from "./environment.ts";
 
 export interface KitWatchConfig {
   /** Fleet id of the product (`fleet.json`): lowercase `[a-z0-9-]`. Sent as the `product` tag. */

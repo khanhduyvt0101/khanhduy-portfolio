@@ -23,6 +23,9 @@ Never send a report as a watch event or a signal to the service. Only `productio
 | `../feedback-native/` | | Not in this module: report clients for iOS and Android (FeedbackKit) and macOS (`KitReports`), installed only with the ios, android or mac pack (`kit/core/feedback-native/README.md`) |
 | `contract.test.ts` | | Both wires end to end against fakes: `bun test kit/core/feedback/contract.test.ts` |
 
+React comes from the app (`react` is an optional peer, never a dependency of this module): bun links the app's copy,
+so the page never bundles two Reacts (a second copy = blank page, invalid hook call).
+
 ## Report: server side (web API, bot, any backend)
 ```ts
 app.on(["GET", "POST"], REPORT_PATH, reportRoute({

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveSettings } from "./src/config.ts";
 import { shadowDiff } from "./src/fleet/cli.ts";
 import { firings, nextFiring, parseCron } from "./src/fleet/cron.ts";
 import {
@@ -486,6 +487,28 @@ describe("cut-over gaps (contract v4)", () => {
     // the same custom kind outside care keeps custom's rank
     expect(makeEntry("acme", "acme-triage", "* * * * *", "x", kinds).priority).toBe(7);
     expect(priorityOf("support", "care")).toBe(2);
+  });
+
+  test("a job's minIntervalH reaches the manifest entry as minIntervalS (host tools read the cadence there)", () => {
+    const kinds = { release: "release", bugfix: "bugfix" };
+    const rel = makeEntry("acme", "acme-release", "47 6 * * *", "x", kinds, { minIntervalH: { release: 44 } });
+    expect(rel.minIntervalS).toBe(44 * 3600);
+    expect("minIntervalS" in makeEntry("acme", "acme-bugfix", "0 23 * * *", "x", kinds, { minIntervalH: {} })).toBe(
+      false,
+    );
+    const s = resolveSettings(
+      { autopilot: { product: "acme", jobs: [{ id: "release", kind: "release", minIntervalH: 44 }] } },
+      mkdtempSync(join(tmpdir(), "kit-minint-")),
+      {},
+    );
+    expect(s.jobs.find((j) => j.id === "release")?.minIntervalH).toBe(44);
+    expect(() =>
+      resolveSettings(
+        { autopilot: { product: "acme", jobs: [{ id: "release", kind: "release", minIntervalH: -1 }] } },
+        mkdtempSync(join(tmpdir(), "kit-minint-")),
+        {},
+      ),
+    ).toThrow(/minIntervalH/);
   });
 
   test("platform lane: retry runs only on a due marker once the platform is fleet-owned", async () => {

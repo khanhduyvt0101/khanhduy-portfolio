@@ -2,7 +2,8 @@
 
 Applies to every product, pack, deploy script and to `fleet.json`. The single home of these rules: `tracking.md`,
 `deploy.md` and `secrets.md` link here. Procedure: skill `kit-environments`. Resolver:
-`kit/core/config/src/environment.ts`, reused by the watch wrappers, cashbook, feedback and the pack scripts.
+`kit/core/config/src/environment.ts`, reused by cashbook, feedback and the pack scripts; the watch wrappers carry a
+byte-identical copy (`kit/core/watch/js/kit/environment.ts`, test-enforced) so the watch package stands alone.
 
 1. There are exactly four environment names, the same in every product: `production`, `preview`, `development`,
    `test`. `preview` is any deployed non-production copy; `development` is a person's or an agent's machine; `test`
