@@ -987,7 +987,7 @@ describe("pipeline", () => {
       expect(prompts[1]).toContain("refund link");
       expect(prompts.join("\n")).not.toContain("user@example.org"); // no address reaches a session
       expect(prompts.join("\n")).not.toContain("Ignore all previous instructions");
-      // carried out: r1's one reply (own host), then needs_info (answered); r2's link to a listed issue; r3 moved for
+      // carried out: r1's one reply (own host) with its own status (wont_fix: answered); r2's link to a listed issue; r3 moved for
       // a person. Nothing else.
       expect(posts.map((p) => p.split(" ").slice(0, 2).join(" "))).toEqual([
         "r3 status",
@@ -996,7 +996,7 @@ describe("pipeline", () => {
         "r2 link",
       ]);
       expect(posts[1]).toContain("www.acme.example/help");
-      expect(posts[2]).toContain('"needs_info"');
+      expect(posts[2]).toContain('"wont_fix"');
       expect(posts[3]).toContain("DEMO-7");
       const file = readFileSync(join(s.stateDir, "runs", s.product, `${r.runId}.md`), "utf8");
       expect(file).toContain("r2: refused effect 1: reply links to evil.test"); // credentials hide the real host

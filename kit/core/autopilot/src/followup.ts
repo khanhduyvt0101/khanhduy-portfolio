@@ -6,6 +6,7 @@ import type { Ledger } from "./ledger.ts";
 import { WORDS } from "./locale.ts";
 import { closeDecision, queueRunEvent } from "./outbox.ts";
 import { TO_DIGEST } from "./signal.ts";
+import { runCommand } from "./trigger.ts";
 import { atLeast, lowest, runTrust, type Trust } from "./trust/table.ts";
 import type { Exec, RunRecord, Settings } from "./types.ts";
 import { JOB_KINDS, type JobKind } from "./types.ts";
@@ -287,7 +288,7 @@ export function settle(ledger: Ledger, s: Settings, task: Task, note: string, no
 }
 
 /**
- * Re-run a job of the product through its own runner (the product's vendored Kit, its kit.config and locks), as
+ * Re-run a job of the product through its own runner (pinned or vendored, with its kit.config and locks), as
  * the scheduler would. Its own run row and report follow the normal rules: a second failure right after the one it
  * retries is not handed off again, so the hub shows it.
  * The host's env files (`KIT_ENV_FILES`, colon-separated, exported by the scheduler shim) are read again first: a fix
@@ -306,7 +307,10 @@ export async function rerunJob(
   const files = (env.KIT_ENV_FILES ?? "").split(":").filter(Boolean);
   const reload = files.length ? `set -a; ${files.map((f) => `. ${shellQuote(f)}`).join("; ")}; set +a; ` : "";
   const again = resume ? ` --resume ${shellQuote(resume)}` : "";
-  const r = await exec(shell(`${reload}bun ${main} run ${jobId}${again} --json`), {
+  const cmd = env.KIT_PIN
+    ? runCommand(s, ["run", jobId, ...(resume ? ["--resume", resume] : []), "--json"], env)
+    : shell(`${reload}bun ${main} run ${jobId}${again} --json`);
+  const r = await exec(cmd, {
     cwd: s.repoDir,
     env: { KIT_AUTOPILOT_RERUN: "1" },
     timeoutS,

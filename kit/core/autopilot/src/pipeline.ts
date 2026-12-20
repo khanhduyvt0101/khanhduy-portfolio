@@ -134,6 +134,7 @@ import {
 import { loadRelay, type RelayQuota, relayCredential } from "./sandbox/relay.ts";
 import {
   applyEffects,
+  captureGaps,
   checkEffects,
   ownReportOnly,
   prefetch,
@@ -1509,6 +1510,7 @@ async function locked(
     const pre = await import("../../feedback/src/report/support-precheck.ts");
     const { isWaiting } = await import("../../feedback/src/report/triage.ts");
     const { screenText } = await import("../../feedback/src/report/screen.ts");
+    const { missingContext } = await import("../../feedback/src/report/completeness.ts");
     const app = env.FEEDBACK_APP_ID?.trim() || s.product;
     const admin = pre.adminFrom(env);
     if (typeof admin === "string") throw new Stop("failed", "precheck_failed", `support in the sandbox: ${admin}`);
@@ -1527,7 +1529,7 @@ async function locked(
         app,
         (text) => screenText(text, env, app),
         (r) => isWaiting(r as never),
-        { cursor },
+        { cursor, missing: (r) => missingContext(r as never) },
       );
     } catch (e) {
       throw new Stop("skipped", "precheck_infra", `support prefetch: ${e instanceof Error ? e.message : e}`);
@@ -1585,7 +1587,17 @@ async function locked(
               { exec, env },
             ).catch(() => false);
           gitNotes.push(...checked.refused.map((x) => `[support] decision deny effect: ${item.id}: refused ${x}`));
-          gitNotes.push(...(await applyEffects(admin, item, checked.ok, sent)).map((x) => `[support] ${x}`));
+          const done = await applyEffects(admin, item, checked.ok, sent);
+          gitNotes.push(...done.map((x) => `[support] ${x}`));
+          // capture gaps: a fact the client should attach by itself (feedback `needs-info-rate` lists them by field)
+          const gaps = captureGaps(done);
+          if (gaps.length)
+            try {
+              const file = join(supportState, "capture-gaps.jsonl");
+              mkdirSync(dirname(file), { recursive: true });
+              const at = new Date().toISOString();
+              appendFileSync(file, gaps.map((g) => `${JSON.stringify({ at, product: s.product, ...g })}\n`).join(""));
+            } catch {}
         } catch (e) {
           gitNotes.push(`[support] ${item.id}: effects not handled (${e instanceof Error ? e.message : e})`);
         }

@@ -6,7 +6,7 @@ import { settleTelemetry } from "../../cli/src/telemetry.ts";
 import { dropGitHookEnv } from "../../gates/src/git-env.ts";
 import { assertPin } from "../../gates/src/pin.ts";
 import { retryMinute } from "./busy-retry.ts";
-import { findJob, loadSettings, resolveJob, toCron } from "./config.ts";
+import { costTagEnv, findJob, loadSettings, resolveJob, toCron } from "./config.ts";
 import { agedOpen, fileBreach } from "./issue-age.ts";
 import { parseFixes, queueTransition } from "./issues.ts";
 import { KIT_COMMAND_TIMEOUT_S } from "./kit.ts";
@@ -220,6 +220,7 @@ async function command(pos: string[], flags: Record<string, string>, rest: strin
     }
   }
   const s = await loadSettings(resolve(flags.repo ?? process.cwd()));
+  costTagEnv(s, process.env);
   if (cmd === "release") {
     if (!rest.length) return fail("usage: autopilot release -- <command...>");
     const unlock = await acquireReleaseLock(s, releaseWaitS() * 1000, 3 * 3600_000);

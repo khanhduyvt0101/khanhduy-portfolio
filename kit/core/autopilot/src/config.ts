@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
-import { resolveEnvironment } from "../../config/src/environment.ts";
+import { costEnv, resolveEnvironment } from "../../config/src/environment.ts";
 import { hostCaps } from "../../gates/src/host.ts";
 import { kitPath } from "../../gates/src/pin.ts";
 import { advisorOf } from "./advisor.ts";
@@ -635,4 +635,22 @@ function hostFile(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Cost tags every job of this runner and every tool it starts inherit (cashbook `cost-log`, provider request labels):
+ * `CASHBOOK_APP` = the product's cashbook project, `CASHBOOK_ENV` = its environment in ledger names. A value already
+ * set (env file, launcher) wins. Returns the keys it set.
+ */
+export function costTagEnv(s: Pick<Settings, "cashbook" | "environment">, env: NodeJS.ProcessEnv): string[] {
+  const set: string[] = [];
+  if (!env.CASHBOOK_APP) {
+    env.CASHBOOK_APP = s.cashbook.project;
+    set.push("CASHBOOK_APP");
+  }
+  if (!env.CASHBOOK_ENV) {
+    env.CASHBOOK_ENV = costEnv(s.environment);
+    set.push("CASHBOOK_ENV");
+  }
+  return set;
 }

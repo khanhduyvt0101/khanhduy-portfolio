@@ -28,7 +28,8 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
 
 3. Triage every new item into exactly one kind and act on it in the same run:
    - **bug**: find the cause and fix it (bugfix flow); never park a bug that reaches real users;
-   - **question**: answer it from the product docs and behaviour (rule 4), or ask for what is missing (`needs_info`);
+   - **question**: answer it from the product docs and behaviour (rule 4), or ask for what is missing (`needs_info`,
+     rule 15);
    - **feature request**: add it to the feature list or vote on the item already there (`product-decisions.md`);
    - **praise**: close it, count it; **spam or abuse**: close it, never answer.
    One real problem is one bug: link every report of it to the same bug id, do not fix it twice.
@@ -97,7 +98,8 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     own code) goes to the kit's maintainers with `bun run kit feedback send` when the kit configures it, after the
     kit docs and `kit doctor` did not answer it: one clear title, the steps to reproduce, what happened and what
     was expected; `--attach-doctor` when the setup matters. Never put secrets, keys, customer data or user
-    messages in it. Not configured: say so to the owner instead.
+    messages in it. Not configured: say so to the owner instead. A bug names `--steps`, `--expected`, `--command`
+    and `--exit-code` (and `--log <file>` for the output); the command refuses a bug without them.
     Why: kit problems reported with a repro get fixed for every copy; guesses and pasted secrets do not.
 
 13. Live chat on websites only. Every product website (desktop and mobile browsers, web app clients) offers chat
@@ -185,8 +187,8 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
 
 15. Asking the user is the last resort, and every feedback status has an age budget. Triage answers from what the
     report carries (diagnostics, breadcrumbs, logs, session id), the Watch session and the server logs first;
-    `needs_info` only with the note `missing: <field>` (a boxed support run's other `needs_info` is refused), and a
-    missing field the client could have captured is a capture fix in the Kit. Budgets (host `kit-sla`, item SLA):
+    `needs_info` only with the note `missing: <field>` (rule 16; a boxed support run's other `needs_info` is refused,
+    and so is a reply that asks without one). Budgets (host `kit-sla`, item SLA):
     `new` 2 h to a first triage, `needs_info` 48 h after the ask (then the support job settles it from what is
     attached or closes it with a polite note; never a second ask), `triaged` 24 h (a bug fixed or in progress, an
     idea decided: build, plan or decline), `in_progress` 12 h. At 75 % of a budget kit-sla wakes the product's job
@@ -197,3 +199,13 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     empty report with a silent voice note waited for an answer that could never come.
     Check: `bun test core/feedback/contract.test.ts host/autopilot/support-box.test.ts`;
     `python3 host/host-tools/kit-sla/test_kit_sla.py`; host `kit-sla status`.
+16. Reports are complete when they are sent, not after a round trip. Every report client attaches the context by
+    itself (version and build, OS and device, locale, route or screen, the last 20 breadcrumbs, recent errors, the
+    Watch session and person id, a redacted log tail, the account id; a bot adds its server, channel, bot version
+    and its own recent error codes), and a bug form asks for "what happened" and "what did you expect" before Send
+    (rules in `kit/core/feedback/src/report/completeness.ts`, at most two questions, asked once). Triage reads that
+    context and Watch first; `needs_info` is set only for one named fact neither gives, with the note
+    `missing: <field>`. A capture field there is a client gap to close in the kit, not a question to repeat.
+    Target: under 5% of real users' reports ever reach `needs_info` in 30 days
+    (`bun kit/core/feedback/src/report/needs-info-rate.ts`).
+    Why: reports that said only "sound error" or held a silent voice note sat in `needs_info` with nobody to ask.
