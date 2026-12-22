@@ -67,7 +67,7 @@ the host tools) follows the same rules.
    Check: every `installable` entry with an installer lists it, and the listed ports include the installer's default.
 
 9. Installer logic MUST be tested with a scratch prefix and stand-ins for the init system and user tools; a real
-   install on a real host is a one-off proof recorded in `docs/status`, never a step of a gate.
+   install on a real host is a one-off proof, never a step of a gate.
    Why: gates stay fast and can run anywhere, including a production host that must not be touched.
    Check: the installer's tests call no real init system, create no user and bind no port.
 

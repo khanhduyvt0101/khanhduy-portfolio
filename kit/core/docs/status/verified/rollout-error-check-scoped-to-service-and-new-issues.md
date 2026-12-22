@@ -1,3 +1,0 @@
-# Rollout error check scoped to service and new issues (2026-12-03, one Mac; note 0.1.0-067)
-
-`core/rollout/contract.test.ts` runs the posted SELECT on SQLite with the cut-over incident's shape: 6 `worker-api` events of the new release, all an issue the two previous releases also had -> 0 counted for `--service website-worker` and 0 for `worker-api`; the old release-wide count still gives 6. New issues on the rolled-out service (error and fatal) count, one last seen on another release before the 7-day lookback counts, events before the stage start do not, and the rollout rolls back above the limit. The discord and service template queries are asserted identical to the module's. No real rollout ran with the change

@@ -147,9 +147,8 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
     - Users = unique persons with a production event (watch `person_day`, identities merged, bots/internal/server
       counters excluded at ingest). DAU one UTC day, WAU the 7 days ending it, MAU the 30, exact for every day of any
       range. "Users 7 d" = the WAU of the newest complete day, the same number as the Overview and Analytics WAU.
-    Why: the header and Overview read a watch metric that lagged the ledger by one sale ($1,990 / 11 sales) while
-    Costs read the ledger ($2,438 gross, $2,239 net, 12 sales), and a long watch read carried a week-old WAU (56)
-    beside the header's 5,680. Check: `bun test services/hub/server/test/metric-contract.test.ts`; daily
+    Why: a card that reads a lagging metric beside one that reads the ledger shows two numbers for one fact, and a
+    value carried over a long range is old. Check: `bun test services/hub/server/test/metric-contract.test.ts`; daily
     `bun services/hub/server/src/money-check.ts` (exit 1 on any drift, run under a watch cron check-in).
     - Every other number shown in more than one place follows the same rule: one source, the window on the card,
       same window = same number (`consistency.ts` checkPages, run by money-check and by any demo built from a

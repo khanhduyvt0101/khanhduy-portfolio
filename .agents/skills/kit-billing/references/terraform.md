@@ -1,7 +1,7 @@
 # Stripe catalog in Terraform: example and verified behaviour
 
 Check the provider's current docs and registry page before copying: resource names and attributes change between
-minor versions. The behaviour below was observed on a sandbox (`docs/status/verified/stripe-catalog-terraform-sandbox.md`).
+minor versions. The behaviour below was observed on a sandbox.
 
 ## Example `infra/stripe/main.tf`
 

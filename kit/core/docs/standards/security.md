@@ -335,9 +335,7 @@ prompt injection, and a determined attacker gets past every published one.
     `x_test.go`, `test_x.py`, `FooTests.swift`) never matches the name-based globs of the latter (a test cannot ship
     an auth change; a folder name proves nothing: a file router serves `pages/test/login.ts`). Contained sessions are
     told which paths are dropped (`prompt.ts` `CONTAINED_LINE`), so they write no lessons into `AGENTS.md`.
-    Why: a hold that waits for a person is a failure (owner, 2026-12-16). Replay of the 365 merged untrusted PRs of 30
-    days: 47.1 % held by the deterministic checks before, 4.7 % after (17: 13 held classes, 4 over 80 kB); 127 merge
-    their remainder when it gates green, 9 end `no_change`.
+    Why: a hold that waits for a person is a failure.
     Limit: a gate cannot tell a remainder that still builds but lost its meaning (a script the change called is gone);
     the dropped classes are build/run-time plumbing, so such a remainder mostly fails its gate and ends with no PR.
     Check: `host/autopilot/trim.test.ts`, `host/autopilot/contract.test.ts` "a boxed run's CI edit is dropped" and
@@ -356,8 +354,7 @@ prompt injection, and a determined attacker gets past every published one.
     only a URL in the runner's recorded shape is passed on. The branch stays and the forge keeps the closed PR's diff;
     the ledger keeps the reason. `kit forge pr close <url> [--comment <text>] [--delete-branch]` (Forgejo: deletes
     only this repository's branch still at the PR's head). Needs the follow-up job (self-handling) on the host.
-    Why: owner 2026-12-16: held PRs that wait for a person count as failure; target < 10 % of untrusted PRs held,
-    none > 48 h (rule 18 brings the deterministic share to 4.7 %).
+    Why: a held PR that waits for a person counts as a failure.
     Check: `host/autopilot/contract.test.ts` "support intake" and "a held reason's class", `host/cli/forge.test.ts`
     "pr close".
 

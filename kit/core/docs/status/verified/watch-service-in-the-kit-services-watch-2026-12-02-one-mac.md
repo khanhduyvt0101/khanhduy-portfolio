@@ -1,3 +1,0 @@
-# Watch service in the kit (`services/watch`, 2026-12-02, one Mac)
-
-`bun run check:services`: server typecheck + 22 fast test files. `bun run check:full`: all 28 server test files (9 native-crash tests skipped: no minidump stackwalker configured), UI typecheck, 12 UI tests, UI bundle. `bun services/watch/smoke.ts`: server on a loopback port with a temporary data directory, one event and one handled error sent by `core/watch/js/kit/node.ts` with `environment: production`, both read back through the API and the issue through the CLI. `core/watch/js/contract.test.ts` now feeds its batches to the in-repo server normaliser. No default host left in any SDK: `swift test`, the Python and JS contract tests pass with the host passed by the kit entry
