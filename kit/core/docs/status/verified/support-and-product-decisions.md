@@ -1,3 +1,0 @@
-# Support and product decisions (2026-12-02, one Mac)
-
-`bun run check` green; `core/autopilot/contract.test.ts`: kind `support` resolves with `merge: auto`, deploy and the default precheck, its prompt has the intake, correlate, triage, reply and close steps, the bugfix, feature and insights prompts point to `support.md` / `product-decisions.md`; `core/feedback/contract.test.ts`: the precheck exits 0 with a waiting real-user report, 1 with none, 2 without config, on a non-JSON answer or a 503. Rendered `kitdemo` (`--platforms web`): `autopilot run support --dry-run` and `run bugfix --dry-run` show the new lines, the precheck against a loopback fake exits 0 / 1, `gate:full` passed, `kit doctor` ok

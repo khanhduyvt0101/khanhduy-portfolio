@@ -1815,7 +1815,7 @@ describe("pipeline", () => {
 
   test("an ask is stored whole and reaches the sink whatever the kind; only the chat line is shortened", () => {
     const s = setup();
-    const ask = `needs: owner(money) Refund CA Work #73. ${"Handle the 15 USD dispute in mail 623/624; ".repeat(12)}end-of-ask`;
+    const ask = `needs: owner(money) Refund Acme #12. ${"Handle the 5 USD dispute in mail 1/2; ".repeat(12)}end-of-ask`;
     const dir = mkdtempSync(join(root, "result-"));
     mkdirSync(join(dir, ".autopilot"));
     writeFileSync(join(dir, ".autopilot", "result.json"), JSON.stringify({ summary: "x".repeat(500), action: ask }));
@@ -1846,7 +1846,7 @@ describe("pipeline", () => {
     const ledger = Ledger.open(s.stateDir);
     try {
       const t = Date.now();
-      const ask = record({ job: "triage", outcome: "released", action: "Release CA Work #73", started_at: t - 3000 });
+      const ask = record({ job: "triage", outcome: "released", action: "Release Acme #12", started_at: t - 3000 });
       ledger.upsertRun(ask);
       ledger.upsertRun(record({ job: "other", outcome: "released", started_at: t - 1000 }));
       ledger.upsertRun(record({ job: "triage", status: "running", outcome: "", started_at: t - 500 }));
@@ -1858,7 +1858,7 @@ describe("pipeline", () => {
         deadline: t,
         ask: { runId: ask.run_id, action: ask.action },
       });
-      expect(prompt).toContain(`open ask from run ${ask.run_id}: Release CA Work #73`);
+      expect(prompt).toContain(`open ask from run ${ask.run_id}: Release Acme #12`);
       expect(prompt).toContain("not an owner step");
       expect(closeDecision(ledger, s, ask.run_id, "released 1.0.32", t)).toHaveProperty("record");
       expect(openAsk(ledger, "demo", "triage", t - 86400_000)).toBeNull();

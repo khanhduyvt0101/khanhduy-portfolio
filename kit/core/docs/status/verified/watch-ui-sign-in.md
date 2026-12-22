@@ -1,3 +1,0 @@
-# Watch UI sign-in (2026-12-02, one Mac, loopback)
-
-`services/watch/server/test/ui-security.test.ts`: allow-listed address and `@domain` get a link from the log sender, others the same answer and no link, rate limits, single-use and expired tokens refused, session cookie reads but cannot write or reach admin, sign-out and expired sessions refused. Local run with a temp data dir: link requested, followed with curl and a cookie jar (302, HttpOnly, no Secure on localhost), `/v1/projects` 200 with the cookie and 401 without, sign-out then 401, reused link refused. Mail relay: typecheck + `deploy --dry-run --env production`, never deployed

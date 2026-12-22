@@ -1,3 +1,0 @@
-# Optional remote command `gates.remote` (2026-12-02, one Mac, loopback only)
-
-`core/gates/contract.test.ts`: a step lacking a capability runs through a fake remote script, is `ok` with `via: remote`, the gate is not incomplete, the second run is a cache hit. Rendered web + android product without an SDK in the environment: unset, `android:smoke` reads `skip needs host: android-emulator`; set to a loopback script, it runs through it and fails honestly (`FAIL android:smoke exit 3 (remote)`, no Gradle there either). No real remote runner (build queue) was used yet. Timeout (note 0.1.0-135, `core/gates/timeout.test.ts`): a fake remote client whose helper ignores SIGTERM fails `timed out` within timeout + grace + 2 s, the client got SIGTERM (cancel) and the helper is gone

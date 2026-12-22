@@ -1,3 +1,0 @@
-# Urgent-only issue messages, two per incident (2026-12-03, one Mac; note 0.1.0-101)
-
-`bun test kit/core/autopilot` (contract `urgent issue: start + outcome = 2 messages per incident; a scheduled bug-fix failure sends none`): a claimed urgent issue sends `[demo] urgent · TypeError in checkout: agent fixing (run <id>)` then `... fixed in <sha>, deployed`; a second run of the incident and guard holds (cooldown, duplicate, running, busy, paused) send nothing; a new incident held by quota sends one `no agent started` and none again in the dedupe window; a gate failure of a non-urgent bug-fix run sends nothing and the digest shows `failed: bugfix gate_failed ×1`; `trigger.test.ts`: a quota pause answers `quota`. Not run: a live Telegram delivery of these messages
