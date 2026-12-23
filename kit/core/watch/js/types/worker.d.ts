@@ -72,6 +72,7 @@ export declare const setTag: (k: string, v: unknown) => void | undefined;
 export declare const setUser: (u: User | null) => void | undefined;
 export declare const addBreadcrumb: (b: Breadcrumb) => void | undefined;
 export declare const log: LogApi;
+export declare const MONITOR_FLUSH_TIMEOUT = 15000;
 export declare const withMonitor: <T>(slug: string, fn: () => T | Promise<T>, schedule?: MonitorSchedule, o?: MonitorOptions) => Promise<T>;
 /** export default withWatch((env) => ({ key: env.WATCH_KEY, host: env.WATCH_HOST, release }), handler) */
 export declare function withWatch<E, H extends Handler<E>>(optsFn: (env: E) => WorkerOptions, handler: H): H;

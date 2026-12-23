@@ -58,7 +58,8 @@ export function stepDeviations(root: string, pack: Pack, paths: Record<string, s
   const fallback = new Set<string>();
   for (const step of Object.values(pack.gates).flat()) {
     const cwd = fill(step.cwd ?? ".");
-    if (/\{[A-Za-z0-9_-]+\}/.test(cwd)) continue;
+    // a step of the pack's shape without some packages (`without`) never runs while one of them is mapped
+    if (/\{[A-Za-z0-9_-]+\}/.test(cwd) || (step.without ?? []).some((key) => paths[key])) continue;
     const [, script, bunFile] = /^bun (?:run ([\w:.-]+)|(\S+\.ts))/.exec(step.run) ?? [];
     // A step that runs a script file directly (`scripts/unit.sh --contract`): native packs use shell scripts.
     const file = bunFile ?? /^((?:\.\/)?[\w{}.-]+\/\S+\.(?:sh|py|ts|mjs|js))(?:\s|$)/.exec(step.run)?.[1];

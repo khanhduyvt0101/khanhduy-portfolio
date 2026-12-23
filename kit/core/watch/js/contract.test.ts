@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watch as browserWatch } from "@kit/watch/browser";
+import { withMonitor as sdkWithMonitor, withWatch as sdkWithWatch } from "@kit/watch/worker";
 import coreEvents from "../core-events.json";
 import * as browser from "./kit/browser.ts";
 import { resolveKitWatch } from "./kit/config.ts";
@@ -227,6 +228,26 @@ test("worker cron: both check-ins are on the wire before the invocation ends, ev
   expect(final?.check_in_id).toBe(open?.check_in_id);
   expect(typeof final?.duration).toBe("number");
 }, 15_000);
+
+test("worker SDK cron: withMonitor keeps the final check-in through slow ingest without the kit wrapper", async () => {
+  // Products that wrap with the SDK's own withWatch + withMonitor (no withKitWatch) kept the 2 s request flush
+  // budget: when ingest answered slower, the Worker ended with the check-ins unsent and watch reported the daily
+  // job as missed although the cron ran.
+  delayMs = 2200;
+  const scheduled = (_controller: unknown, _env: Env, ctx: KitContext) => {
+    ctx.waitUntil(sdkWithMonitor("kitdemo-sdk-cron", async () => "swept", "17 3 * * *"));
+  };
+  const worker = sdkWithWatch(
+    (env: Env) => ({ key: env.WATCH_KEY ?? "", host, release: "abc1234", environment: "production" }),
+    { scheduled },
+  );
+  const { ctx, settled } = context();
+  await worker.scheduled({ cron: "17 3 * * *", scheduledTime: Date.now() }, { WATCH_KEY: KEY }, ctx as never);
+  await settled();
+  const checkIns = items("check_in").filter((c) => c.monitor_slug === "kitdemo-sdk-cron");
+  expect(checkIns.map((c) => c.status)).toEqual(["in_progress", "ok"]);
+  expect(checkIns[1]?.check_in_id).toBe(checkIns[0]?.check_in_id);
+}, 20_000);
 
 test("worker: without a key nothing is sent and the handler still runs", async () => {
   const worker = withKitWatch(config, {

@@ -4,7 +4,8 @@
  *
  * - `lane run <lane>`  every product whose lane is `shadow`/`fleet`: each of the lane's entries that fired since the
  *                      product's last evaluation is queued once (newest slot; one pending item per job). Zero tokens.
- * - `dispatch`         the only process that starts fleet work: admits queued items by priority (with aging),
+ * - `dispatch`         the only process that starts fleet work: admits queued items by priority (with aging that
+ *                      also lowers the leases an item needs before its TTL: `agedRank`, `leasesNeeded`),
  *                      host leases (2 kept for urgent/support), one writing run per product, breakers, pause flags,
  *                      then starts the entry's bounded shim (same transient unit as the product's own scheduler job).
  * - `reap`             running items whose unit is gone are done, stale items expire, breakers are recomputed from the
@@ -64,6 +65,8 @@ export type Deps = {
   /** One Watch batch of check-ins (fire and forget). */
   checkIn: (items: CheckIn[]) => Promise<boolean>;
   log: (line: string) => void;
+  /** The `kit-ap-*` unit a lease holder's pid runs in (default: its cgroup, `unitOfPid`). */
+  leaseUnit?: (pid: number) => string | null;
   /** Host scheduler file + Watch project per product, for the Hub's `autopilot.fleet` event (cli.ts fills it). */
   host?: { jobsFile?: string; projects?: Record<string, string> };
   /** Sends one `autopilot.fleet` event (fire and forget); default = POST to the fleet's Watch project. */
@@ -323,6 +326,11 @@ function evalProduct(
     }
     let slot = fired.at(-1) ?? null;
     let why = "";
+    // a retry runs the jobs whose markers are due: it ranks like the most urgent of them, so a woken support or
+    // urgent run is not held behind the reserved leases for the retry entry's own low rank until its TTL ends
+    let priority = e.priority;
+    if (e.job === "retry")
+      for (const j of retries) priority = Math.min(priority, mine.find((x) => x.job === j)?.priority ?? priority);
     if (e.job === "retry") {
       // the queue replaces the busy retry: run `autopilot retry` only when a marker of this product is due
       if (mode === "fleet") slot = retries.length ? Math.floor(now / MIN) * MIN : null;
@@ -370,7 +378,7 @@ function evalProduct(
         `insert or ignore into items (key, product, job, entry, lane, kind, priority, slot, enqueued_at, not_before,
           expires_at, attempt, state) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'queued')`,
       )
-      .run(key, product, e.job, e.id, lane, e.kind, e.priority, slot, now, now, slot + ttlMs(e, now));
+      .run(key, product, e.job, e.id, lane, e.kind, priority, slot, now, now, slot + ttlMs(e, now));
     if (r.changes) res.enqueued.push(key);
     else res.skipped.push(`${key} skip:seen`);
   }
@@ -383,17 +391,67 @@ export type DispatchResult = { started: string[]; held: string[]; dropped: strin
 
 /** Live agent-session leases of the host (`<state>/leases/<n>.pid` = `<pid> <until> <product>`). */
 export function liveLeaseCount(stateDir: string, now: number): number {
+  return liveLeases(stateDir, now).n;
+}
+
+/** The `kit-ap-*` unit a process runs in (its cgroup), else null. */
+export function unitOfPid(pid: number): string | null {
+  try {
+    return /\/(kit-ap-[^/\s]+)\.service/.exec(readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Live leases and the `kit-ap-*` units whose runner holds one (a lease taken outside a unit names none). */
+export function liveLeases(
+  stateDir: string,
+  now: number,
+  unitOf: (pid: number) => string | null = unitOfPid,
+): { n: number; units: Set<string> } {
   const dir = join(stateDir, "leases");
-  if (!existsSync(dir)) return 0;
+  const units = new Set<string>();
+  if (!existsSync(dir)) return { n: 0, units };
   let n = 0;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith(".pid")) continue;
     try {
       const [pid, until] = readFileSync(join(dir, f), "utf8").trim().split(" ");
-      if (Number(until) > now && existsSync(`/proc/${Number(pid)}`)) n++;
+      if (!(Number(until) > now && existsSync(`/proc/${Number(pid)}`))) continue;
+      n++;
+      const unit = unitOf(Number(pid));
+      if (unit) units.add(unit);
     } catch {}
   }
-  return n;
+  return { n, units };
+}
+
+/**
+ * Rank of a queued item now (lower = admitted first): its priority, one step up per aging step waited. The step is
+ * 30 min, or a third of the item's TTL when that is shorter, so every item gains two steps before it would expire (a
+ * care item lives 30 min: with a flat 30 min step it expired before its first step and never moved). Urgent and
+ * release work (0, 1) keep their rank and aging never goes past 1: a long-waiting low item never jumps an urgent fix.
+ */
+export function agedRank(it: Pick<Item, "priority" | "enqueued_at" | "expires_at">, now: number): number {
+  if (it.priority <= 1) return it.priority;
+  const step = Math.max(MIN, Math.min(30 * MIN, (it.expires_at - it.enqueued_at) / 3));
+  return Math.max(1, it.priority - Math.floor(Math.max(0, now - it.enqueued_at) / step));
+}
+
+/**
+ * Free leases an item needs to start. Urgent, release, support and platform work (priority <= 2): one. Other work keeps
+ * the reserved leases free (`reserved + 1`) until it has aged to rank 2 or better; then it needs only `reserved`, so it
+ * starts before its TTL whenever more than one lease is free and still leaves one for an urgent fix. Before, aging
+ * changed only the order, never what an item needed, and low work expired while the host had room (2026-12-21: 190
+ * follow-up/retry items expired in 24 h; in 68 % of the minutes they waited at most 3 agent sessions ran).
+ */
+export function leasesNeeded(
+  it: Pick<Item, "priority" | "enqueued_at" | "expires_at">,
+  now: number,
+  reserved: number,
+): number {
+  if (it.priority <= 2) return 1;
+  return agedRank(it, now) <= 2 ? Math.max(1, reserved) : reserved + 1;
 }
 
 export async function dispatch(
@@ -420,21 +478,23 @@ export async function dispatch(
     const units = new Set(deps.units());
     // a run takes its lease only after its sync and precheck (up to ~3 min): recent starts whose unit is still active
     // count as holding one. A unit that already ended holds nothing (a precheck skip ends in seconds; counting it for
-    // the whole 5 min let a burst of quick skips hold every lease and starve the queue).
+    // the whole 5 min let a burst of quick skips hold every lease and starve the queue). A unit whose runner already
+    // took its lease is counted by that lease only (it counted twice until its 5 min were over).
+    const held = liveLeases(stateDir, t0, deps.leaseUnit);
     const inFlight = db
       .query<{ unit: string | null }, [number]>(
         "select unit from items where state = 'running' and started_at > ? and kind not in ('digest', 'search')",
       )
       .all(t0 - 5 * MIN)
-      .filter((r) => r.unit !== null && units.has(r.unit)).length;
+      .filter((r) => r.unit !== null && units.has(r.unit) && !held.units.has(r.unit)).length;
     // runs started outside the dispatcher (urgent listener, review watchers, a person, the products' own scheduler
     // jobs) hold a lease too before their runner writes one: the larger of the two views counts
     const outside = externalRuns(stateDir, manifest, units, t0);
-    let leases = Math.min(cap, Math.max(liveLeaseCount(stateDir, t0) + inFlight, outside.agents));
+    let leases = Math.min(cap, Math.max(held.n + inFlight, outside.agents));
     const queued = db
       .query<Item, [number]>("select * from items where state = 'queued' and not_before <= ? order by slot")
       .all(t0);
-    // priority with aging (30 min waiting = one step up), then the product that started least recently
+    // aged rank (agedRank), then the item's own priority, then the product that started least recently
     const lastByProduct = new Map<string, number>();
     for (const r of db
       .query<{ product: string; at: number }, []>(
@@ -444,9 +504,8 @@ export async function dispatch(
       lastByProduct.set(r.product, r.at);
     queued.sort(
       (a, b) =>
-        a.priority -
-          Math.floor((t0 - a.enqueued_at) / (30 * MIN)) -
-          (b.priority - Math.floor((t0 - b.enqueued_at) / (30 * MIN))) ||
+        agedRank(a, t0) - agedRank(b, t0) ||
+        a.priority - b.priority ||
         (lastByProduct.get(a.product) ?? 0) - (lastByProduct.get(b.product) ?? 0) ||
         a.slot - b.slot,
     );
@@ -502,9 +561,9 @@ export async function dispatch(
       const light = LIGHT_KINDS.has(entry.kind);
       if (!light) {
         const free = cap - leases;
-        const need = it.priority <= 2 ? 1 : reserved + 1;
+        const need = leasesNeeded(it, t0, reserved);
         if (free < need) {
-          res.held.push(`${it.key} leases ${leases}/${cap}`);
+          res.held.push(`${it.key} leases ${leases}/${cap} (rank ${agedRank(it, t0)}, needs ${need} free)`);
           continue;
         }
         if (WRITER_KINDS.has(entry.kind) && writing.has(it.product) && it.priority > 0) {
@@ -513,7 +572,10 @@ export async function dispatch(
         }
       }
       if (o.dryRun) {
+        // counted like a real start, so a dry run shows what one tick would really admit
         res.started.push(`${it.key} (dry run)`);
+        if (!light) leases++;
+        if (WRITER_KINDS.has(entry.kind)) writing.add(it.product);
         continue;
       }
       // claim: one dispatcher wins the item even if two ticks overlap
@@ -674,7 +736,8 @@ export const INFRA_OUTCOMES = new Set([
  * slot and the one after is the trial; a release job's first `deploy_failed` opens it for 2 h. The hold counts from
  * the last failure; the runs looked at reach back 4 periods (at least 2 days), so slow jobs open too. A hold that
  * would already be over is not written (no breaker with `until` before `openedAt`). Infra classes never count. A
- * newer ok run closes it.
+ * newer ok run closes it, and so does settling the failure (`<run_id>.closed`: its cause was fixed outside a run).
+ * Without that a job whose precheck finds nothing left to do never gets its ok run and loses its next slots.
  */
 export function computeBreakers(
   ledgerFile: string,
@@ -691,16 +754,19 @@ export function computeBreakers(
         // urgent work is never held: cheap when there is nothing to do, and its items expire in 45 min
         if (e.priority === 0) continue;
         const rows = db
-          .query<{ status: string; outcome: string; started_at: number }, [string, string, number]>(
-            `select status, outcome, started_at from runs where product = ? and job = ? and started_at > ?
+          .query<{ status: string; outcome: string; started_at: number; settled: number }, [string, string, number]>(
+            `select status, outcome, started_at,
+              exists (select 1 from runs c where c.run_id = r.run_id || '.closed') as settled
+              from runs r where product = ? and job = ? and started_at > ?
               and run_id not like '%.%' order by started_at desc limit 6`,
           )
           .all(product, e.job, now - Math.max(2 * 86_400_000, 4 * periodOf(e, now)))
           .filter((r) => !(r.status === "skipped" && INFRA_OUTCOMES.has(r.outcome)));
         const head = rows[0];
-        if (!head || head.status !== "failed" || INFRA_OUTCOMES.has(head.outcome)) continue;
+        const counts = (r?: (typeof rows)[number]) => r?.status === "failed" && !r.settled;
+        if (!head || !counts(head) || INFRA_OUTCOMES.has(head.outcome)) continue;
         let n = 0;
-        while (n < rows.length && rows[n]?.status === "failed" && rows[n]?.outcome === head.outcome) n++;
+        while (n < rows.length && counts(rows[n]) && rows[n]?.outcome === head.outcome) n++;
         const key = `${product}|${e.job}|${head.outcome}`;
         const release = e.kind === "release" && head.outcome === "deploy_failed";
         if (!release && n < 3) continue;

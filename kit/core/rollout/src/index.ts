@@ -1,8 +1,19 @@
-export { type ChangeOptions, changedUnits, gitChangedFiles, type UnitChange, type UnitInputs } from "./changes.ts";
+export {
+  type AppChange,
+  appChange,
+  type ChangeOptions,
+  changedUnits,
+  gitChangedFiles,
+  isKitSync,
+  KIT_SYNC_PATHS,
+  type UnitChange,
+  type UnitInputs,
+} from "./changes.ts";
 export {
   applyTriggers,
   applyTriggersAsync,
   type Cf,
+  checkWorkerSecrets,
   deployAll,
   deployAllAsync,
   liveVersions,
@@ -61,4 +72,20 @@ export {
   slotStatus,
   switchSlot,
 } from "./slots.ts";
-export { DEFAULT_LOOKBACK_MS, type ErrorScope, errorsQuery, errorsSince } from "./watch-errors.ts";
+export {
+  DEFAULT_LOOKBACK_MS,
+  type ErrorScope,
+  errorsQuery,
+  errorsSince,
+  WATCH_RETRY,
+  type WatchRetry,
+} from "./watch-errors.ts";
+export {
+  committedSpec,
+  readSecretSpec,
+  SECRET_PRINTS_VAR,
+  SECRETS_ADOPT_ENV,
+  type SecretPlan,
+  secretPrint,
+  type WorkerSecrets,
+} from "./worker-secrets.ts";

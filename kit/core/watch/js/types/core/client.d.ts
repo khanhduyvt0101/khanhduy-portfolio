@@ -119,6 +119,15 @@ export type CoreOptions = {
 };
 export declare const DEFAULT_IGNORE: RegExp[];
 export declare const DEFAULT_DENY_URLS: RegExp[];
+/**
+ * Errors of the browser extension messaging API (chrome/browser.runtime, Safari web extensions). A web page cannot
+ * call it, so on a site's own page they come from an installed extension, often with no frame at all (WebKit hides
+ * extension frames). Dropped only on pages that are not extension pages (`extensionNoise`) and only while no frame
+ * points at a web page script: an extension's own pages still report them.
+ */
+export declare const EXTENSION_NOISE: RegExp[];
+/** EXTENSION_NOISE unless the page itself is an extension page (`chrome-extension:` ...). */
+export declare const extensionNoise: (protocol: string | undefined) => RegExp[];
 export declare function messagesOf(e: ErrorEvent): string[];
 export declare function eventUrl(e: ErrorEvent): string | undefined;
 export declare function encodeAttachments(list: Attachment[]): {
@@ -141,6 +150,8 @@ export type ClientHooks = {
     send: Sender;
     contexts?: Dict;
     /** source context for frames (Node contextLines) */
+    /** runtime noise dropped unless disableErrorDefaults, only when no frame is a web page script (browser: EXTENSION_NOISE) */
+    ignore?: RegExp[];
     frameContext?: (frames: Frame[]) => void;
     maxRetries?: number;
     /** service when opts.service is unset (runtime fallback) */

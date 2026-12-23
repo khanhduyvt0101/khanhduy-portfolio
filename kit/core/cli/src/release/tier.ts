@@ -128,6 +128,24 @@ export function takeTierALock(
 }
 
 /**
+ * `takeTierALock`, waiting up to `waitMs` for the change that holds it (another product's release, minutes): a run that
+ * already merged its change must not end failed, unreleased, because two products released in the same minutes.
+ */
+export async function waitTierALock(
+  stateDir: string,
+  product: string,
+  alive: (pid: number) => boolean,
+  waitMs: number,
+): Promise<ReturnType<typeof takeTierALock>> {
+  const end = Date.now() + waitMs;
+  for (;;) {
+    const got = takeTierALock(stateDir, product, alive);
+    if (got.release || Date.now() >= end) return got;
+    await Bun.sleep(Math.max(50, Math.min(2000, end - Date.now())));
+  }
+}
+
+/**
  * The outside probe during a Tier A command: GET `url` every second; `onBreach` is called once when it failed
  * `rollbackAfterS` in a row. `ready()` says whether the command has said the new version is ready ($KIT_READY).
  */

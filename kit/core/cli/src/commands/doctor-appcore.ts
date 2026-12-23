@@ -74,7 +74,11 @@ export function checkStores(root: string, manifest: Manifest, config: KitConfig,
  */
 export function checkEnvSchema(root: string, manifest: Manifest, files: string[], findings: Finding[]) {
   if (manifest.kind === "platform") return;
-  if (!Object.keys(manifest.platforms).some((p) => SERVER_PLATFORMS.includes(p))) return;
+  // a website-only web product (`--packages website`) has no server package
+  const websiteOnly = (p: string) =>
+    p === "web" && !manifest.platforms[p]?.paths.server && manifest.platforms[p]?.paths.website;
+  const server = (p: string) => SERVER_PLATFORMS.includes(p) && !websiteOnly(p);
+  if (!Object.keys(manifest.platforms).some(server)) return;
   const candidates = files.filter((f) => /(^|\/)(lib|src)\/(env|config)\.ts$/.test(f) && !f.startsWith("kit/"));
   const hasSchema = candidates.some((f) => {
     const text = readText(join(root, f)) ?? "";

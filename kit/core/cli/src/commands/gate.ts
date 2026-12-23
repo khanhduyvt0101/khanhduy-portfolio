@@ -49,9 +49,10 @@ import { installedPacks } from "../install.ts";
 import { installedServiceModule, moduleDir } from "../kitsource.ts";
 import { lockfileDrift } from "../lockfile.ts";
 import { findRoot, loadManifest, type Manifest } from "../manifest.ts";
-import { hasPinnedPackages, installPinnedWorkspace } from "../pinned-bun-install.ts";
+import { hasPinnedPackages, installPinnedWorkspace, pinnedInstallStale } from "../pinned-bun-install.ts";
 import { proofKey, proofParts, treeHash } from "../proof.ts";
 import { EXIT, fail, KitError, ok, type Result } from "../result.ts";
+import { fixedSecurityTxt, fixedSecurityTxtMessage } from "../security-txt-lint.ts";
 import { workspaceDeps, workspacePackages } from "../workspace-deps.ts";
 import { commandNeeds } from "./doctor-release.ts";
 
@@ -69,15 +70,16 @@ export function hasScript(dir: string, script: string): boolean {
 /**
  * True when a pack step runs in (or with) a package the pack declares but the product does not have: an unmapped
  * optional package such as `{util}`. Such a step has nothing to check, so it is dropped instead of failing the gate;
- * a key the pack does not declare still fails the step as unknown.
+ * a key the pack does not declare still fails the step as unknown. A step with `without` belongs to the pack's shape
+ * without those packages (a website-only web product deploys from the website): dropped while any of them is mapped.
  */
 export function inAbsentPackage(
-  step: GateStep,
+  step: GateStep & { without?: string[] },
   packages: Record<string, unknown>,
   paths: Record<string, string>,
 ): boolean {
   const keys = [...`${step.run} ${step.cwd ?? ""}`.matchAll(/\{([A-Za-z0-9_-]+)\}/g)].map(([, key]) => key as string);
-  return keys.some((key) => key in packages && !paths[key]);
+  return keys.some((key) => key in packages && !paths[key]) || (step.without ?? []).some((key) => Boolean(paths[key]));
 }
 
 const DOCKER_CALL = /(^|[\s;&|(`$"'])(docker|docker-compose|podman)(?=\s|$)/m;
@@ -530,17 +532,22 @@ export async function offloadGate(
     jobKeys?: Map<string, string>;
     /** The caller's steps that wait for no job step: started once the job is sent, so both run at the same time. */
     alongside?: () => Promise<GateOutcome>;
+    /** Deploy gate: the declared `outputs` of the job's steps, brought back into this checkout (`deployOffloadTemplate`). */
+    backs?: string[];
   } = {},
 ): Promise<number | Result | null | OffloadedPart> {
   const env = offloadEnv(given);
-  const template = env.KIT_GATE_OFFLOAD;
   const check = env.KIT_GATE_OFFLOAD_CHECK;
-  if (!template || !check || env.KIT_GATE_OFFLOADED || env.RUN_HEAVY || env.BUILDQ_JOB) return null;
-  // The deploy gate always runs here: its outputs (the website build, bundles, generated configs) are what the
-  // release ships from this checkout right after. Offloaded, they stay on the build machine and the release ships
-  // whatever older build sits here under the new release id (seen in production: a stale website bundle went out as
-  // the new release). A recorded offloaded pass is never reused for it either, for the same reason.
-  if (gate === "deploy") return null;
+  if (!env.KIT_GATE_OFFLOAD || !check || env.KIT_GATE_OFFLOADED || env.RUN_HEAVY || env.BUILDQ_JOB) return null;
+  // The deploy gate's outputs (the website build, bundles) are what the release ships from this checkout right after.
+  // Offloaded without them coming back, the release shipped whatever older build sat here under the new release id (a
+  // stale website bundle went out once). So it is offloaded only through a template that brings the job's declared
+  // outputs back (`{back}`), the job builds them from scratch, and a recorded offloaded pass is never reused for it.
+  const deploy = gate === "deploy";
+  const template = deploy ? deployOffloadTemplate(env) : env.KIT_GATE_OFFLOAD;
+  if (!template) return null;
+  // build-run --git carries no submodules
+  if (deploy && existsSync(join(root, ".gitmodules"))) return null;
   const tree = treeHash(root);
   // `complete`: the verdict will be posted, so the job must fail an incomplete or step-less pass (the child gets
   // KIT_GATE_REQUIRE_COMPLETE) and only a pass recorded under that rule is reused: a plain pass of the same tree (a
@@ -549,7 +556,7 @@ export async function offloadGate(
   const key = proofOf(gate, Boolean(opts.complete));
   const proven = (g: string) => hasPass(root, proofOf(g, true)) || (!opts.complete && hasPass(root, proofOf(g, false)));
   // A full gate's pass also proves the fast gate (pre-push runs fast after an agent's full gate).
-  if (!opts.noCache && (proven(gate) || (gate === "fast" && proven("full")))) {
+  if (!deploy && !opts.noCache && (proven(gate) || (gate === "fast" && proven("full")))) {
     const line = `kit gate ${gate}: reusing the offloaded pass of this exact tree`;
     // stdout carries only the result object under --json: the note goes to stderr there (people see `human`).
     if (json) console.error(line);
@@ -565,8 +572,12 @@ export async function offloadGate(
   const checks = json ? "" : `printf '%s\\n' 'kit gate: starting checks' >&2; `;
   const install = `if [ -f package.json ]; then ${setup}bun install --frozen-lockfile >/dev/null || exit $?; fi; `;
   const prepare = hasPinnedPackages(root) ? "KIT_GATE_PREPARE_PINNED=1 " : `${install}${checks}`;
-  const cmd = `${prepare}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
-  let line = template.replaceAll("{root}", quoteArg(root)).replaceAll("{cmd}", quoteArg(cmd));
+  const backs = deploy ? (opts.backs ?? []) : [];
+  const cmd = `${deploy ? deployJobPrefix(backs, env) : ""}${prepare}KIT_GATE_OFFLOADED=1 ${strict}${leave}${kitCall}`;
+  let line = template
+    .replaceAll("{root}", quoteArg(root))
+    .replaceAll("{back}", backs.map((b) => `--back ${quoteArg(b)}`).join(" "))
+    .replaceAll("{cmd}", quoteArg(cmd));
   // The job's output is copied (people stream it, so it is not held back): its counts go into a split gate's
   // verdict (else the status reads "0 ran" for a change the job did check) and its step lines are the passes to keep.
   const copyDir = !json && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "kit-offload-")) : "";
@@ -574,30 +585,54 @@ export async function offloadGate(
   if (copy) {
     line = `{ (${line}); echo $? > ${quoteArg(`${copy}.code`)}; } | tee ${quoteArg(copy)}; exit "$(cat ${quoteArg(`${copy}.code`)} 2>/dev/null || echo 1)"`;
   }
+  const captureBackError = json && backs.length > 0;
   const run = Bun.spawn(shellArgv(line), {
     cwd: root,
     stdin: "ignore",
     stdout: json ? "pipe" : "inherit",
-    stderr: "inherit",
+    stderr: captureBackError ? "pipe" : "inherit",
     env: { ...process.env, KIT_GATE_OFFLOADED: "1" },
   });
   const early = opts.alongside?.();
-  const stdout = json ? await new Response(run.stdout as ReadableStream).text() : "";
-  const code = (await run.exited) ?? 1;
-  const result = json ? offloadedResult(gate, code, stdout) : undefined;
+  const [stdout, stderrTail, exitCode] = await Promise.all([
+    json ? new Response(run.stdout as ReadableStream).text() : "",
+    captureBackError ? streamStderrTail(run.stderr as ReadableStream<Uint8Array>) : "",
+    run.exited,
+  ]);
+  const code = exitCode ?? 1;
+  const result = json ? offloadedResult(gate, code, stdout, captureBackError ? stderrTail : undefined) : undefined;
   let copied = "";
   if (copy) {
     copied = existsSync(copy) ? readFileSync(copy, "utf8") : "";
     rmSync(copyDir, { recursive: true, force: true });
   }
+  // Deploy gate, the build queue is down (255) or no build host can ever run it (76): the whole gate runs here.
+  const down = deploy && (code === 255 || code === 76) && result?.status !== "ok";
   if (code !== 0 || result?.status === "error") {
     // the job decided the gate: the caller's steps still running are stopped (a build-queue client cancels its job)
     if (early) {
       stopSteps();
       await early;
     }
+    if (down) {
+      console.error(
+        `kit gate deploy: the build queue ${code === 255 ? "is down or unreachable" : "has no host for this job"} (exit ${code}): running the deploy gate HERE instead`,
+      );
+      return null;
+    }
     return result ?? code;
   }
+  const lost = backs.filter((b) => !existsSync(join(root, b)));
+  if (lost.length) {
+    console.error(`kit gate deploy: the job passed but its outputs did not come back: ${lost.join(", ")}`);
+    if (early) {
+      stopSteps();
+      await early;
+    }
+    return EXIT.checks;
+  }
+  if (deploy)
+    console.error(`kit gate deploy: built on the build queue, outputs back here: ${backs.join(", ") || "none"}`);
   // Keep the job's step passes here (keys of the tree that was sent): the deploy gate, a re-gate after a rebase and
   // the next offload reuse them instead of running the same steps again.
   const passes = jobPasses(result, copied).flatMap((p) => {
@@ -609,8 +644,84 @@ export async function offloadGate(
     const counts = countsOf(result?.data.counts) ?? countsInText(copied);
     return { callerSteps, key, ...(counts ? { counts } : {}), ...(early ? { early: await early } : {}) };
   }
-  recordGateProof(root, key, gate);
+  if (!deploy) recordGateProof(root, key, gate);
   return result ?? code;
+}
+
+/**
+ * What a deploy job brings back for the declared `outputs` of its steps: for each, its top-most git-ignored ancestor
+ * (the whole build folder: a declared output is often one marker file, e.g. `build/worker/worker.js`, while the
+ * release ships the folder with its source maps and other entry files), else the output itself. Never a node_modules,
+ * `.git` or `.kit` path.
+ */
+export function backRoots(root: string, outputs: string[]): string[] {
+  const clean = [...new Set(outputs.map((o) => o.replace(/^\.\/+/, "").replace(/\/+$/, "")))].filter(
+    (o) => o && !o.startsWith("/") && !o.split("/").includes(".."),
+  );
+  const prefixes = [
+    ...new Set(clean.flatMap((o) => o.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/")))),
+  ];
+  const r = prefixes.length
+    ? Bun.spawnSync(["git", "check-ignore", "--stdin", "-z"], {
+        cwd: root,
+        stdin: new TextEncoder().encode(prefixes.map((p) => `${p}\0`).join("")),
+        stdout: "pipe",
+        stderr: "ignore",
+      })
+    : null;
+  const ignored = new Set((r?.stdout.toString() ?? "").split("\0").filter(Boolean));
+  const roots = clean.map((o) => {
+    const parts = o.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      const p = parts.slice(0, i).join("/");
+      if (ignored.has(p)) return p;
+    }
+    return o;
+  });
+  const bad = (p: string) => p.split("/").some((part) => part === "node_modules" || part === ".git" || part === ".kit");
+  return [...new Set(roots)].filter((p) => !bad(p)).sort();
+}
+
+/** Public build settings a deploy job gets from this environment: bundlers bake only these prefixes into a client. */
+const PUBLIC_BUILD_ENV = /^(VITE|PUBLIC|NEXT_PUBLIC|EXPO_PUBLIC|REACT_APP)_[A-Za-z0-9_]+$/;
+
+/**
+ * What an offloaded deploy job runs before the gate: the outputs it brings back are removed first (a warm build-queue
+ * copy keeps ignored paths: an older build there must never pass as this one), the tracked `.env*` files are restored
+ * (a build-queue sync leaves every `.env*` out; a tracked one is public build config, e.g. `.env.production`), and the
+ * public build settings of this environment (`VITE_*`, ...: a release sets e.g. its release name) are passed on. Never
+ * any other variable: a build machine gets no secrets.
+ */
+export function deployJobPrefix(backs: string[], env: Record<string, string | undefined>): string {
+  const clean = backs.length ? `rm -rf -- ${backs.map((b) => quoteArg(b)).join(" ")} && ` : "";
+  const restore = `{ git ls-files -z -- '.env*' '*/.env*' | xargs -0r git checkout HEAD -- 2>/dev/null || true; } && `;
+  const pass = Object.entries(env)
+    .filter(([k, v]) => PUBLIC_BUILD_ENV.test(k) && v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `export ${k}=${quoteArg(v ?? "")}; `)
+    .join("");
+  return `${clean}${restore}${pass}`;
+}
+
+/**
+ * The deploy gate's offload template: `KIT_GATE_DEPLOY_OFFLOAD` (`{root}`, `{back}`, `{cmd}`), else one derived from a
+ * run-heavy `KIT_GATE_OFFLOAD` (same tools and size) that calls `build-run` straight, since only it brings the
+ * outputs back (`--back`, `{back}`). Null (the deploy gate runs here, as before): no such template, or no build-run.
+ */
+export function deployOffloadTemplate(
+  env: Record<string, string | undefined>,
+  which: (cmd: string) => string | null = (cmd) => Bun.which(cmd, { PATH: env.PATH ?? process.env.PATH ?? "" }),
+): string | null {
+  if (env.KIT_GATE_DEPLOY_OFFLOAD)
+    return env.KIT_GATE_DEPLOY_OFFLOAD.includes("{back}") ? env.KIT_GATE_DEPLOY_OFFLOAD : null;
+  const t = env.KIT_GATE_OFFLOAD ?? "";
+  if (!/^\s*run-heavy\s/.test(t) || !which("build-run")) return null;
+  const opt = (name: string) =>
+    new RegExp(`--${name}[\\s=]+("[^"]*"|'[^']*'|\\S+)`).exec(t)?.[1]?.replace(/^["']|["']$/g, "");
+  const num = (name: string, dflt: string) => (/^\d+$/.test(opt(name) ?? "") ? (opt(name) as string) : dflt);
+  const tools = opt("tools");
+  const caps = tools && /^[\w.,<>=+-]+$/.test(tools) ? `linux,${tools}` : "linux";
+  return `build-run --sync {root} --git --cap ${quoteArg(caps)} --cpus ${num("cpus", "4")} --mem ${num("mem", "3")} --timeout 3600 --wait 1800 --label kit-gate-deploy {back} -- bash -c {cmd}`;
 }
 
 /** The caller's half of an offloaded gate: its steps, the tree proof to record when they pass, the job's counts. */
@@ -667,7 +778,22 @@ export function countsInText(text: string): GateCounts | undefined {
   return m ? { ok: Number(m[1]), cached: Number(m[2]), skipped: Number(m[3]) } : undefined;
 }
 
-function offloadedResult(gate: string, code: number, stdout: string): Result {
+/** Forward progress unchanged; keep only the tail, where build-run reports transfer errors after the gate exits. */
+async function streamStderrTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let tail = "";
+  await stream.pipeTo(
+    new WritableStream<Uint8Array>({
+      write(chunk) {
+        process.stderr.write(chunk);
+        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-8192);
+      },
+    }),
+  );
+  return tail + decoder.decode();
+}
+
+function offloadedResult(gate: string, code: number, stdout: string, backStderr?: string): Result {
   const expected = code === 0 ? "ok" : "error";
   const lines = stdout.trimEnd().split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -676,7 +802,7 @@ function offloadedResult(gate: string, code: number, stdout: string): Result {
     try {
       const { status, reason, data, next } = JSON.parse(line) as Partial<Result>;
       if (
-        status !== expected ||
+        (status !== expected && !(code === 74 && backStderr !== undefined && status === "ok")) ||
         typeof reason !== "string" ||
         !data ||
         typeof data !== "object" ||
@@ -685,6 +811,17 @@ function offloadedResult(gate: string, code: number, stdout: string): Result {
         continue;
       lines.splice(i, 1);
       if (lines.some(Boolean)) console.error(lines.join("\n"));
+      if (code === 74 && status === "ok" && backStderr !== undefined) {
+        // The worker succeeded; the client, not the inner gate, failed while returning its artifacts.
+        const detail =
+          /^buildq-agent: the job succeeded but sending .*? back failed: (.+)$/m.exec(backStderr)?.[1] ??
+          /^build-run: the job succeeded on .*? but copying .*? back failed: (.+) \(exit 74\)$/m.exec(backStderr)?.[1];
+        return fail(
+          `gate ${gate}: the remote gate passed but returning its outputs failed (exit 74)${detail ? `: ${detail.trim().slice(0, 400)}` : ""}`,
+          code,
+          { gate },
+        );
+      }
       return { status, reason, data, next, code };
     } catch {}
   }
@@ -761,6 +898,25 @@ export function callerSteps(steps: ResolvedStep[], caps: string[], remote: boole
       })
       .map((step) => step.id),
   );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const step of steps)
+      if (!ids.has(step.id) && (step.after ?? []).some((id) => ids.has(id))) {
+        ids.add(step.id);
+        grew = true;
+      }
+  }
+  return steps.filter((step) => ids.has(step.id)).map((step) => step.id);
+}
+
+/**
+ * Deploy-gate steps that stay on this machine when the gate is offloaded: the deploy gate's own steps that declare no
+ * `outputs` (release plans, upload dry-runs, migration plans, bundle checks: they may read this host's credentials
+ * and state) and every step ordered after one of them. Builds (`outputs`, brought back) and the full gate's steps go
+ * to the job.
+ */
+export function deployHere(steps: ResolvedStep[]): string[] {
+  const ids = new Set(steps.filter((step) => step.from === "deploy" && !step.outputs?.length).map((step) => step.id));
   for (let grew = true; grew; ) {
     grew = false;
     for (const step of steps)
@@ -927,6 +1083,19 @@ export async function gate(ctx: Ctx): Promise<Result> {
     delete process.env.KIT_GATE_PREPARE_PINNED;
     const code = await installPinnedWorkspace(root, ctx.json);
     if (code !== 0) return fail("kit gate: frozen workspace install failed", code, { step: "workspace-install" });
+  } else if (
+    process.env.KIT_GATE_OFFLOADED !== "1" &&
+    process.env.KIT_GATE_SANDBOX !== "1" &&
+    !ctx.dryRun &&
+    ctx.args.flags.plan !== true
+  ) {
+    // steps that run here (all of them, or an offloaded gate's caller steps) use this machine's install
+    const stale = pinnedInstallStale(root);
+    if (stale) {
+      console.error(`kit gate: this checkout's install does not match its pin (${stale}): installing`);
+      const code = await installPinnedWorkspace(root, true);
+      if (code !== 0) return fail("kit gate: frozen workspace install failed", code, { step: "workspace-install" });
+    }
   }
   const manifest = loadManifest(root);
   const collected = await collectSteps(root, manifest, name);
@@ -965,6 +1134,10 @@ export async function gate(ctx: Ctx): Promise<Result> {
   // pushed it past 4096 B and only the next kit sync noticed (4502 B and 4376 B).
   const agents = agentsOverBudget(root);
   if (agents) throw new KitError(`gate ${name}: ${agents}`, EXIT.checks, { step: "agents-budget" });
+  // Every gate refuses a security.txt with a fixed Expires (a static file or a hard-coded date): it aged out or ran past
+  // RFC 9116's one year on several products while every test stayed green (app-security.md row 47).
+  const sectxt = fixedSecurityTxtMessage(fixedSecurityTxt(root));
+  if (sectxt) throw new KitError(`gate ${name}: ${sectxt}`, EXIT.checks, { step: "security-txt" });
   // Every gate but the pre-commit one refuses a bun.lock that no longer matches package.json: a frozen install (the
   // runner's warm step, a build-queue job, a deploy) fails on it, and a gate that installed without --frozen passed it.
   if (name !== "fast" && !process.env.KIT_GATE_OFFLOADED) {
@@ -1110,7 +1283,9 @@ export async function gate(ctx: Ctx): Promise<Result> {
   });
   // An offloaded gate: the job runs what this machine has not proven yet; the caller's own steps (build-queue
   // clients, cache hits, builds re-run for their outputs) that wait for no job step run beside it, the rest after it.
-  const caller = callerSteps(steps, host.caps, Boolean(remote));
+  const caller = [
+    ...new Set([...callerSteps(steps, host.caps, Boolean(remote)), ...(name === "deploy" ? deployHere(steps) : [])]),
+  ];
   const proven = useCache ? provenHere(steps, caller, keyOptions) : [];
   const leave = steps.filter((step) => caller.includes(step.id) || proven.includes(step.id)).map((step) => step.id);
   const jobSteps = steps.filter((step) => !leave.includes(step.id));
@@ -1130,6 +1305,14 @@ export async function gate(ctx: Ctx): Promise<Result> {
             }),
           ),
           ...(beside.length ? { alongside: () => runGate(gateOptions(onlySteps(steps, beside))) } : {}),
+          ...(name === "deploy"
+            ? {
+                backs: backRoots(
+                  root,
+                  jobSteps.flatMap((step) => step.outputs ?? []),
+                ),
+              }
+            : {}),
         });
   if (offloaded !== null && (typeof offloaded === "number" || "code" in offloaded)) {
     const code = typeof offloaded === "number" ? offloaded : offloaded.code;

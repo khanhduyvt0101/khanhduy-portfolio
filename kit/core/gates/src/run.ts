@@ -337,7 +337,9 @@ async function runStep(
   const started = performance.now();
   // Its own process group: a timeout must reach the whole tree. Killing only the shell left the remote client (and
   // its job) running, and the client kept the output pipe open, so the gate hung until the remote job ended.
-  const child = spawnShell(`${command} 2>&1`, {
+  // Capture the shell's stderr, not just the last command (`install && check 2>&1` loses install errors).
+  const child = spawnShell(command, {
+    captureStderr: true,
     cwd: join(root, step.cwd),
     // steps check the tree (its vendored Kit included), never under the dispatcher's pin of the runner's own code.
     // KIT_GATE_STEP: parallel steps of one tree share node_modules; a tool with an on-disk cache there keys it by step
@@ -368,13 +370,13 @@ async function runStep(
     );
   });
   const chunks: string[] = [];
-  const decoder = new TextDecoder();
   const onLine = remote || step.dispatch ? options.onRemoteLine : undefined;
   // Keep the live line buffer bounded even if a step writes a large blob without newlines.
   const maxLine = 4096;
-  let pending = "";
-  const drained = (async () => {
-    for await (const part of child.stdout) {
+  const drain = async (stream: ReadableStream<Uint8Array<ArrayBuffer>>) => {
+    const decoder = new TextDecoder();
+    let pending = "";
+    for await (const part of stream) {
       const text = decoder.decode(part, { stream: true });
       chunks.push(text);
       if (!onLine) continue;
@@ -386,7 +388,9 @@ async function runStep(
       }
       pending += last.slice(0, maxLine + 1 - pending.length);
     }
-  })().catch(() => {});
+    chunks.push(decoder.decode());
+  };
+  const drained = Promise.all([child.stdout, child.stderr].map((stream) => stream && drain(stream).catch(() => {})));
   let exitCode = await Promise.race([child.exited, stopped.then(() => null)]);
   // Timed out: the rest of the group (a remote client cancelling its job) gets the grace to end and close the pipe.
   if (timedOut) await Promise.race([drained, stopped]);

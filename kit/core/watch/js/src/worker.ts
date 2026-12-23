@@ -91,12 +91,19 @@ export class RequestWatch {
       anonId ? { props: { $anon_distinct_id: anonId } } : { name: "$set", props: { $lib: "watch-worker" } })
     this.client.enqueue(it)
   }
-  /** check-ins around fn (in_progress → ok/error + duration); the final one is flushed before this resolves */
+  /** check-ins around fn (in_progress → ok/error + duration); the final one is flushed before this resolves, with
+   * at least MONITOR_FLUSH_TIMEOUT: a cron run is a background invocation nobody waits on, and a request-sized 2 s
+   * budget dropped both check-ins whenever ingest answered slower (watch then reported the job as missed) */
   async withMonitor<T>(slug: string, fn: () => T | Promise<T>, schedule?: MonitorSchedule, o?: MonitorOptions): Promise<T> {
-    try { return await this.client.withMonitor(slug, fn, schedule, o) } finally { await this.flush().catch(() => false) }
+    try { return await this.client.withMonitor(slug, fn, schedule, o) } finally {
+      await this.flush(Math.max(this.opts.flushTimeout ?? 2000, MONITOR_FLUSH_TIMEOUT)).catch(() => false)
+    }
   }
   flush(timeout = this.opts.flushTimeout ?? 2000) { return this.client.flush(timeout) }
 }
+
+/** Least flush budget (ms) of a cron monitor's check-ins (RequestWatch.withMonitor). */
+export const MONITOR_FLUSH_TIMEOUT = 15_000
 
 const globalScope = new Scope()
 export const getGlobalScope = () => globalScope

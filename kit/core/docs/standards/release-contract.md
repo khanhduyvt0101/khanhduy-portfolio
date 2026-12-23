@@ -67,7 +67,7 @@ the owner saw "deploy failed" for problems no code change could fix.
    dirty checkout: locks are flocks or pid files taken over when their holder is gone or past its limit.
 6. **Heavy steps go through the host's resource gate.** Builds inside a release run through `heavy` /
    `run-heavy` on a shared host (the release passes `HEAVY` to `from-main-checkout.sh`); `kit gate deploy` is not
-   wrapped: it offloads itself (`deploy.md` rule 2). Builds started by a deploy or
+   wrapped: it offloads itself, its declared build outputs come back (`deploy.md` rule 2). Builds started by a deploy or
    release script stay on the host (their output is shipped from there) and wait for headroom before they start;
    everything else offloads to the build queue while the host is busy. Test timeouts are sized for a loaded machine
    (no 5 s defaults on subprocess-heavy suites), never raised to hide a real hang.
@@ -137,7 +137,8 @@ the owner saw "deploy failed" for problems no code change could fix.
    command touches `$KIT_READY` at that point; never down while building or waiting), one drop per change, no repeated
    restarts. `kit release run` enforces it: `release.rollbackCheck` (rollback tested) and `release.backup` (fresh
    backup / PITR point) before anything moves (failure = exit 4, nothing released); one tier A change at a time across
-   the fleet (`<state>/locks/_tier-a.pid`, busy = 75); an outside probe of `verify.url` every second during the
+   the fleet (`<state>/locks/_tier-a.pid`; `kit release run`: busy = 75; a runner release waits for it up to
+   `KIT_AUTOPILOT_RELEASE_WAIT_S`, its change is merged by then); an outside probe of `verify.url` every second during the
    command; a probe failing 30 s in a row stops the command and runs `release.rollback` once. Down > 60 s, a drop before
    ready, a second drop or an automatic rollback is an incident: the product is held (`kit release reconcile`, root
    fix before its next tier A change) and the report's `downtime` names it. Autopilot runner releases of a tier A

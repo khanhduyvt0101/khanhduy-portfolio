@@ -48,6 +48,14 @@ export interface RolloutOptions {
    * asked again, `pinnedAttempts` times at most, `pinnedRetryMs` apart; any other failure counts at once.
    */
   health: (version?: string) => Promise<{ ok: boolean; detail: string; otherVersion?: string }>;
+  /**
+   * Release smoke hook "credential check": can the new version use its paid provider credentials (AI model, data API)?
+   * Asked once, pinned, when the version first answers healthy at the first stage (with `stages: [100]` before
+   * `promoted`); a no rolls back. Point it at a product URL that asks the provider something free (README "Credential
+   * check"), e.g. `(version) => checkHealth(`${api}/healthz?credentials=1`, { version, worker, release })`. Health
+   * itself stays cheap: uptime probes ask it every minute.
+   */
+  credentials?: (version?: string) => Promise<{ ok: boolean; detail: string; otherVersion?: string }>;
   /** Error events for the release since `sinceMs`; omitted = decide on health alone. */
   errors?: (sinceMs: number) => Promise<ErrorCheck>;
   maxErrors?: number;
@@ -189,6 +197,23 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
     }
   };
 
+  // A blip (timeout, 5xx) is asked again twice; a wrong key gives the same answer each time.
+  const credentialProblem = async (monitor: ReturnType<typeof monitoring>, version?: string) => {
+    const check = options.credentials;
+    if (!check) return undefined;
+    let answer = { ok: false, detail: "not asked" } as Awaited<ReturnType<typeof check>>;
+    for (let attempt = 1, others = 0; attempt <= 3; attempt++) {
+      if (attempt > 1 || others) await monitor.pause(options.pinnedRetryMs ?? 1500);
+      answer = await monitor.check(() => check(version));
+      if (answer.ok) {
+        log(`  ${name}: provider credentials work (${answer.detail})`);
+        return undefined;
+      }
+      if (answer.otherVersion && ++others < pinnedAttempts) attempt--;
+    }
+    return `credential check failed: ${answer.detail}`;
+  };
+
   const incumbent = await driver.current();
   if (!incumbent) {
     if (!driver.deployAll)
@@ -196,13 +221,17 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
     log(`> ${name}: first deploy, all traffic at once`);
     await driver.deployAll();
     if (options.dryRun) return { outcome: "deployed", reached: [100], detail: "dry run" };
-    const health = await waitHealthy(startMonitoring(), undefined).catch((error) => ({
+    const monitor = startMonitoring();
+    const health = await waitHealthy(monitor, undefined).catch((error) => ({
       ok: false,
       detail: String(error),
     }));
-    return health.ok
-      ? { outcome: "deployed", reached: [100], detail: health.detail }
-      : { outcome: "failed", reached: [100], detail: `unhealthy after first deploy: ${health.detail}` };
+    if (!health.ok)
+      return { outcome: "failed", reached: [100], detail: `unhealthy after first deploy: ${health.detail}` };
+    const problem = await credentialProblem(monitor).catch((error) => `credential check threw: ${String(error)}`);
+    return problem
+      ? { outcome: "failed", reached: [100], detail: `after first deploy: ${problem}` }
+      : { outcome: "deployed", reached: [100], detail: health.detail };
   }
 
   if (options.budget && !options.dryRun && budgetLeft(options.budget) <= 0)
@@ -310,6 +339,10 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
       if (!monitor) throw new Error("missing monitoring deadline");
       const first = await waitHealthy(monitor, next);
       if (!first.ok) return back(`new version never answered healthy: ${first.detail}`);
+      if (percentage === stages[0]) {
+        const problem = await credentialProblem(monitor, next);
+        if (problem) return back(problem);
+      }
       let warned = false;
       do {
         const remaining = started + observeMs - now();
@@ -324,6 +357,13 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
         if (errors?.checked && errors.errors > maxErrors)
           return back(`${errors.errors} error events for ${release} (limit ${maxErrors})`);
       } while (now() - started < observeMs);
+    }
+    if (!options.dryRun && monitor && stages.length === 1 && options.credentials) {
+      const healthy = await waitHealthy(monitor, undefined);
+      const problem = healthy.ok
+        ? await credentialProblem(monitor)
+        : `new version never answered healthy: ${healthy.detail}`;
+      if (problem) return back(problem);
     }
     if (!options.dryRun && monitor && options.promoted) {
       const promoted = options.promoted;

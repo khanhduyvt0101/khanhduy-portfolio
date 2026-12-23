@@ -12,7 +12,16 @@
 // own repository (never running git in this copy) and trusts nothing else written here.
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Socket } from "bun";
 
@@ -104,13 +113,45 @@ export function preflight(env: Record<string, string | undefined>, writable = fa
       // read-only: as it should be
     }
   }
-  try {
-    const nets = readdirSync("/sys/class/net").sort();
-    if (nets.join(",") !== "lo") return `network devices besides lo: ${nets.join(",")}`;
-  } catch {
-    return "cannot list network devices (/sys/class/net)";
+  const nets = netDevices();
+  if (nets === null) return "cannot list network devices (/sys/class/net, /proc/net/dev)";
+  if (nets.join(",") !== "lo") return `network devices besides lo: ${nets.join(",")}`;
+  // no capability left (the local box: an empty bounding set; a build-queue box: setpriv dropped them all)
+  const eff = /^CapEff:\s*([0-9a-f]+)$/m.exec(readText("/proc/self/status"))?.[1];
+  if (eff !== undefined && /[^0]/.test(eff)) return `capabilities left: ${eff}`;
+  // a build-queue box (`remote-job.ts`): its seccomp filter refuses new user namespaces (RestrictNamespaces locally)
+  if (env.KIT_BOX_REMOTE === "1") {
+    if (eff === undefined) return "cannot read the capabilities (/proc/self/status)";
+    const u = spawnSync("unshare", ["-r", "true"], { stdio: "ignore", timeout: 10_000 });
+    if (u.status === 0) return "a new user namespace could be made";
   }
   return "";
+}
+
+/** The box's network devices: /sys/class/net, else /proc/net/dev (a box without /sys); null = neither readable. */
+function netDevices(): string[] | null {
+  try {
+    return readdirSync("/sys/class/net").sort();
+  } catch {}
+  try {
+    return readText("/proc/net/dev", true)
+      .split("\n")
+      .slice(2)
+      .map((l) => l.split(":")[0]?.trim() ?? "")
+      .filter(Boolean)
+      .sort();
+  } catch {
+    return null;
+  }
+}
+
+function readText(path: string, strict = false): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (e) {
+    if (strict) throw e;
+    return "";
+  }
 }
 
 export interface Post {
@@ -121,6 +162,9 @@ export interface Post {
   /** commit what the command left: `all` = every change (a session), `tracked` = changed tracked files (a gate) */
   commit?: { what: "all" | "tracked"; message: string };
 }
+
+/** Written into the post folder right before the phase command starts (the box held: preflight passed). */
+export const STARTED = ".started";
 
 /** Exit code of a box whose postlude failed (its work could not leave the box). */
 export const POST_FAILED = 75;
@@ -195,6 +239,12 @@ if (import.meta.main) {
   }
   for (const [port = "", sock = ""] of maps) bridge(Number(port), sock);
   const { KIT_BOX_CANARIES: _, ...env } = process.env;
+  // the box held and the command starts now: a build-queue wrapper tells a launcher failure (no marker) from the
+  // command's own exit code by this file (`remote-job.ts`)
+  if (post) {
+    mkdirSync(post.out, { recursive: true });
+    writeFileSync(join(post.out, STARTED), "");
+  }
   // Codex refuses a CODEX_HOME that does not exist (the box's /tmp starts empty)
   if (env.CODEX_HOME) mkdirSync(env.CODEX_HOME, { recursive: true, mode: 0o700 });
   const p = Bun.spawn(["/bin/sh", "-c", command], { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });

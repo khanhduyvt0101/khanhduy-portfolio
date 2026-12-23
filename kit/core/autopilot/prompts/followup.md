@@ -48,5 +48,9 @@ nobody has to; the owner hears only about money, identity, legal, destructive or
    it cannot, or it asks for Touch ID or a passkey: then it is an `owner-fyi:` line (say what you tried).
 5. Write `.autopilot/result.json`:
    `{"summary": "...", "action": "<money decision, or what you could not do, or empty>", "done": ["<task run id>", ...],
-   "rerun": ["<job id>", ...]}`. `done` lists every task you settled; a task you did not settle comes back to the
+   "rerun": ["<job id>", ...], "waits": [{"issue": "<ISSUE-ID>", "until": "<ISO time>", "note": "<what to check>"}]}`.
+   `waits`: an open issue that nothing you can do now takes further, because the proof comes at a known time (the
+   user's next start, a vendor's date): the check to make then, at most 14 days ahead. It stays open with its date and
+   comes back when that is over; leave it out of `action` and count its task as done. Never for work you could do now,
+   and never a second time for the same reason. `done` lists every task you settled; a task you did not settle comes back to the
    job list as a failure of that job with your `action` as the reason, so say plainly what blocks it.

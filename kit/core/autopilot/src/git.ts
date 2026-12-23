@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { clearPinnedBunCopies } from "../../cli/src/pinned-bun-install.ts";
 import { productEnv } from "../../gates/src/pin.ts";
 import { parseFixes } from "./issues.ts";
 import { ownFolder, ownWrite } from "./trust/own-fs.ts";
@@ -37,8 +38,11 @@ async function out(
  */
 export async function push(exec: Exec, args: string[], cwd: string, timeoutS = 300, retries = 1): Promise<void> {
   for (let attempt = 0; ; attempt++) {
-    // the push runs the product's pre-push hook (its vendored Kit gate): never with the dispatch pin (pin.ts productEnv)
-    const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS, env: productEnv({}) });
+    // the push runs the product's pre-push hook (its vendored Kit gate): never with the dispatch pin (pin.ts productEnv);
+    // that fast gate is a pre-check of a tree the runner's complete gate judged already (or a job without a gate), so
+    // it is not held to cover the change (trust/env.ts gateCompleteness)
+    const env = productEnv({ KIT_GATE_REQUIRE_COMPLETE: "0" });
+    const r = await exec(["git", "push", "--porcelain", ...args], { cwd, timeoutS, env });
     if (r.code === 0) return;
     const all = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trimEnd());
     const why = all.filter((l) => /^(!|\s*!\s|remote: )/.test(l) && !/^remote:\s*$/.test(l)).map((l) => l.trim());
@@ -240,7 +244,7 @@ export async function addWorktree(
   };
   try {
     if (s.warmCommand) {
-      const r = await exec(shell(s.warmCommand), { cwd: dir, env: productEnv({}), timeoutS: 1800 });
+      const r = await warmTree(s, exec, dir);
       if (r.code !== 0) throw new Error(`warm command failed (exit ${r.code}): ${r.stderr.trim().slice(-300)}`);
     }
     await tree.handOver();
@@ -250,6 +254,25 @@ export async function addWorktree(
   }
   return tree;
 }
+
+/**
+ * The product's warm command (its dependency install) in a tree. Copies of pinned `@kit/*` packages are dropped first:
+ * Bun recopies them in place without truncating, so a tree whose `.kit/pin` moved got corrupt files
+ * (`clearPinnedBunCopies`).
+ */
+export function warmTree(s: Settings, exec: Exec, dir: string) {
+  clearPinnedBunCopies(dir);
+  return exec(shell(sharedUmask(s.warmCommand)), { cwd: dir, env: productEnv({}), timeoutS: 1800 });
+}
+
+/**
+ * A dependency install under umask 022 whatever the runner's (UMask=0077 units). Bun hard-links its cache into every
+ * tree and chmods each bin target to `0777 & ~umask` on install: under 077 it closed vitest.mjs, tsc, ... to 0700 in
+ * the host's cache and in every other tree linked to it, so a sandbox gate of another run (its own uid) failed with
+ * "Permission denied" and called the base red. Nothing secret is installed; the tree's own folder stays private.
+ */
+export const sharedUmask = (command: string): string =>
+  process.platform === "win32" ? command : `umask 022 && ${command}`;
 
 export interface Work {
   commits: number;

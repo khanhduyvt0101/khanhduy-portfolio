@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitEnv } from "./src/git-env.ts";
@@ -14,6 +14,34 @@ import {
   unproven,
   verdict,
 } from "./src/index.ts";
+
+test("a failed first command in a chain keeps its stderr in the gate verdict and log", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-gates-"));
+  try {
+    writeFileSync(
+      join(root, "install.ts"),
+      'console.log("installer banner"); console.error("install diagnostic"); process.exit(3);',
+    );
+    const outcome = await runGate({
+      root,
+      gate: "full",
+      steps: [{ id: "install", run: "bun install.ts && echo should-not-run", cwd: ".", from: "full" }],
+      files: [],
+      changed: null,
+      useCache: false,
+      jobs: 1,
+      hosts: null,
+    });
+    const result = outcome.results[0]!;
+    expect(result.reason).toBe("exit 3");
+    expect(result.tail).toContain("installer banner");
+    expect(result.tail).toContain("install diagnostic");
+    expect(result.tail).not.toContain("should-not-run");
+    expect(readFileSync(join(root, result.log!), "utf8")).toContain("install diagnostic");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("gates contract: pass is cached by input content, failure is trimmed", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-gates-"));

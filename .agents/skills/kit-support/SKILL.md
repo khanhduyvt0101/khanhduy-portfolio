@@ -57,8 +57,8 @@ a person.
 | praise, spam, noise | Close; no reply to spam |
 | money, refund, legal, deletion | Prepare the reply, change nothing, ask the owner one yes/no with an expiry (`support.md` rule 4). A user's own purchase in live chat: the responder's self-service checks it itself (`support.md` rule 14) |
 
-Replies go out through the feedback service's reply operation, which mails the user on the thread (or reaches
-the app's in-app status) and keeps the conversation in one place. Never reply from the company mailbox or a
+Replies go out through the feedback service's reply operation: it mails the user on the thread (or the in-app
+status), keeps the conversation in one place, and `feedbackctl sent-copy` puts each sent mail in the mailbox's Sent. Never reply from the company mailbox or a
 personal account. A user on the do-not-contact list gets nothing.
 
 ## 4b. Live chat
@@ -107,7 +107,7 @@ bump of `image.rev`, then install. A fix to desk code goes to the kit (`kit-cont
 
 6. Company mailbox: `references/company-mailbox.md`
 
-7. Live chat on the website: `references/website-chat.md`
+7. Live chat on the website, and the product's Discord support server: `references/website-chat.md`
 
 ## 8. A problem with the kit itself
 

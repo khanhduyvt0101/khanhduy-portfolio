@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveJob } from "./src/config.ts";
+import { lastEffects, logRefused, tallyEffects } from "./src/effect-counts.ts";
 import { carryOut, checkRequests, effectsPromptLines } from "./src/effects.ts";
 import { realExec } from "./src/util.ts";
 
@@ -131,7 +132,98 @@ describe("typed effects", () => {
   test("the session is told the ops and their fields", () => {
     const text = effectsPromptLines(job());
     expect(text).toContain(".autopilot/effects.json");
-    expect(text).toContain("outreach (max 1): to* (mail address, max 200), subject* (one line, max 80)");
+    expect(text).toContain(
+      "outreach (max 1): to* (mail address, max 200, only *.example, example.org), subject* (one line, max 80)",
+    );
     expect(effectsPromptLines(resolveJob({ id: "g", kind: "growth" }))).toBe("");
+    // a session that is not told a field's allowed values guesses them, and every request is refused
+    expect(text).toContain("slug (one line, max 40, must match [a-z0-9-]+)");
+    expect(text).toContain("link (https URL, max 200, only *.acme.test)");
+  });
+
+  // five targets with a value outside the field's pattern, so the five sends had no record: 0 went out, run said ok
+  const ledgerJob = (state: string, sent: string) => {
+    const tool = `bun "${join(import.meta.dir, "scripts", "effect.ts")}" ledger`;
+    const file = join(state, "targets.jsonl");
+    return resolveJob({
+      id: "growth",
+      kind: "growth",
+      effects: {
+        target: {
+          run: `${tool} append --file "${file}" --key id --state status --transitions ">queued"`,
+          max: 5,
+          key: ["id", "status"],
+          args: {
+            id: { max: 40, required: true },
+            kind: { max: 20, pattern: "shop|studio" },
+            email: { max: 80, email: true },
+            status: { max: 10, required: true },
+          },
+        },
+        outreach: {
+          run: `${tool} guard --file "${file}" --key id --match to=email --state status --in queued -- ${sent}`,
+          max: 5,
+          perDay: 10,
+          key: ["id"],
+          args: { id: { max: 40, required: true }, subject: { max: 80, required: true } },
+        },
+      },
+    });
+  };
+  const five = (kind: string) => {
+    const ids = [1, 2, 3, 4, 5].map((n) => `shop-${n}`);
+    return [
+      ...ids.map((id) => ({ op: "target", args: { id, kind, email: `hi@${id}.example`, status: "queued" } })),
+      ...ids.map((id) => ({ op: "outreach", args: { id, subject: "Hello" } })),
+    ];
+  };
+
+  test("refused requests are counted and logged as refused; one refused before its program ran may be asked again", async () => {
+    const state = temp();
+    const j = ledgerJob(state, "cat");
+    const c = { stateDir: state, product: "acme", runId: "r1", merged: false, exec: realExec, env: {} };
+    const go = async (raw: unknown, runId: string) => {
+      const checked = checkRequests(raw, j, { canaries: [] });
+      logRefused(checked.refused, j, { ...c, runId });
+      const lines = [
+        ...checked.refused.map((r) => `[effects] decision deny: ${r}`),
+        ...(await carryOut(checked.ok, j, { ...c, runId })),
+      ];
+      return tallyEffects(raw, j, lines);
+    };
+    const bad = await go(five("Shop owner"), "r1");
+    expect(bad.none).toEqual(["target", "outreach"]);
+    expect(bad.text).toBe("target 0 of 5 done (kind does not match its pattern), outreach 0 of 5 done");
+    expect(lastEffects(state, "acme", "growth")).toMatch(/^\d{4}-\d\d-\d\d: target 0 of 5 done, outreach 0 of 5 done$/);
+    // the same five again, now with an allowed value: nothing left the first time, so their ids are not used up
+    const good = await go(five("shop"), "r2");
+    expect(good).toEqual({ none: [], refused: 0, text: "target 5 of 5 done, outreach 5 of 5 done" });
+    expect(effectsPromptLines(j, lastEffects(state, "acme", "growth"))).toContain("outreach 5 of 5 done");
+    // done once is done: the same request is never repeated
+    expect((await go(five("shop"), "r3")).none).toEqual(["target", "outreach"]);
+  });
+
+  test("a send whose program failed stays claimed, whatever exit code the program used", async () => {
+    const state = temp();
+    const exit77 = join(state, "exit77.ts");
+    writeFileSync(exit77, "process.exit(77)");
+    const j = ledgerJob(state, `bun "${exit77}"`);
+    const c = { stateDir: state, product: "acme", runId: "r1", merged: false, exec: realExec, env: {} };
+    const [target, , , , , outreach] = five("shop");
+    if (!target || !outreach) throw new Error("fixture");
+    expect((await carryOut([target, outreach], j, c))[1]).toContain("command exit 1");
+    expect((await carryOut([outreach], j, { ...c, runId: "r2" }))[0]).toMatch(/before/);
+  });
+
+  test("a file that is no request list counts as asked and not done; an empty list asked for nothing", () => {
+    const deny = (raw: unknown) =>
+      tallyEffects(
+        raw,
+        job(),
+        checkRequests(raw, job(), { canaries: [] }).refused.map((r) => `[effects] decision deny: ${r}`),
+      );
+    expect(deny({ invalid: "not JSON" }).none).toEqual(["requests"]);
+    expect(deny([{ op: "nope", args: {} }]).none).toEqual(["undeclared op"]);
+    expect(deny([])).toEqual({ none: [], refused: 0, text: "" });
   });
 });

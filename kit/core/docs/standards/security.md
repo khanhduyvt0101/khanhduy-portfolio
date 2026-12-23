@@ -70,7 +70,12 @@ prompt injection, and a determined attacker gets past every published one.
    Operator changes matching `autopilot.review.paths` use the same second-check command or sandbox reviewer.
    With neither available, the summary flags the unreviewed files unless `review.required` holds the PR
    (defaults to host `KIT_REVIEW_REQUIRED` set to `1` or `true`, otherwise false). For every profile,
-   `autopilot.review.pricing` requires owner review and merge. Each glob list replaces its defaults in
+   `autopilot.review.pricing` requires owner review and merge (a test file, by its name, never does: it ships no price).
+   The one exception is an edit the runner itself proves harmless from the git blobs (`src/pricing-change.ts`), never
+   from what the run says: in a script module, comments, blank lines and one empty route loader in the import block, and
+   heading levels, while no other file of the change edits a money word or a number. It then takes the usual checks
+   and gate. Any other edit, and anything unreadable, waits for the owner.
+   Each glob list replaces its defaults in
    `host/autopilot/src/review-paths.ts`.
    Why: injected text must not reach CI, hooks, deploy, secrets, dependencies, agent instructions or auth code, and a
    merged change runs at every later gate and release with the runner's credentials.
@@ -165,7 +170,20 @@ prompt injection, and a determined attacker gets past every published one.
 13. Every `contained` run (fail closed; the one lever is below) runs everything that
     executes what its session wrote in the OS sandbox of rule 10, one fresh unit per phase: the session and each fix
     round (the enforcing host, model through the relay), the gate (`kit gate` in the box: no network, so no build
-    queue; the base's own `kit/` bound over the copy; the verdict for that commit only), a rebase onto a moved base.
+    queue from inside it; the base's own `kit/` bound over the copy; the verdict for that commit only), a rebase onto
+    a moved base. The host setting `KIT_SANDBOX_GATE_REMOTE` (`*` or product ids) runs a product's gate phases as an
+    isolated build-queue job instead (`sandbox/remote.ts`, `remote-job.ts` from the pinned revision): a Linux host
+    that starts one VM per job and runs jobs asking the `root` cap as that VM's root; the base's dependencies installed in a
+    separate checkout of the base commit; the gate in bwrap without a user namespace (fresh /proc; new pid, net with
+    only `lo`, ipc, uts and cgroup namespaces; empty root, system dirs read-only; seccomp refusing new user
+    namespaces) dropped by setpriv to an unprivileged uid with no capability; only the bundle, the output and a result
+    file naming this phase come back, imported as below. No verdict from the queue = the local box with the time
+    left, or the run parks; never a guess. Not for an unpinned runner, nor for a box binding host toolchains
+    (`KIT_SANDBOX_BINDS`/`ENV`) unless the host names their build-queue replacement: `KIT_SANDBOX_REMOTE_CAPS`
+    (queue capabilities, e.g. the build host's browser under /usr), `KIT_SANDBOX_REMOTE_SETUP` (one command run before
+    the gate outside the box, in the base's dependency checkout as the install user, writing to `$KIT_BOX_TOOLS`,
+    which the box then sees read-only) and `KIT_SANDBOX_REMOTE_ENV` (as KIT_SANDBOX_ENV, values under that folder or
+    /usr); a bad entry keeps the gate local.
     Only a session or fix round gets the model relay: its socket and its env (`KIT_MODEL_*`, `ANTHROPIC_*`/`OPENAI_*`
     URLs and placeholder keys, the relay file's own names); a gate or rebase gets neither, so the tree's code there
     reaches no model and its tests never aim at one.
@@ -227,8 +245,11 @@ prompt injection, and a determined attacker gets past every published one.
     environment out; boxing the session alone did not help while the gate ran the same tree as root.
     Limit: the gate's verdict still comes from the change's own tests (rule 4 is the merge guard); the model relay
     removes the provider's server-side tools, but the model API itself stays reachable.
+    A unit or script a product writes itself that starts runs (`main.ts run|retry|trigger|listen`) sets
+    `KIT_ENV_FILES` to the env files it loads, its own file last, and `KIT_AUTOPILOT_ENV`, as the host shims do;
+    without it the lever is never read and every job of it runs boxed.
     Check: `host/autopilot/contained.test.ts`, `host/autopilot/contract.test.ts` "a contained run of a boxed kind",
-    "the lever KIT_CONTAINED_UNBOXED",
+    "the lever KIT_CONTAINED_UNBOXED", `kit doctor` findings `autopilot-env-files` (error), `autopilot-env-production`,
     `test/redteam` (every coding case runs in the box on a root host).
 
 14. A run of operator or internal trust never reads outsiders' text in its briefing. Every `kit context` provider names
@@ -239,11 +260,13 @@ prompt injection, and a determined attacker gets past every published one.
     provider (`commits`, not `repo`: agents fed by outsiders' text write them). A failed `kit context` gives such a
     run no output tail. Untrusted runs get the whole briefing (they are contained). The same run's prompt gets no ask
     an untrusted run of its job wrote, a claimed issue by id only (no title), and a red-base diagnosis names what
-    landed by PR number or short hash, never by subject.
+    landed by PR number or short hash, never by subject. A bug run's Watch issue views (stack, events) go only to
+    untrusted runs: the last part of the prompt, every line quoted (`> `), closed by a runner end line; the box's
+    `watch` stand-in prints only those sections. A trusted bug run is told the text is withheld.
     Why: feedback previews and Watch issue titles (anyone with the public ingest key writes them) reached release,
     security and follow-up sessions, which run with the operator profile.
     Limit: an operator session can still fetch that text with its own tools; its prompt never tells it to.
-    Check: `host/autopilot/briefing-trust.test.ts`.
+    Check: `host/autopilot/briefing-trust.test.ts`, `host/autopilot/sandbox.test.ts` (watch in the box).
 
 15. A boxed session reaches the public web only through the runner's egress endpoint
     (`host/autopilot/src/sandbox/egress.ts`), and only when its job lists host names: `sandbox.hosts` in
@@ -381,11 +404,15 @@ prompt injection, and a determined attacker gets past every published one.
     `multiline`, sizes and shapes, no runner secret value or credential shape, and the canary scan over every decoded
     string (a canary = nothing carried out and an attack report). Requests run only for a run that ended ok and was
     not held (`when: merged`: only when its change merged), once per `key` ever (a claim file written before the
-    command; a failed or in-doubt request is never repeated), at most `perDay` attempts per job, op and UTC day (each attempt is logged before its command runs; a log that
+    command; a failed or in-doubt request is never repeated; only a command that exits 77, "refused before anything was
+    handed on" as `ledger guard` does before it starts its program, frees the key), at most `perDay` attempts per job, op and UTC day (each attempt is logged before its command runs; a log that
     cannot be read or counted refuses). The command
     gets the args as JSON on stdin (never in its command line), the runner's environment, an empty folder as cwd,
     120 s (all effects of a run 600 s). Every outcome is a run-file line (`[effects] <op> ok <ref>` or `decision deny: <reason>`) and a line in
-    `<stateDir>/effects/<product>.jsonl`. Domain rules (daily caps, opt-outs, wording) stay in the operator's
+    `<stateDir>/effects/<product>.jsonl`, refusals before the command included. A request is not a result: the runner
+    counts what was carried out per op; any refusal puts that count in front of the run's summary (`effects: outreach 2 of 4
+    done`), an op with none carried out ends the run `failed` / `effects_refused` (its merge or release stands), and the
+    job's next session is told the last count. The prompt names each field's pattern and allowed domains. Domain rules (daily caps, opt-outs, wording) stay in the operator's
     command. An effect command is never an agent with tools: a generator that runs one (an image tool driving a
     coding CLI) is not an effect. The Kit's operator side is `host/autopilot/scripts/effect.ts` (run from the main
     checkout, `$KIT_REPO_DIR`, never the run's tree): `mail` sends one plain-text mail under an operator policy file

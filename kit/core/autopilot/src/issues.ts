@@ -1,5 +1,6 @@
 import type { Ledger } from "./ledger.ts";
 import type { Settings } from "./types.ts";
+import { scrub } from "./util.ts";
 
 /**
  * The runner is the only writer of watch issue state. Agents write `Fixes: <ISSUE-ID>` in commits; the runner
@@ -34,6 +35,8 @@ export interface WatchClient {
   release(actor: string, issue: string, note: string): Promise<boolean>;
   /** Resolve without a fix (`PATCH /v1/issues/:id`, as `watch resolve ID --note`); watch reopens it on recurrence. */
   resolve(issue: string, note: string): Promise<{ status: number; body: string }>;
+  /** The issue's agent view as markdown (`GET /v1/issues/:id/agent?format=md`, as `watch issue ID --agent`). */
+  agent?(issue: string): Promise<{ status: number; body: string }>;
 }
 
 export function watchClient(s: Settings, env: Record<string, string | undefined> = process.env): WatchClient | null {
@@ -80,7 +83,103 @@ export function watchClient(s: Settings, env: Record<string, string | undefined>
       return r.status >= 200 && r.status < 300;
     },
     resolve: (issue, note) => call(`/v1/issues/${encodeURIComponent(issue)}`, { status: "resolved", note }, "PATCH"),
+    async agent(issue) {
+      const res = await fetch(`${base}/v1/issues/${encodeURIComponent(issue)}/agent?format=md`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      return { status: res.status, body: await res.text() };
+    },
   };
+}
+
+/** Issues whose agent view a bug run gets in its prompt, and the size of each (the stack is near the top). */
+export const ISSUE_DETAIL_MAX = 3;
+export const ISSUE_DETAIL_CHARS = 6_000;
+/**
+ * Correlated issues (a view's `## Correlated errors` table: the API's database error behind a page 500) whose own
+ * view the runner adds after the asked ones, and the size of each: the box cannot read them itself.
+ */
+export const CORRELATED_DETAIL_MAX = 2;
+export const CORRELATED_DETAIL_CHARS = 3_000;
+const ISSUE_ID = /^[A-Z][A-Z0-9]*-\d+$/;
+
+/** Issue ids of a view's `## Correlated errors` table (Watch agent markdown), strongest first. */
+export function correlatedIds(view: string): string[] {
+  const at = view.search(/^## Correlated errors/m);
+  if (at < 0) return [];
+  const rest = view.slice(at);
+  const end = rest.slice(3).search(/^## /m);
+  const table = end < 0 ? rest : rest.slice(0, end + 3);
+  return [...table.matchAll(/^\| ([A-Z][A-Z0-9]*-\d+) \|/gm)].map((m) => m[1] as string);
+}
+
+/**
+ * The `## Watch issue <ID>` sections of a bug run's prompt: each issue's agent view (failing request, correlated
+ * errors, stack, latest event, suspect commits) read by the runner before the session, then the views of the issues
+ * Watch correlated with them (same trace or same moment, e.g. the server error behind a page error). A boxed session
+ * has no network, so it cannot read Watch itself; its `watch issue <ID>` prints the matching section from the prompt
+ * file (box.ts `watchShim`). The text is public-ingest data: a run of operator/internal trust gets none (security.md
+ * rule 14), like the claimed title.
+ */
+export async function issueDetails(
+  watch: Pick<WatchClient, "agent"> | null,
+  ids: string[],
+  trusted: boolean,
+  env: Record<string, string | undefined> = process.env,
+): Promise<string> {
+  const pick = [...new Set(ids.map((id) => id.toUpperCase()))]
+    .filter((id) => ISSUE_ID.test(id))
+    .slice(0, ISSUE_DETAIL_MAX);
+  if (!pick.length || trusted) return "";
+  const read = async (id: string) => {
+    try {
+      if (!watch?.agent) return "(issue detail unavailable: no watch client on this runner)";
+      const r = await watch.agent(id);
+      return r.status >= 200 && r.status < 300
+        ? r.body.trim()
+        : `(issue detail unavailable: watch answered HTTP ${r.status})`;
+    } catch {
+      return "(issue detail unavailable: watch did not answer)";
+    }
+  };
+  // at once (each read has its own 15 s timeout): optional data never eats the session's time
+  const views = await Promise.all(pick.map(read));
+  const extra: { id: string; of: string }[] = [];
+  // same project only (Watch correlates within one project; a foreign id in the text is not followed)
+  const project = (id: string) => id.slice(0, id.lastIndexOf("-"));
+  for (const [n, view] of views.entries())
+    for (const id of correlatedIds(view))
+      if (
+        extra.length < CORRELATED_DETAIL_MAX &&
+        project(id) === project(pick[n] as string) &&
+        !pick.includes(id) &&
+        !extra.some((x) => x.id === id)
+      )
+        extra.push({ id, of: pick[n] as string });
+  const extraViews = await Promise.all(extra.map((x) => read(x.id)));
+  const section = (id: string, view: string, max: number, note = "") => {
+    // crash messages may hold a logged credential: the runner's redaction first
+    let text = scrub(view, env).replace(/\r\n?|[\u2028\u2029]/g, "\n");
+    const cut = text.length > max;
+    if (cut) text = text.slice(0, max);
+    // every line of the view is quoted: no heading, setext line or code fence of it starts at column 0, so it can
+    // neither end this section (`watch issue` stops at the next `## `) nor pose as a runner section; an unclosed
+    // fence ends with the quote. The cut line and the note are the runner's, outside the quote.
+    text = text.replace(/^/gm, "> ");
+    return `## Watch issue ${id}\n\n${note ? `${note}\n\n` : ""}${text}${cut ? `\n\n(cut at ${max} chars)` : ""}`;
+  };
+  return [
+    ...pick.map((id, n) => section(id, views[n] ?? "", ISSUE_DETAIL_CHARS)),
+    ...extra.map((x, n) =>
+      section(
+        x.id,
+        extraViews[n] ?? "",
+        CORRELATED_DETAIL_CHARS,
+        `(correlated with ${x.of}: listed in its Correlated errors table, read by the runner for this run)`,
+      ),
+    ),
+  ].join("\n\n");
 }
 
 /**
@@ -125,6 +224,8 @@ export function queueTransition(
     commit?: string | null;
     release?: string | null;
     note?: string;
+    /** `blocked`: when its dated check is due (ISO); Watch, the hub and the fix loop leave it alone until then. */
+    eta?: string;
     force?: boolean;
   } = {},
 ): void {

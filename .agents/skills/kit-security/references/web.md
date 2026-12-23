@@ -42,3 +42,7 @@
 ## security.txt (row 47)
 - One kit value (`security.txt` contact, policy URL) renders `/.well-known/security.txt` with `Expires` under a year.
   Turn it on only after a test mail to the contact reached the support desk.
+- Render it per request (the pack route `website/app/routes/security-txt.ts`, `Expires` 300 days ahead). Never a
+  static `public/.well-known/security.txt` or a hard-coded date: it ages out unnoticed. Every gate refuses one (step
+  `security-txt`), `kit doctor` reports `security-txt-fixed-expires`. A site without SSR serves it from its Worker or a
+  Pages Function (`functions/.well-known/security.txt.ts`).

@@ -54,7 +54,9 @@ Do ONE task that most improves how searchers find the product's site, then stop.
    draft (does the title match the query's intent, does the first screen answer it, unsourced claims, missing
    internal links), apply what holds after you checked it, and rate the call. Markup and links: one JSON-LD graph
    (`kit/core/site` `articleGraphLd`, author = the person's author page), sitemap `lastmod` = the Updated date, no
-   `utm_*` on own-site links. When the briefing lists `site-health` lines for a page you touched (`meta`,
+   `utm_*` on own-site links. Count before you commit: title at most 60 characters, meta description 50-155,
+   every alt (cover alt too: listing cards show it on other pages) at most 125; the daily search-health check reads
+   every page of the sitemap. When the briefing lists `site-health` lines for a page you touched (`meta`,
    `headings`, `images`, `client-nav`), fix them in this run.
 5. Commit as `content: <slug>` (new or rewritten page), `content: merge <slug>` or `content: remove <slug>`.
    In `.autopilot/result.json` `summary` name the task, the page and the number that chose it ("CTR 0.4% on

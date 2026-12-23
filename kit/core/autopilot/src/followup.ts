@@ -224,12 +224,40 @@ export const HANDOFF_LIMIT = 2;
 const HANDOFF_WINDOW = 3 * DAY;
 
 /**
+ * An ask the hub's self-heal sent (`hub-heal:<job>`): the red item it is about stays on the hub by itself, says its
+ * fixer ended without clearing it and gets the next fixer. Its leftover is never a second failure on the same page.
+ */
+const fromHubHeal = (r: RunRecord | null) => !!r && r.kind === "adhoc" && /\bhub-heal:[A-Za-z0-9_-]+/.test(r.action);
+
+/**
+ * Issues the follow-up session cannot take further before a known time (result.json `waits`): each is `blocked` with
+ * that time (`eta`) and the reason in Watch, under the job that took it (its newest run naming the issue), so the hub
+ * shows the wait with its date and the fix loop leaves it alone until then. Only issues of this product.
+ */
+export function bookChecks(ledger: Ledger, s: Settings, rec: RunRecord, now = Date.now()): void {
+  const waits = (rec.followup?.waits ?? []).filter(
+    (w) => w.issue.slice(0, w.issue.lastIndexOf("-")) === s.watch.project.toUpperCase(),
+  );
+  if (!waits.length) return;
+  const runs = ledger.listRuns(now - 30 * DAY, 3000, s.product); // newest first
+  for (const w of waits) {
+    const took = runs.find((r) => !synthetic(r) && r.kind !== "followup" && r.issues.includes(w.issue));
+    queueTransition(ledger, s, { run_id: rec.run_id, job: took?.job ?? rec.job }, w.issue, "blocked", {
+      note: `waits for a check at ${w.until}: ${w.note}`,
+      eta: w.until,
+      ...(took ? {} : { force: true }),
+    });
+  }
+}
+
+/**
  * The follow-up session could not finish an ask that is not the owner's (wait for a release, a busy build host, a
  * check to repeat later): the leftover goes to the task's own job, whose next run gets it in its prompt (`openAsk`).
  * One `<run_id>.unsettled` row, `ok` with handoff `next_run` and the leftover as its `action`, so the hub shows the
  * job healthy instead of failing on a wait. Only when the same job's leftovers were already handed on
  * `HANDOFF_LIMIT` times within three days is it a real failure of the job (`markUnsettled`, `followup_stuck`), so a
- * leftover that nobody can finish still reaches the hub. Idempotent.
+ * leftover that nobody can finish still reaches the hub. An ask of the hub's self-heal never counts here
+ * (`fromHubHeal`). Idempotent.
  */
 export function handOff(
   ledger: Ledger,
@@ -245,8 +273,14 @@ export function handOff(
   if (existing) return existing;
   const earlier = ledger
     .listRuns(now - HANDOFF_WINDOW, 3000, s.product)
-    .filter((x) => x.job === r.job && x.run_id.endsWith(".unsettled") && x.outcome === "handed_off");
-  if (earlier.length >= HANDOFF_LIMIT)
+    .filter(
+      (x) =>
+        x.job === r.job &&
+        x.run_id.endsWith(".unsettled") &&
+        x.outcome === "handed_off" &&
+        !fromHubHeal(ledger.getRun(x.run_id.slice(0, -".unsettled".length))),
+    );
+  if (earlier.length >= HANDOFF_LIMIT && !fromHubHeal(r))
     return markUnsettled(
       ledger,
       s,
@@ -456,7 +490,10 @@ export const rerunProves = (r: RerunResult, failed?: RunRecord) =>
   (r.status === "ok" ||
     (!!failed && r.status === "skipped" && r.outcome === "nothing_to_do" && !("deploy" in (failed.phases ?? {}))));
 
-/** Outcomes of a failed run whose change still sits unmerged on its branch and PR (`autopilot run --resume`). */
+/**
+ * Outcomes of a failed run `autopilot run --resume` can finish: its change sits unmerged on its branch and PR, or is
+ * merged and was never released (`deploy_failed`: the resume releases the base).
+ */
 export const UNMERGED_FAILURES = new Set(["deploy_failed", "merge_failed", "merge_conflict", "base_red", "gate_queue"]);
 
 /** A run's PR as the forge sees it (via the product's `kit forge`), null when it cannot tell. */
@@ -477,7 +514,8 @@ export async function prOf(
 export function releasedCommits(ledger: Ledger, s: Settings, sinceMs: number): string[] {
   const out = new Set<string>();
   for (const r of ledger.listRuns(sinceMs, 500, s.product)) {
-    if (r.status !== "ok" || r.outcome !== "released") continue;
+    const released = r.status === "ok" && r.outcome === "released";
+    if (!released && !(r.outcome === "effects_refused" && "deploy" in (r.phases ?? {}))) continue;
     if (r.commit) out.add(r.commit);
     const row = ledger.db
       .query<{ payload: string }, [string]>("select payload from outbox where id = ?")
@@ -504,7 +542,8 @@ export async function shippedProof(
   failed: RunRecord,
   deploys: boolean,
 ): Promise<string | null> {
-  if (!failed.pr_url) return null;
+  // `effects_refused`: the change was out from the start; what failed is what the run asked for outside the repository
+  if (!failed.pr_url || failed.outcome === "effects_refused") return null;
   const pr = await prOf(s, exec, failed.pr_url);
   if (pr?.state !== "merged" || !pr.mergeCommit) return null;
   const merged = pr.mergeCommit;

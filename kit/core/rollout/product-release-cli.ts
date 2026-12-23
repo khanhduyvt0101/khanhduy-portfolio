@@ -40,6 +40,7 @@ import {
   type EnvState,
   envVars,
   fillVars,
+  pagesFunctionsLost,
   parseReleaseConfig,
   type ReleaseConfig,
   release,
@@ -71,6 +72,191 @@ const run = (cmd: string, label: string, env: Record<string, string> = {}, cwd?:
     p.on("close", (code) => done(code ?? 1));
   });
 
+// ---- remote site builds (TargetSpec.buildq) ----------------------------------------------------------------------
+/** The job's credentials file name (`$BUILDQ_SECRETS/<name>` in the job). */
+const SITE_SECRET = "site-env";
+
+/**
+ * The build-run command of a remote site build: the commit's tree on the build queue, `{out}` = `$BUILDQ_OUT/site`,
+ * the credentials file (if any) exported first. Pure (tested).
+ */
+export function buildqSiteCommand(
+  product: string,
+  t: TargetSpec,
+  v: Record<string, string>,
+  build: string,
+  resultFile: string,
+  secretFile: string | null,
+): string {
+  const b = t.buildq ?? {};
+  const args = ["build-run", "--sync", ".", `--git=${v.commit}`, "--label", `${product}-${t.id}-site`];
+  if (b.cap) args.push("--cap", b.cap);
+  if (b.mem) args.push("--mem", String(b.mem));
+  if (b.cpus) args.push("--cpus", String(b.cpus));
+  if (secretFile) args.push("--secret", secretFile);
+  args.push("--result-file", resultFile);
+  const load = secretFile
+    ? `while IFS= read -r l; do [ -n "$l" ] && export "\${l%%=*}=$(printf %s "\${l#*=}" | { base64 -d 2>/dev/null || base64 -D; })"; done < "$BUILDQ_SECRETS/${SITE_SECRET}"; `
+    : "";
+  const inner = `set -e; ${load}${fillVars(build, { ...v, out: '"$BUILDQ_OUT/site"' })}`;
+  return `${args.map(q).join(" ")} -- ${q(inner)}`;
+}
+
+/** prepare() for a `buildq` target: build remotely, then fetch `site` from the job's outputs into `out`. */
+async function buildqSite(
+  cfg: ReleaseConfig,
+  t: TargetSpec,
+  env: string,
+  v: Record<string, string>,
+  build: string,
+  out: string,
+): Promise<number> {
+  const label = `${env}:${t.id}:build`;
+  const tmp = mkdtempSync(join(cfg.state, `site-${t.id}-`));
+  try {
+    let secretFile: string | null = null;
+    const sec = t.buildq?.secret
+      ? typeof t.buildq.secret === "string"
+        ? t.buildq.secret
+        : t.buildq.secret[env]
+      : null;
+    if (sec) {
+      secretFile = join(tmp, SITE_SECRET);
+      const rc = await run(fillVars(sec, { ...v, file: secretFile }), `${env}:${t.id}:secret`);
+      if (rc) return rc;
+    }
+    const result = join(tmp, "result.json");
+    const rc = await run(buildqSiteCommand(cfg.product, t, v, build, result, secretFile), label);
+    if (secretFile) rmSync(secretFile, { force: true });
+    if (rc) return rc;
+    const job = (JSON.parse(readFileSync(result, "utf8")) as { job?: string }).job;
+    if (!job) return 1;
+    const got = join(tmp, "got");
+    const g = await run(`build-run get ${q(job)} ${q(got)}`, label);
+    if (g || !existsSync(join(got, "site", "index.html"))) {
+      console.error(`[${label}] job ${job}: no site/index.html in its outputs`);
+      return g || 1;
+    }
+    renameSync(join(got, "site"), out);
+    return 0;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// ---- remote artifact builds (ArtifactSpec.buildq) -----------------------------------------------------------------
+/** build-run exit codes that mean "the build queue gave no verdict" (CALLING.md): the build runs here instead. */
+const BUILDQ_UNAVAILABLE = new Set([75, 76, 255]);
+
+/**
+ * The build-run command of a remote artifact build: the commit's tree on the build queue (`--git=<commit>`).
+ * `dir`: the committed `.env*` files back from git (build-run syncs none), `build` there, then `out` moves to
+ * `$BUILDQ_OUT/artifact`. `image`: a clean `git archive` of the commit as
+ * the context (never the job checkout's node_modules), `docker build` in the job's own engine (`docker` cap), the
+ * image id in `$BUILDQ_OUT/iid` and the image as `$BUILDQ_OUT/image.tar.zst`. Pure (tested).
+ */
+export function buildqArtifactCommand(
+  c: ReleaseConfig,
+  commit: string,
+  vars: Record<string, string>,
+  resultFile: string,
+): string {
+  const a = c.artifact;
+  const b = a.buildq ?? {};
+  const caps = a.kind === "image" ? ["docker", ...(b.cap ?? "").split(",").filter((x) => x && x !== "docker")] : [];
+  const cap = a.kind === "image" ? caps.join(",") : b.cap;
+  const args = ["build-run", "--sync", ".", `--git=${commit}`, "--label", `${c.product}-artifact`];
+  if (cap) args.push("--cap", cap);
+  if (b.mem) args.push("--mem", String(b.mem));
+  if (b.cpus) args.push("--cpus", String(b.cpus));
+  args.push("--result-file", resultFile);
+  const at = `[ "$(git rev-parse HEAD 2>/dev/null)" = ${q(commit)} ] || { echo "the job tree is not ${commit}" >&2; exit 3; }`;
+  let inner: string;
+  if (a.kind === "image") {
+    const tag = `${a.name}:${commit}`;
+    const build = [
+      "docker",
+      "build",
+      ...(a.platform ? ["--platform", a.platform] : []),
+      ...Object.entries(a.args ?? {}).flatMap(([k, v]) => ["--build-arg", `${k}=${fillVars(v, vars)}`]),
+      "--label",
+      `org.opencontainers.image.revision=${commit}`,
+      "--iidfile",
+      '"$BUILDQ_OUT/iid"',
+      "-t",
+      tag,
+      "-f",
+      `"$ctx"/${q(a.dockerfile as string)}`,
+      '"$ctx"',
+    ].map((x) => (x.startsWith('"') ? x : q(x)));
+    inner = [
+      "set -eo pipefail",
+      at,
+      'ctx=$(mktemp -d "${TMPDIR:-/tmp}/artifact-ctx-XXXXXX")',
+      'git archive HEAD | tar -x -C "$ctx"',
+      build.join(" "),
+      `docker save ${q(tag)} | zstd -T0 -3 -q > "$BUILDQ_OUT/image.tar.zst"`,
+    ].join("\n");
+  } else {
+    inner = [
+      "set -e",
+      at,
+      // build-run never syncs `.env*` files, committed ones included: a build that bakes in the committed public
+      // settings (a Vite `.env.production`) gets them back from git
+      `git ls-files -z -- ':(glob).env*' ':(glob)**/.env*' | xargs -0 -r git checkout HEAD --`,
+      `export KIT_COMMIT=${q(commit)} KIT_BUILD_DIR="$PWD"`,
+      fillVars(a.build as string, vars),
+      `mv ${q(fillVars(a.out as string, vars))} "$BUILDQ_OUT/artifact"`,
+    ].join("\n");
+  }
+  return `${args.map(q).join(" ")} -- ${q(inner)}`;
+}
+
+/**
+ * The artifact on the build queue: build there, fetch it back. `dir` = the artifact dir in `into`; `image` = loaded
+ * into the local engine, its id checked against the job's. null = the build queue gave no verdict (build here);
+ * throws on a failed build.
+ */
+async function buildqArtifact(
+  c: ReleaseConfig,
+  commit: string,
+  vars: Record<string, string>,
+  into: string,
+): Promise<string | null> {
+  const tmp = mkdtempSync(join(c.state, "artifact-buildq-"));
+  try {
+    const result = join(tmp, "result.json");
+    const rc = await run(buildqArtifactCommand(c, commit, vars, result), "artifact:buildq");
+    if (BUILDQ_UNAVAILABLE.has(rc)) {
+      console.error(`[artifact:buildq] the build queue gave no verdict (exit ${rc}): building here`);
+      return null;
+    }
+    if (rc) throw new Error(`build on the build queue: exit ${rc}`);
+    const job = (JSON.parse(readFileSync(result, "utf8")) as { job?: string }).job;
+    if (!job) throw new Error("build-run wrote no job id");
+    const got = join(tmp, "got");
+    if (await run(`build-run get ${q(job)} ${q(got)}`, "artifact:buildq")) throw new Error(`build-run get ${job} failed`);
+    if (c.artifact.kind === "image") {
+      const iid = existsSync(join(got, "iid")) ? readFileSync(join(got, "iid"), "utf8").trim() : "";
+      if (!/^sha256:[0-9a-f]{64}$/.test(iid) || !existsSync(join(got, "image.tar.zst")))
+        throw new Error(`job ${job}: no image in its outputs`);
+      if (await run(`zstd -dcq ${q(join(got, "image.tar.zst"))} | docker load -q`, "artifact:load"))
+        throw new Error("docker load failed");
+      const here = sh(`docker image inspect --format '{{.Id}}' ${q(`${c.artifact.name}:${commit}`)}`).out;
+      if (here !== iid) throw new Error(`loaded image ${here || "(none)"} is not the job's ${iid}`);
+      console.log(`[artifact:buildq] image ${iid.slice(0, 19)} built in buildq job ${job}, loaded here`);
+      return iid;
+    }
+    if (!existsSync(join(got, "artifact"))) throw new Error(`job ${job}: no artifact in its outputs`);
+    mkdirSync(dirname(into), { recursive: true });
+    renameSync(join(got, "artifact"), into);
+    console.log(`[artifact:buildq] artifact built in buildq job ${job}, fetched here`);
+    return into;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 // ---- Cloudflare Pages ---------------------------------------------------------------------------------------------
 function cloudflare(c: ReleaseConfig): { token: string; account: string } {
   let token = process.env.CLOUDFLARE_API_TOKEN ?? "";
@@ -100,6 +286,14 @@ async function cfApi(c: ReleaseConfig, path: string, method = "GET"): Promise<Re
   }
 }
 const pagesProject = (t: TargetSpec, env: string) => t.project?.[env] as string;
+/** The project's canonical deployment: id and whether it runs Pages Functions (null = unknown). */
+async function pagesCanonical(c: ReleaseConfig, project: string): Promise<{ id: string | null; fn: boolean | null }> {
+  const d = ((await cfApi(c, project))?.canonical_deployment as Record<string, unknown> | undefined) ?? {};
+  return {
+    id: (d.id as string) ?? null,
+    fn: typeof d.uses_functions === "boolean" ? d.uses_functions : null,
+  };
+}
 export const siteOut = (c: ReleaseConfig, t: TargetSpec, env: string, commit: string) =>
   join(c.state, "sites", commit, `${t.id}-${env}`);
 
@@ -226,7 +420,9 @@ async function buildArtifact(
       `docker image inspect --format '{{.Id}} {{index .Config.Labels "${label}"}}' ${q(tag)} 2>/dev/null`,
     ).out;
     if (image.split(" ")[1] === commit) image = image.split(" ")[0] as string;
-    else {
+    else if (a.buildq && (image = (await buildqArtifact(c, commit, vars, "")) ?? "")) {
+      // built on the build queue and loaded (id checked)
+    } else {
       if (a.platform) {
         const daemon = sh("docker info --format '{{.OSType}}/{{.Architecture}}'")
           .out.replace("x86_64", "amd64")
@@ -267,6 +463,7 @@ async function buildArtifact(
     return { image, artifact: image };
   }
   const store = join(c.state, "artifacts", commit);
+  if (!existsSync(store) && a.buildq) await buildqArtifact(c, commit, vars, store);
   if (!existsSync(store)) {
     const tree = join(c.state, "build", "tree");
     mkdirSync(tree, { recursive: true });
@@ -348,6 +545,7 @@ export function realDeps(c: ReleaseConfig): Deps {
       rmSync(out, { recursive: true, force: true });
       mkdirSync(dirname(out), { recursive: true });
       const build = (typeof t.build === "string" ? t.build : t.build?.[env]) ?? "";
+      if (t.buildq) return buildqSite(cfg, t, env, v, build, out);
       return run(fillVars(build, { ...v, out }), `${env}:${t.id}:build`);
     },
     deploy: async (cfg, t, env, v) => {
@@ -385,14 +583,33 @@ export function realDeps(c: ReleaseConfig): Deps {
           }
           stripMaps(publish);
           const { token, account } = cloudflare(cfg);
-          return await run(
-            `wrangler pages deploy ${q(publish)} --project-name ${q(pagesProject(t, env))} --branch main --commit-hash ${q(v.commit as string)} --commit-dirty=true`,
+          const project = pagesProject(t, env);
+          // Pages Functions are compiled from `functions/` in wrangler's working directory, never from the upload
+          const fnDir = t.functions ? resolve(t.functions) : undefined;
+          if (fnDir && !existsSync(join(fnDir, "functions"))) {
+            console.error(`[${env}:${t.id}] functions: no ${join(t.functions as string, "functions")} in the checkout`);
+            return 1;
+          }
+          const was = await pagesCanonical(cfg, project);
+          const rc = await run(
+            `wrangler pages deploy ${q(publish)} --project-name ${q(project)} --branch main --commit-hash ${q(v.commit as string)} --commit-dirty=true`,
             `${env}:${t.id}`,
             {
               ...(token ? { CLOUDFLARE_API_TOKEN: token } : {}),
               ...(account ? { CLOUDFLARE_ACCOUNT_ID: account } : {}),
             },
+            fnDir,
           );
+          if (rc) return rc;
+          const after = await pagesCanonical(cfg, project);
+          const lost = pagesFunctionsLost(!!t.functions, was.fn, after.fn);
+          if (!lost) return 0;
+          console.error(`[${env}:${t.id}] Pages Functions guard: ${lost}`);
+          if (was.id && after.id !== was.id) {
+            const back = await cfApi(cfg, `${project}/deployments/${was.id}/rollback`, "POST");
+            console.error(`[${env}:${t.id}] ${back ? "restored" : "COULD NOT restore"} ${was.id}`);
+          }
+          return 1;
         } catch (e) {
           console.error(`[${env}:${t.id}] ${String((e as Error).message ?? e)}`);
           return 1;
@@ -435,8 +652,13 @@ export function realDeps(c: ReleaseConfig): Deps {
       if (t.type === "pages") return !!(await cfApi(cfg, `${pagesProject(t, env)}/deployments/${current}`));
       return !t.check || sh(fillVars(t.check, { ...v, current }, true)).code === 0;
     },
-    fetch: async (url) => {
-      const r = await fetch(url, { signal: AbortSignal.timeout(10_000), headers: { "cache-control": "no-cache" } });
+    fetch: async (url, init) => {
+      const r = await fetch(url, {
+        method: init?.method ?? "GET",
+        redirect: init?.redirect ?? "follow",
+        signal: AbortSignal.timeout(10_000),
+        headers: { "cache-control": "no-cache" },
+      });
       const headers: Record<string, string> = {};
       r.headers.forEach((value, key) => {
         headers[key.toLowerCase()] = value;
@@ -459,6 +681,10 @@ export function plan(c: ReleaseConfig, d: Pick<Deps, "readState" | "changed">, c
         throw new Error(`target ${t.id}: no component ${t.component} in ${t.slots}`);
       for (const e of targetEnvs(c, t)) if (!cfg.envs[e]) throw new Error(`target ${t.id}: ${t.slots} has no env ${e}`);
     }
+    if (t.type === "pages" && t.functions && !existsSync(join(t.functions, "functions")))
+      throw new Error(
+        `target ${t.id}: no ${join(t.functions, "functions")} (functions names the folder that holds it)`,
+      );
   }
   const last = c.envs[c.envs.length - 1]?.id as string;
   const st = d.readState(last);

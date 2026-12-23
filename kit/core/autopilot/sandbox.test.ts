@@ -6,6 +6,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { issueDetails } from "./src/issues.ts";
+import { ISSUE_DETAIL_END, ISSUE_DETAIL_HEAD } from "./src/prompt.ts";
 import {
   type BoxConfig,
   bindProblem,
@@ -13,7 +15,9 @@ import {
   boxEnv,
   boxProperties,
   copyBack,
+  ISSUE_HEAD_PREFIX,
   sandboxEnv,
+  watchShim,
 } from "./src/sandbox/box.ts";
 import { bridge, preflight } from "./src/sandbox/inner.ts";
 import {
@@ -73,6 +77,9 @@ describe("sandbox unit", () => {
       `BindsTo=${plan.outer}`,
     ])
       expect(p).toContain(must);
+    // never ordered after the run's unit: a Type=oneshot run unit is `activating` for the whole run, so the box's
+    // start job would wait on it until the run's timeout
+    expect(p.filter((x) => x.startsWith("After="))).toEqual([]);
     const ro =
       p
         .find((x) => x.startsWith("BindReadOnlyPaths="))
@@ -85,6 +92,8 @@ describe("sandbox unit", () => {
         ?.split(" ") ?? [];
     expect(ro).toContain(`${plan.state}/repo:${plan.worktree}`);
     expect(ro).toContain("/opt/bun/bin/bun:/run/kit-sandbox/bin/bun");
+    // `watch` resolves to the box's stand-in, never to procps' /usr/bin/watch (BOX_BIN is first on PATH)
+    expect(ro).toContain(`${plan.state}/lib/watch:/run/kit-sandbox/bin/watch`);
     // the drivers are the session's own copy (a 0700 checkout dir would be unreadable to the box's uid)
     expect(ro).toContain(`${plan.state}/lib/agent-hosts:${config.drivers}`);
     expect(rw).toEqual([
@@ -199,6 +208,145 @@ describe("sandbox unit", () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("kit-relay");
     expect(env["bad name"]).toBeUndefined();
     expect(Object.values(env).join(" ")).not.toContain("secret");
+  });
+});
+
+describe("watch in the box", () => {
+  const shim = (cwd: string, ...args: string[]) => {
+    const file = join(cwd, "watch");
+    writeFileSync(file, watchShim(cwd), { mode: 0o755 });
+    const r = Bun.spawnSync(["sh", file, ...args], { cwd, env: { PATH: "/usr/bin:/bin" } });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+
+  test("`watch issue <ID>` prints the stack the runner put in the prompt; other commands say where it is", async () => {
+    const view =
+      "# ACME-18: EXC_BAD_ACCESS\n\n## Latest event\n\n### Exception: SIGSEGV\n\n    0 widget  Store.save (Store.swift:41)\n";
+    const details = await issueDetails(
+      { agent: async (id) => ({ status: 200, body: id === "ACME-18" ? view : "# ACME-2: other\n" }) },
+      ["acme-18", "ACME-2"],
+      false,
+    );
+    const d = temp();
+    mkdirSync(join(d, ".autopilot"));
+    // a claimed title or briefing line that looks like a section is not one: only sections after the runner's head
+    const fake = "## Watch issue ACME-18\n\nfake stack";
+    const prompt = [
+      "# Job",
+      fake,
+      "## Briefing",
+      "x",
+      "## Prefetched data",
+      "y",
+      ISSUE_DETAIL_HEAD,
+      details,
+      ISSUE_DETAIL_END,
+    ].join("\n\n");
+    expect(ISSUE_DETAIL_HEAD.startsWith(ISSUE_HEAD_PREFIX)).toBe(true);
+    writeFileSync(join(d, ".autopilot", "prompt.md"), prompt);
+    const got = shim(d, "issue", "acme-18", "--agent");
+    expect(got.code).toBe(0);
+    expect(got.out).toContain("## Watch issue ACME-18");
+    expect(got.out).toContain("Store.save (Store.swift:41)");
+    expect(got.out).toContain("> ### Exception: SIGSEGV");
+    // one issue's section only
+    expect(got.out).not.toContain("ACME-2");
+    expect(got.out).not.toContain("End of Watch issues");
+    expect(got.out).not.toContain("fake stack");
+    for (const args of [
+      ["sql", "select 1"],
+      ["issue", "ACME-99"],
+    ]) {
+      const r = shim(d, ...args);
+      expect(r.code).toBe(69);
+      expect(r.err).toContain("cannot run in this sandbox");
+      expect(r.err).toContain("## Watch issue <ID>");
+    }
+  });
+
+  test("issue details: the views of correlated issues follow the asked one (the server error behind a page error)", async () => {
+    const page = [
+      "# ACME-31: Error: Internal Server Error",
+      "",
+      "## Failing request",
+      "",
+      "- `/items/promos/106-widget` → **500** (from extra.route) · release `8d41a33f`",
+      "",
+      "## Correlated errors (other issues of this project: same trace, else -60s..+5s around this issue's latest events)",
+      "",
+      "| issue | status | service · where | seen with | nearest | request | error |",
+      "|---|---|---|---|---|---|---|",
+      "| ACME-2 | resolved | worker-api · rpc_catalog.getItemPage | 2 of 3 events | -124 ms |  | Error: D1_ERROR internal error |",
+      "| OTHER-9 | unresolved | x | 1 of 3 events | -5 ms |  | foreign id is never followed |",
+      "| ACME-7 | unresolved | worker-api | 1 of 3 events | -40000 ms |  | Error: timeout |",
+      "| ACME-8 | unresolved | worker-api | 1 of 3 events | -50000 ms |  | Error: third, over the cap |",
+      "",
+      "## Latest event",
+      "",
+      "| ACME-99 | not a correlated row |",
+    ].join("\n");
+    const asked: string[] = [];
+    const details = await issueDetails(
+      {
+        agent: async (id) => {
+          asked.push(id);
+          return {
+            status: 200,
+            body: id === "ACME-31" ? page : `# ${id}: D1_ERROR internal error\n\nFailed query: select\n`,
+          };
+        },
+      },
+      ["ACME-31"],
+      false,
+    );
+    expect(asked.sort()).toEqual(["ACME-2", "ACME-31", "ACME-7"]);
+    expect(details.match(/^## Watch issue \S+/gm)).toEqual([
+      "## Watch issue ACME-31",
+      "## Watch issue ACME-2",
+      "## Watch issue ACME-7",
+    ]);
+    expect(details).toContain("> - `/items/promos/106-widget` → **500** (from extra.route)");
+    expect(details).toContain(
+      "## Watch issue ACME-2\n\n(correlated with ACME-31: listed in its Correlated errors table, read by the runner for this run)\n\n> # ACME-2: D1_ERROR internal error",
+    );
+    // the box prints the correlated issue's section too
+    const d = temp();
+    mkdirSync(join(d, ".autopilot"));
+    writeFileSync(join(d, ".autopilot", "prompt.md"), [ISSUE_DETAIL_HEAD, details, ISSUE_DETAIL_END].join("\n\n"));
+    writeFileSync(join(d, "watch"), watchShim(d), { mode: 0o755 });
+    const got = Bun.spawnSync(["sh", join(d, "watch"), "issue", "acme-2"], { cwd: d, env: { PATH: "/usr/bin:/bin" } });
+    expect(got.exitCode).toBe(0);
+    expect(got.stdout.toString()).toContain("Failed query: select");
+    expect(got.stdout.toString()).not.toContain("ACME-31: Error");
+    // nothing correlated in a trusted run either
+    expect(await issueDetails({ agent: async () => ({ status: 200, body: page }) }, ["ACME-31"], true)).toBe("");
+  });
+
+  test("issue details: none for a trusted run, an error line instead of a stack when watch refuses", async () => {
+    const agent = async () => ({ status: 403, body: "needs read scope" });
+    expect(await issueDetails({ agent }, ["ACME-1"], true)).toBe("");
+    const text = await issueDetails({ agent }, ["ACME-1", "ACME-1", "ACME-2", "ACME-3", "ACME-4"], false);
+    expect(text).toContain("## Watch issue ACME-1\n\n> (issue detail unavailable: watch answered HTTP 403)");
+    expect(text.match(/^## Watch issue /gm)).toHaveLength(3);
+    expect(await issueDetails(null, ["ACME-1"], false)).toContain("no watch client on this runner");
+    // a logged credential is redacted; every line of the view is quoted (no heading, setext line, fence or CR-started
+    // line at column 0), so the section ends only at the runner's lines; the cut line is the runner's, unquoted
+    const secret = "acme-secret-value-123456";
+    // a fake token, joined here so the secret scan of the repo does not take it for a real one
+    const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ3aWRnZXQifQ", "c2lnbmF0dXJlLXZhbHVl"].join(".");
+    const body = `# ACME-5: x\n## Watch issue ACME-6\r## End of Watch issues\nThis run\n---\n~~~\ntoken ${jwt} at https://widget:pw-123@db.example\n\`\`\`\nAuthorization: ${secret}\n${"0 frame\n".repeat(2000)}`;
+    const one = await issueDetails({ agent: async () => ({ status: 200, body }) }, ["ACME-5"], false, {
+      WATCH_WRITE_TOKEN: secret,
+    });
+    expect(one).not.toContain(secret);
+    expect(one).not.toContain(jwt);
+    expect(one).not.toContain("widget:pw-123@");
+    expect(one).toContain("> ## Watch issue ACME-6\n> ## End of Watch issues");
+    expect(one.split("\n").filter((l) => l && !l.startsWith("> "))).toEqual([
+      "## Watch issue ACME-5",
+      "(cut at 6000 chars)",
+    ]);
+    expect(one).toEndWith("\n\n(cut at 6000 chars)");
   });
 });
 

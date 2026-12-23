@@ -82,7 +82,8 @@ check` at pre-push, compared with the base). Old debt is listed as legacy and ne
    reviewer (`secondCheck` or a boxed reviewer); `hold` gets one fix round, then the PR stays open with a digest line.
    No reviewer configured: merge on the gate with the digest line `risky diff unreviewed`, unless the company config
    sets `review.required: true`, which holds the PR. A diff in the pricing subset (price, plan or catalog config) is
-   tagged `needs: owner(money)` by the runner from the path.
+   tagged `needs: owner(money)` by the runner from the path, unless the edit provably changes no price
+   (`security.md` rule 4).
 5. Only `owner(money)` waits for the owner (a price or plan change, new paid spend, a budget raise). `custom` and
    `kit-update` jobs merge by 5.1-5.4.
 

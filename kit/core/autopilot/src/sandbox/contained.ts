@@ -24,6 +24,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  type Stats,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,6 +37,7 @@ import {
   BACK,
   BOX_LIB,
   BOX_SOCK,
+  BOX_UID,
   type BoxConfig,
   boxEnv,
   boxProblem,
@@ -57,6 +59,7 @@ import {
 import { BOX_EGRESS_SOCK, EGRESS_PORT, type Egress, egressEnv, startEgress } from "./egress.ts";
 import { POST_FAILED } from "./inner.ts";
 import { loadRelay, type Relay, type RelayQuota, relayQuota, startRelay } from "./relay.ts";
+import { GATE_FLOOR_S, remoteGate, remoteGateOff } from "./remote.ts";
 import {
   BOX_SERVICE_SOCK,
   resolveCommandAuth,
@@ -104,8 +107,10 @@ export interface PhaseResult {
   stderr: string;
   /** the commit the phase ended at, as the runner's repository now holds it (= `head` when it added none) */
   head: string;
-  /** the unit it ran in, for the run file */
+  /** the unit it ran in, for the run file (`buildq:<job>` for a gate phase on the build queue) */
   unit: string;
+  /** where a gate phase ran: `local` (a box on this host) or `buildq` (an isolated build-queue job) */
+  where?: "local" | "buildq";
 }
 
 export interface ContainedBox {
@@ -129,6 +134,8 @@ export interface ContainedOptions {
   repoDir: string;
   baseBranch: string;
   env: Record<string, string | undefined>;
+  /** the product's dependency install (`warmCommand`): a gate phase on the build queue installs the base with it */
+  warmCommand?: string;
 }
 
 export type ContainedFactory = (o: ContainedOptions) => ContainedBox;
@@ -290,36 +297,66 @@ const COPY_MAX = 32 * 1024 * 1024;
  * `node_modules` folders 0700 (gate: "Module not found kit/core/cli/src/main.ts"; tests: EACCES on the store). Links
  * are not followed and nothing becomes writable. A file with more than one hard link (a package manager's cache links
  * its files into `node_modules`) is never chmod-ed: that would open the other name too, wherever it lives; when it
- * needs opening it is replaced by a private copy (same bytes) instead. Once per path and run.
+ * needs opening it is replaced by a private copy (same bytes) instead. A folder is walked once per run (`done`); its
+ * hard-linked files are looked at again on every later call: they share their mode with every other name, and a
+ * `bun install` under umask 077 anywhere on the host (another product's autopilot warming its tree) sets a linked
+ * bin target back to 0700 between two phases of a run (gate: "Permission denied" on node_modules/vitest/vitest.mjs
+ * in the box, reported as a red base for every run at that tip).
  */
 export function openForBox(path: string, done: Set<string> = new Set()): void {
-  if (done.has(path)) return;
+  let shared = linkedFiles.get(done);
+  if (!shared) {
+    shared = new Map();
+    linkedFiles.set(done, shared);
+  }
+  if (done.has(path)) {
+    for (const f of shared.get(path) ?? []) openFile(f);
+    return;
+  }
+  const linked: string[] = [];
   const open = (p: string) => {
     const st = lstatSync(p, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink()) return;
-    const mode = st.mode & 0o7777;
     if (st.isDirectory()) {
+      const mode = st.mode & 0o7777;
       if ((mode & 0o055) !== 0o055) chmodSync(p, mode | 0o055);
       for (const name of readdirSync(p)) open(join(p, name));
       return;
     }
-    if (!st.isFile()) return;
-    const perm = mode & 0o777; // never set-id or sticky bits on what the box reads
-    const want = perm | 0o044 | (perm & 0o111 ? 0o011 : 0);
-    if (want === perm) return;
-    if (st.nlink === 1) return chmodSync(p, want);
-    const tmp = join(dirname(p), `.kit-box-${randomBytes(6).toString("hex")}`);
-    try {
-      copyFileSync(p, tmp, FS.COPYFILE_EXCL);
-      chmodSync(tmp, want & ~0o022);
-      renameSync(tmp, p);
-    } catch (e) {
-      rmSync(tmp, { force: true });
-      throw e;
-    }
+    if (st.isFile() && openFile(p, st)) linked.push(p);
   };
   open(path);
+  shared.set(path, linked);
   done.add(path);
+}
+
+/** The hard-linked files found under each opened folder, per run (`done` of `openForBox`). */
+const linkedFiles = new WeakMap<Set<string>, Map<string, string[]>>();
+
+/**
+ * One regular file of `openForBox`: readable by others. True when it is still hard-linked afterwards (its mode may
+ * change again under it).
+ */
+function openFile(p: string, known?: Stats): boolean {
+  const st = known ?? lstatSync(p, { throwIfNoEntry: false });
+  if (!st?.isFile()) return false;
+  const perm = st.mode & 0o777; // never set-id or sticky bits on what the box reads
+  const want = perm | 0o044 | (perm & 0o111 ? 0o011 : 0);
+  if (want === perm) return st.nlink > 1;
+  if (st.nlink === 1) {
+    chmodSync(p, want);
+    return false;
+  }
+  const tmp = join(dirname(p), `.kit-box-${randomBytes(6).toString("hex")}`);
+  try {
+    copyFileSync(p, tmp, FS.COPYFILE_EXCL);
+    chmodSync(tmp, want & ~0o022);
+    renameSync(tmp, p);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  return false;
 }
 
 /**
@@ -365,7 +402,7 @@ export function cacheBinds(worktree: string, ro: string[], state: string, nitroC
 }
 
 /** The copy's deps: folders made, small parts copied (cp -a: new files, links kept as links), store bound read-only. */
-function placeDependencies(
+export function placeDependencies(
   worktree: string,
   repo: string,
   opened: Set<string>,
@@ -499,9 +536,30 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
   const spent: Record<string, ServiceStats> = Object.create(null);
   /** host folders already made readable for the run's boxes */
   const opened = new Set<string>();
-  const phase = async (p: Phase): Promise<PhaseResult> => {
+  const phase = async (q: Phase): Promise<PhaseResult> => {
+    let p = q;
     const problem = boxProblem(c);
     if (problem) throw new SandboxUnavailable(problem);
+    // a gate phase on the build queue when the host enables it for the product (`remote.ts`); no verdict there = the
+    // local box with what is left of the phase's time, or a park (124: the run's gate_queue) when too little is left
+    let queueNote = "";
+    if (p.kind === "gate" && !remoteGateOff(c, o.product, o.env)) {
+      const t0 = Date.now();
+      const r = await gateOnQueue(c, o, p);
+      if ("code" in r) return r;
+      queueNote = `[sandbox] gate not run on the build queue${r.job ? ` (job ${r.job})` : ""}: ${r.none}`;
+      const left = Math.floor(p.timeoutS - (Date.now() - t0) / 1000);
+      if (left < GATE_FLOOR_S)
+        return {
+          code: 124,
+          stdout: "",
+          stderr: `${queueNote}; ${left} s left: parked`,
+          head: p.head,
+          unit: "",
+          where: "local",
+        };
+      p = { ...p, timeoutS: left };
+    }
     const session = p.kind === "session";
     const b: Reserved = reserve(o.product, o.runId);
     let relay: Relay | null = null;
@@ -630,9 +688,10 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
       return {
         code: r.code,
         stdout: r.stdout,
-        stderr: [r.stderr, where, ...notes.map((x) => `[sandbox] ${x}`)].join("\n"),
+        stderr: [r.stderr, ...(queueNote ? [queueNote] : []), where, ...notes.map((x) => `[sandbox] ${x}`)].join("\n"),
         head,
         unit: b.unit,
+        where: "local",
       };
     } finally {
       relay?.stop();
@@ -643,6 +702,70 @@ export function makeContained(c: BoxConfig, o: ContainedOptions): ContainedBox {
     }
   };
   return { phase, quota: () => quota, forget: () => opened.clear(), services: () => spent };
+}
+
+/**
+ * One gate phase as an isolated build-queue job (`remote.ts`, `remote-job.ts`): the same copy (head + base at their
+ * shas), the same environment (`phaseEnv`), the same bundle checks and import as the local box. `{ none }` = no
+ * verdict (nothing of it is used).
+ */
+async function gateOnQueue(
+  c: BoxConfig,
+  o: ContainedOptions,
+  p: Phase,
+): Promise<PhaseResult | { none: string; job?: string }> {
+  const into = mkdtempSync(join(tmpdir(), "kit-boxgate-back-"));
+  try {
+    const { fork, depth } = await forkOf(o.exec, o.repoDir, p.head, p.base);
+    const progs = programs(o.env);
+    const r = await remoteGate({
+      exec: o.exec,
+      repoDir: o.repoDir,
+      worktree: o.worktree,
+      baseBranch: o.baseBranch,
+      product: o.product,
+      runId: o.runId,
+      warmCommand: o.warmCommand ?? "bun install --frozen-lockfile",
+      // the build host's toolchains (KIT_SANDBOX_REMOTE_ENV) instead of this host's (KIT_SANDBOX_ENV)
+      env: phaseEnv({ ...c, gateEnv: c.remote?.env ?? {} }, "gate", p.env ?? {}, progs),
+      head: p.head,
+      base: p.base,
+      fork,
+      depth,
+      command: p.command,
+      commitMessage: p.commit?.message ?? null,
+      timeoutS: p.timeoutS,
+      memGb: 0,
+      nitroCache: c.nitroCache,
+      tmpSize: c.tmpSize,
+      into,
+      caps: c.remote?.caps ?? [],
+      setup: c.remote?.setup ?? "",
+    });
+    if ("none" in r) return r;
+    let head = p.head;
+    const notes: string[] = [];
+    if (r.code === 124) notes.push("timed out: nothing taken back");
+    else if (r.code === POST_FAILED)
+      throw new Error(
+        `the gate could not hand its work back: ${/^kit-sandbox: post: (.*)$/m.exec(r.stderr)?.[1] ?? `exit ${POST_FAILED}`}`,
+      );
+    else if (r.bundle) head = await importWork(o.exec, o.repoDir, r.bundle, fork, p.base, o.runId);
+    const where = `[sandbox] gate ran in build-queue job ${r.job} on ${r.host} at ${p.head.slice(0, 12)} -> ${head.slice(0, 12)} (${r.secs} s, own VM, uid ${BOX_UID}, writable copy, no network)`;
+    return {
+      code: r.code,
+      stdout: r.stdout,
+      stderr: [r.stderr, where, ...notes.map((x) => `[sandbox] ${x}`)].join("\n"),
+      head,
+      unit: `buildq:${r.job}`,
+      where: "buildq",
+    };
+  } catch (e) {
+    if (e instanceof SandboxUnavailable) return { none: e.message.slice(0, 300) };
+    throw e;
+  } finally {
+    rmSync(into, { recursive: true, force: true });
+  }
 }
 
 /** Host `KIT_SANDBOX_EGRESS_DENY`: extra IPv4 CIDRs no box reaches (besides the built-in list and own addresses). */

@@ -20,6 +20,20 @@ export interface PackStep {
   timeoutSec?: number;
   after?: string[];
   fallback?: string;
+  /** Package keys that must not be installed for the step to run (a step of the pack's shape without them). */
+  without?: string[];
+}
+
+/** What leaving a package out changes in another package (`packs/<id>/<shape>/changes.json`, per package key). */
+export interface PackShape {
+  /** `<dir in this package>`: `<other key>/<dir>` of the pack template, copied in (existing files kept). */
+  from?: Record<string, string>;
+  /** Template files not installed. */
+  drop?: string[];
+  /** Text replacements in template files; every `find` must match. */
+  edit?: Record<string, { find: string; replace: string }[]>;
+  /** JSON template files (package.json) merged with these objects: nested objects merge, `null` removes a key. */
+  merge?: Record<string, Record<string, unknown>>;
 }
 
 export interface Pack {
@@ -27,7 +41,8 @@ export interface Pack {
   /** Dropped: a pack is versioned by the kit it ships in. Older packs still carry it. */
   version?: string;
   title: string;
-  packages: Record<string, { default: string; role?: string }>;
+  /** `needs`: other keys of this pack the package imports, installed with it when `--packages` selects some. */
+  packages: Record<string, { default: string; role?: string; needs?: string[] }>;
   /** Shared layer under `packs/layers/<id>/template/`: one id for a one-package pack, else per package key. */
   extends?: string | Record<string, string>;
   /** `modules`: core modules the template imports; `packs`: `<pack>` or `<pack>:<key>` installed first. */
@@ -35,7 +50,10 @@ export interface Pack {
   detect?: { files?: string[]; contains?: string };
   gates: { fast?: PackStep[]; full?: PackStep[]; deploy?: PackStep[]; extended?: PackStep[] };
   wire?: { env?: { name: string; kind: string; required?: boolean; package?: string }[]; checks?: string[] };
-  human?: { id: string; title: string; url?: string; verify?: string }[];
+  /** `packages` / `without`: the step applies only when those keys are (not) installed. */
+  human?: { id: string; title: string; url?: string; verify?: string; packages?: string[]; without?: string[] }[];
+  /** Package key -> shape directory (`packs/<id>/<dir>/`) applied when that package is left out. */
+  without?: Record<string, string>;
   channels?: PackChannel[];
   autopilot?: { jobs?: string[] };
 }

@@ -9,16 +9,22 @@
     },
     "server": {
       "default": "packages/server",
-      "role": "API Worker (Hono, oRPC router for the apps): the only package touching D1, billing and email; owns the preview, deploy and smoke scripts"
+      "role": "API Worker (Hono, oRPC router for the apps): the only package touching D1, billing and email; owns the preview, deploy and smoke scripts",
+      "needs": ["util"]
     },
     "website": {
       "default": "packages/website",
-      "role": "React Router SSR Worker: public marketing site (landing, pricing, legal, SEO files, /go links), sign-in, account"
+      "role": "React Router SSR Worker: public marketing site (landing, pricing, legal, SEO files, /go links), sign-in, account. Alone (`--packages website`): the marketing site without sign-in, account or pricing, owning the preview, deploy and smoke scripts",
+      "needs": ["util"]
     },
     "client": {
       "default": "packages/client",
-      "role": "signed-in app: static React SPA (Vite, TanStack Query) calling the server through oRPC; delete it (and its manifest path) when the product has no app"
+      "role": "signed-in app: static React SPA (Vite, TanStack Query) calling the server through oRPC; delete it (and its manifest path) when the product has no app",
+      "needs": ["util", "server"]
     }
+  },
+  "without": {
+    "server": "without-server"
   },
   "requires": {
     "modules": [
@@ -395,6 +401,24 @@
         ],
         "timeoutSec": 300,
         "after": ["server:build", "website:build"]
+      },
+      {
+        "id": "deploy:plan",
+        "run": "bun scripts/deploy.ts production --dry-run",
+        "cwd": "{website}",
+        "without": ["server"],
+        "inputs": [
+          "{website}/**",
+          "{util}/**",
+          "kit/core/watch/js/**",
+          "kit/core/rollout/**",
+          "kit/core/feedback/**",
+          "kit/core/support-chat/**",
+          "!**/worker-configuration.d.ts",
+          "!**/worker-env.d.ts"
+        ],
+        "timeoutSec": 300,
+        "after": ["website:build"]
       }
     ]
   },
@@ -409,14 +433,14 @@
         "kind": "var",
         "required": true,
         "package": "server",
-        "description": "Production vars only: public write-only ingest key of the watch project (same value in the website). Never in env.preview or dev files"
+        "description": "Production vars only: public write-only ingest key of the watch project (same value in the website). Never in env.preview or dev files. Public repo (opt-in): commit it empty and set KIT_DEPLOY_WATCH_KEY where the deploy runs; the deploy writes it into the generated production configs (still readable at runtime: the browser gets it)"
       },
       {
         "name": "WATCH_HOST",
         "kind": "var",
         "required": true,
         "package": "server",
-        "description": "watch ingest host of your own watch instance (same value in the website)"
+        "description": "watch ingest host of your own watch instance (same value in the website); may come from KIT_DEPLOY_WATCH_HOST at deploy like WATCH_KEY"
       },
       {
         "name": "WATCH_KEY",
@@ -588,7 +612,15 @@
       "id": "cloudflare-account",
       "title": "Have a Cloudflare account and an API token that can deploy Workers, manage D1 databases and edit DNS for the product zone, available to the deploy machine. Follow the provider's current docs for the steps",
       "url": "https://developers.cloudflare.com/",
-      "verify": "bun packages/server/scripts/deploy.ts production --dry-run"
+      "verify": "bun packages/server/scripts/deploy.ts production --dry-run",
+      "packages": ["server"]
+    },
+    {
+      "id": "cloudflare-account",
+      "title": "Have a Cloudflare account and an API token that can deploy Workers and edit DNS for the product zone, available to the deploy machine. Follow the provider's current docs for the steps",
+      "url": "https://developers.cloudflare.com/",
+      "verify": "bun packages/website/scripts/deploy.ts production --dry-run",
+      "without": ["server"]
     },
     {
       "id": "domain",
@@ -596,16 +628,19 @@
     },
     {
       "id": "d1",
-      "title": "Two D1 databases exist, <id>-prod and <id>-preview, and both database ids are in packages/server/wrangler.jsonc"
+      "title": "Two D1 databases exist, <id>-prod and <id>-preview, and both database ids are in packages/server/wrangler.jsonc",
+      "packages": ["server"]
     },
     {
       "id": "email-domain",
-      "title": "The product domain is onboarded for sending at the host's email service (DNS records verified) and inbound mail to team@<domain> is routed to the company mailbox. Follow the host's current docs for the steps"
+      "title": "The product domain is onboarded for sending at the host's email service (DNS records verified) and inbound mail to team@<domain> is routed to the company mailbox. Follow the host's current docs for the steps",
+      "packages": ["server"]
     },
     {
       "id": "stripe",
       "title": "The product's Stripe account (test and live mode) has Stripe Tax set up (origin address, default tax behaviour exclusive); scripts/stripe-catalogue.ts was run for test and live (products with tax codes, tax-exclusive prices by lookup key, customer portal, webhook endpoint to https://api.<domain>/api/webhooks/stripe pinned to the server's STRIPE_API_VERSION) and STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET are set per environment. Tax registrations are the owner's decision. Follow the provider's current docs for the steps",
-      "url": "https://docs.stripe.com/tax"
+      "url": "https://docs.stripe.com/tax",
+      "packages": ["server"]
     },
     {
       "id": "watch-project",
@@ -613,7 +648,8 @@
     },
     {
       "id": "cashbook-client",
-      "title": "The cashbook client <id>-worker is registered; CASHBOOK_URL, CASHBOOK_CLIENT and CASHBOOK_SECRET are Worker secrets"
+      "title": "The cashbook client <id>-worker is registered; CASHBOOK_URL, CASHBOOK_CLIENT and CASHBOOK_SECRET are Worker secrets",
+      "packages": ["server"]
     }
   ],
   "autopilot": {

@@ -2,12 +2,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { type InstallOps, install, publishCopy, stripMaps } from "./product-release-cli.ts";
+import { buildqArtifactCommand, buildqSiteCommand, type InstallOps, install, publishCopy, stripMaps } from "./product-release-cli.ts";
 import {
   type Deps,
   type EnvState,
   fillVars,
   inFreeze,
+  pagesFunctionsLost,
   parseReleaseConfig,
   type ReleaseConfig,
   release,
@@ -162,6 +163,113 @@ describe("product release: config + pure parts", () => {
     (nop.targets[2] as Record<string, unknown>).project = { prod: "x" };
     expect(() => parseReleaseConfig(JSON.stringify(nop))).toThrow(/no project for staging/);
   });
+  test("pages buildq: the site builds on the build queue; credentials only through the job's secret file", () => {
+    const bad = structuredClone(CONFIG) as typeof CONFIG;
+    Object.assign(bad.targets[2] as Record<string, unknown>, { build: "b {out}", buildq: { mem: 0 } });
+    expect(() => parseReleaseConfig(JSON.stringify(bad))).toThrow(/buildq.mem/);
+    const ok = structuredClone(CONFIG) as typeof CONFIG;
+    Object.assign(ok.targets[2] as Record<string, unknown>, { build: "b {out}", buildq: { cap: "linux,bun", mem: 4 } });
+    const t = parseReleaseConfig(JSON.stringify(ok)).targets[2] as Parameters<typeof buildqSiteCommand>[1];
+    const build = "cd web && VITE_KEY=$KEY bun run build && mv dist {out}";
+    const plain = buildqSiteCommand("acme", t, { commit: "abc123" }, build, "/s/r.json", null);
+    expect(plain).toStartWith(
+      "'build-run' '--sync' '.' '--git=abc123' '--label' 'acme-website-site' '--cap' 'linux,bun' '--mem' '4' '--result-file' '/s/r.json' -- ",
+    );
+    expect(plain).toContain(`mv dist "$BUILDQ_OUT/site"`);
+    expect(plain).not.toContain("--secret");
+    const withKey = buildqSiteCommand("acme", t, { commit: "abc123" }, build, "/s/r.json", "/s/site-env");
+    expect(withKey).toContain("'--secret' '/s/site-env'");
+    expect(withKey).toContain('< "$BUILDQ_SECRETS/site-env"');
+    // the job really exports KEY=<base64> lines before the build
+    const dir = mkdtempSync(join(tmpdir(), "prq-"));
+    writeFileSync(join(dir, "site-env"), `KEY=${Buffer.from("pk_live=1").toString("base64")}\n`);
+    const inner = withKey.slice(withKey.indexOf(" -- ") + 4);
+    const r = Bun.spawnSync(
+      ["bash", "-c", `eval ${inner.replace("cd web && VITE_KEY=$KEY bun run build && mv dist", 'printf %s "$KEY" >')}`],
+      {
+        env: { ...process.env, BUILDQ_SECRETS: dir, BUILDQ_OUT: dir },
+      },
+    );
+    expect(r.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "site"), "utf8")).toBe("pk_live=1");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  test("artifact buildq: dir and image artifacts build on the build queue from the commit's tree", () => {
+    for (const buildq of [{ mem: 0 }, { cap: "a b" }, { secret: "x" }, "linux"]) {
+      const bad = structuredClone(CONFIG) as Record<string, unknown>;
+      (bad.artifact as Record<string, unknown>).buildq = buildq;
+      expect(() => parseReleaseConfig(JSON.stringify(bad))).toThrow(/artifact.buildq/);
+    }
+    const dir = structuredClone(CONFIG) as Record<string, unknown>;
+    (dir.artifact as Record<string, unknown>).buildq = { cap: "linux,bun", cpus: 4 };
+    const d = buildqArtifactCommand(parseReleaseConfig(JSON.stringify(dir)), "abc123", { commit: "abc123" }, "/s/r.json");
+    expect(d).toStartWith(
+      "'build-run' '--sync' '.' '--git=abc123' '--label' 'acme-artifact' '--cap' 'linux,bun' '--cpus' '4' '--result-file' '/s/r.json' -- ",
+    );
+    expect(d).toContain("bun run build");
+    // build-run syncs no `.env*`: the committed ones come back from git before the build
+    expect(d).toContain("| xargs -0 -r git checkout HEAD --");
+    const envRepo = mkdtempSync(join(tmpdir(), "prq-env-"));
+    const g = (...a: string[]) => Bun.spawnSync(["git", "-C", envRepo, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+    g("init", "-q");
+    mkdirSync(join(envRepo, "web"));
+    writeFileSync(join(envRepo, "web", ".env.production"), "VITE_KEY=pk\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", "x");
+    rmSync(join(envRepo, "web", ".env.production"));
+    const restore = Bun.spawnSync(["bash", "-c", "git ls-files -z -- ':(glob).env*' ':(glob)**/.env*' | xargs -0 -r git checkout HEAD --"], { cwd: envRepo });
+    expect(restore.exitCode).toBe(0);
+    expect(readFileSync(join(envRepo, "web", ".env.production"), "utf8")).toBe("VITE_KEY=pk\n");
+    rmSync(envRepo, { recursive: true, force: true });
+    expect(d).toContain(`mv '\\''dist/acme-abc123'\\'' "$BUILDQ_OUT/artifact"`);
+    const img = structuredClone(CONFIG) as Record<string, unknown>;
+    img.artifact = {
+      kind: "image",
+      dockerfile: "ops/app.Dockerfile",
+      name: "acme",
+      platform: "linux/amd64",
+      args: { APP_VERSION: "{version}" },
+      buildq: { cap: "docker,linux", mem: 6 },
+    };
+    for (const t of (img.targets as Record<string, unknown>[]).filter((x) => x.type === "slots")) t.dir = undefined;
+    const i = buildqArtifactCommand(parseReleaseConfig(JSON.stringify(img)), "abc123", { version: "v1" }, "/s/r.json");
+    expect(i).toStartWith(
+      "'build-run' '--sync' '.' '--git=abc123' '--label' 'acme-artifact' '--cap' 'docker,linux' '--mem' '6' '--result-file' '/s/r.json' -- ",
+    );
+    // a clean archive of the commit as the context, the revision label, the image id and the saved image come back
+    expect(i).toContain("git archive HEAD");
+    expect(i).toContain("APP_VERSION=v1");
+    expect(i).toContain("org.opencontainers.image.revision=abc123");
+    expect(i).toContain('"$BUILDQ_OUT/iid"');
+    expect(i).toContain('"$BUILDQ_OUT/image.tar.zst"');
+    // the job refuses a tree that is not the commit
+    const inner = i.slice(i.indexOf(" -- ") + 4);
+    const probe = mkdtempSync(join(tmpdir(), "prq-art-"));
+    Bun.spawnSync(["git", "init", "-q", probe]);
+    Bun.spawnSync(["git", "-C", probe, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+    const r = Bun.spawnSync(["bash", "-c", `eval ${inner}`], { cwd: probe, env: { ...process.env, BUILDQ_OUT: probe } });
+    expect(r.exitCode).toBe(3);
+    expect(r.stderr.toString()).toContain("the job tree is not abc123");
+    rmSync(probe, { recursive: true, force: true });
+  });
+  test("pages functions: a repo-relative dir; verify status is a list of codes", () => {
+    const abs = structuredClone(CONFIG) as typeof CONFIG;
+    (abs.targets[2] as Record<string, unknown>).functions = "/srv/site";
+    expect(() => parseReleaseConfig(JSON.stringify(abs))).toThrow(/functions is a repo-relative directory/);
+    const ok = structuredClone(CONFIG) as typeof CONFIG;
+    (ok.targets[2] as Record<string, unknown>).functions = "packages/website";
+    expect(parseReleaseConfig(JSON.stringify(ok)).targets[2]?.functions).toBe("packages/website");
+    const st = structuredClone(CONFIG) as unknown as { envs: { verify?: unknown[] }[] };
+    (st.envs[0] as { verify?: unknown[] }).verify = [{ url: "u", status: "302" }];
+    expect(() => parseReleaseConfig(JSON.stringify(st))).toThrow(/status is a list/);
+  });
+  test("pages functions guard: declared or previously live Functions must stay", () => {
+    expect(pagesFunctionsLost(true, false, false)).toMatch(/declares functions/);
+    expect(pagesFunctionsLost(false, true, false)).toMatch(/ran Functions/);
+    expect(pagesFunctionsLost(false, false, false)).toBeNull(); // a plain static site
+    expect(pagesFunctionsLost(true, true, true)).toBeNull();
+    expect(pagesFunctionsLost(true, true, null)).toBeNull(); // unknown (no API token): never a false failure
+  });
   test("fillVars leaves unknown placeholders; quotes on demand", () => {
     expect(fillVars("a {env} {x} {y}", { env: "prod", x: "it's" })).toBe("a prod it's {y}");
     expect(fillVars("{x}", { x: "it's" }, true)).toBe("'it'\\''s'");
@@ -195,6 +303,10 @@ describe("product release: config + pure parts", () => {
     );
     expect(verifyMatches(v, 200, '{"release":"c"}', {}, { commit: "c" })).toMatch(/x-frame-options/);
     expect(verifyMatches({ url: "u" }, 503, "", {}, {})).toBe("status 503");
+    expect(verifyMatches({ url: "u" }, 302, "", {}, {})).toBe("status 302");
+    expect(verifyMatches({ url: "u", status: [302] }, 302, "", {}, {})).toBeNull();
+    expect(verifyMatches({ url: "u", status: [302] }, 404, "", {}, {})).toBe("status 404");
+    expect(verifyMatches({ url: "u", status: [204], method: "DELETE" }, 204, "", {}, {})).toBeNull();
     expect(
       verifyMatches(
         { url: "u", field: "version", equals: "{version}" },
@@ -291,6 +403,34 @@ describe("product release: run", () => {
     expect(v.exit).toBe(1);
     expect(String(result.note)).toMatch(/PARTIAL/);
     expect(w.log.some((l) => l.startsWith("restore"))).toBe(false);
+  });
+
+  test("only a site release whose upload is refused (guard restored it): 5 restored", async () => {
+    const w = world({ changed: { [B]: ["packages/website/a.astro"] }, fail: { "prod:website": 1 } });
+    const { v, result } = await withResult(() => release(cfg(), deps(w)));
+    expect(v.exit).toBe(5);
+    expect(result).toMatchObject({ state: "restored" });
+  });
+
+  test("verify with status: redirects are not followed, the method is passed", async () => {
+    const w = world();
+    const seen: string[] = [];
+    const d = deps(w);
+    const c = cfg();
+    (c.envs[1] as { verify?: unknown[] }).verify = [
+      { url: "https://acme.test/go/qa-test", status: [302] },
+      { url: "https://acme.test/touch", method: "DELETE", status: [204] },
+    ];
+    const health = d.fetch;
+    d.fetch = async (url, init) => {
+      if (!url.startsWith("https://acme.test/")) return health(url, init);
+      seen.push(`${init?.method} ${init?.redirect} ${url}`);
+      return { status: url.endsWith("/touch") ? 204 : 302, body: "", headers: {} };
+    };
+    const { v } = await withResult(() => release(c, d));
+    expect(v.exit).toBe(0);
+    expect(seen).toContain("GET manual https://acme.test/go/qa-test");
+    expect(seen).toContain("DELETE manual https://acme.test/touch");
   });
 
   test("freeze defers the target in production only; a job never lifts it", async () => {

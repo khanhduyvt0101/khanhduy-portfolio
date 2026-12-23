@@ -7,18 +7,20 @@ import { resolveSettings } from "./src/config.ts";
 import { shadowDiff } from "./src/fleet/cli.ts";
 import { firings, nextFiring, parseCron } from "./src/fleet/cron.ts";
 import {
+  agedRank,
   type CheckIn,
   computeBreakers,
   type Deps,
   dispatch,
   emitFleetEvent,
   fleetEventItem,
+  leasesNeeded,
   reap,
   runLane,
   schedulerCounts,
 } from "./src/fleet/engine.ts";
 import { entryKind, laneOf, makeEntry, priorityOf } from "./src/fleet/lanes.ts";
-import { fleetHold, type Manifest, type Owners, openQueue, writeManifest } from "./src/fleet/state.ts";
+import { fleetHold, type Item, type Manifest, type Owners, openQueue, writeManifest } from "./src/fleet/state.ts";
 import { interruptedByHost, retryBusy } from "./src/pipeline.ts";
 import { recurringClaimed, STALE_CLAIM_MS } from "./src/signal.ts";
 import type { Settings } from "./src/types.ts";
@@ -92,6 +94,7 @@ function fakeDeps(now: { t: number }, units: string[] = [], env: Record<string, 
       return true;
     },
     log: () => {},
+    leaseUnit: () => null,
   };
   return { deps, started, checks };
 }
@@ -183,6 +186,56 @@ describe("fleet lane + dispatch + reap", () => {
     writeFileSync(join(dir, "retry", "acme.bugfix.json"), JSON.stringify({ next_at: now.t - 1000 }));
     const { deps } = fakeDeps(now);
     expect((await runLane(dir, "care", deps)).enqueued).toEqual(["acme|retry|2026-12-15T10:12"]);
+  });
+
+  test("a retry woken for a support run ranks like support and starts while only the reserved leases are free", async () => {
+    const dir = host(
+      {
+        acme: [
+          ["retry", "retry", "7,37 * * * *"],
+          ["support", "support", "24 3,15 * * *"],
+        ],
+      },
+      { acme: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:12:30Z") };
+    mkdirSync(join(dir, "retry"), { recursive: true });
+    writeFileSync(join(dir, "retry", "acme.support.json"), JSON.stringify({ next_at: now.t - 1000 }));
+    const f = fakeDeps(now);
+    expect((await runLane(dir, "care", f.deps)).enqueued).toEqual(["acme|retry|2026-12-15T10:12"]);
+    const db = openQueue(dir);
+    expect(db.query<{ priority: number }, []>("select priority from items where job = 'retry'").get()?.priority).toBe(
+      priorityOf("support", "care"),
+    );
+    db.close();
+    leases(dir, 4); // 2 free = the reserved ones: a rank-4 retry would wait here until its TTL
+    const r = await dispatch(dir, f.deps);
+    expect(r.started).toEqual(["acme|retry|2026-12-15T10:12"]);
+    expect(f.started).toEqual(["acme-retry"]);
+  });
+
+  test("a retry for a low-rank job keeps the retry entry's own rank", async () => {
+    const dir = host(
+      {
+        acme: [
+          ["retry", "retry", "7,37 * * * *"],
+          ["feature", "feature", "0 3 * * *"],
+        ],
+      },
+      { acme: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:12:30Z") };
+    mkdirSync(join(dir, "retry"), { recursive: true });
+    writeFileSync(join(dir, "retry", "acme.feature.json"), JSON.stringify({ next_at: now.t - 1000 }));
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    const db = openQueue(dir);
+    expect(db.query<{ priority: number }, []>("select priority from items where job = 'retry'").get()?.priority).toBe(
+      priorityOf("retry", "care"),
+    );
+    db.close();
+    leases(dir, 4);
+    expect((await dispatch(dir, f.deps)).started).toEqual([]);
   });
 
   test("dispatch: priority, reserved leases, one writer per product, claim-time ownership", async () => {
@@ -361,6 +414,82 @@ describe("fleet review fixes", () => {
     await runLane(dir, "care", f.deps);
     await dispatch(dir, f.deps);
     expect(f.started).toEqual(["widget-bugfix"]);
+  });
+
+  test("a waiting follow-up ages within its TTL and starts on 2 free leases instead of expiring (lease starvation)", async () => {
+    const dir = host(
+      { acme: [["ops-followup", "ops-followup", "5,20,35,50 * * * *"]] },
+      { acme: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:05:30Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    const db = openQueue(dir);
+    const it = db.query<Item, []>("select * from items").get() as Item;
+    db.close();
+    // a care item of a 15 min job lives 30 min: aging steps of 10 min, two steps before it would expire
+    expect(it.expires_at - it.slot).toBe(30 * 60_000);
+    expect(agedRank(it, now.t)).toBe(4);
+    expect(agedRank(it, now.t + 10 * 60_000)).toBe(3);
+    expect(agedRank(it, now.t + 20 * 60_000)).toBe(2);
+    expect(agedRank(it, now.t + 24 * 3600_000)).toBe(1); // never past 1: an urgent fix (0) still goes first
+    expect(leasesNeeded(it, now.t, 2)).toBe(3);
+    expect(leasesNeeded(it, now.t + 20 * 60_000, 2)).toBe(2);
+    // 4 of 6 leases taken the whole time (as measured 2026-12-21): fresh, the follow-up keeps the reserved 2 free
+    leases(dir, 4);
+    const r1 = await dispatch(dir, f.deps);
+    expect(f.started).toEqual([]);
+    expect(r1.held[0]).toContain("leases 4/6 (rank 4, needs 3 free)");
+    // 20 min later it ranks like support work: starts on 2 free leases (one left for urgent), long before its TTL
+    now.t += 20 * 60_000;
+    const r2 = await dispatch(dir, f.deps);
+    expect(r2.started).toEqual(["acme|ops-followup|2026-12-15T10:05"]);
+    expect(r2.dropped).toEqual([]);
+  });
+
+  test("an aged item never takes the last free lease and never jumps an urgent fix", async () => {
+    const dir = host(
+      {
+        acme: [["ops-followup", "ops-followup", "5,20,35,50 * * * *"]],
+        widget: [["bugfix-urgent", "bugfix", "*/30 * * * *"]],
+      },
+      { acme: { care: { mode: "fleet" } }, widget: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:05:30Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    // 5 of 6 taken at 10:30: the aged follow-up (rank 2, needs 2) waits, the urgent fix takes the last lease
+    now.t = T("2026-12-15T10:30:30Z");
+    await runLane(dir, "care", f.deps);
+    leases(dir, 5);
+    const r = await dispatch(dir, f.deps);
+    expect(f.started).toEqual(["widget-bugfix-urgent"]);
+    expect(r.held.some((h) => h.startsWith("acme|ops-followup") && h.includes("rank 2, needs 2 free"))).toBe(true);
+  });
+
+  test("a recent start whose runner already took its lease counts once, not twice", async () => {
+    const dir = host(
+      {
+        acme: [["bugfix", "bugfix", "*/5 * * * *"]],
+        widget: [["ops-followup", "ops-followup", "7 * * * *"]],
+      },
+      { acme: { care: { mode: "fleet" } }, widget: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const f = fakeDeps(now);
+    await runLane(dir, "care", f.deps);
+    await dispatch(dir, f.deps);
+    expect(f.started).toEqual(["acme-bugfix"]);
+    // a minute later acme's runner holds its lease (one of 3 live ones); widget's follow-up is fresh (needs 3 free)
+    now.t = T("2026-12-15T10:07:30Z");
+    await runLane(dir, "care", f.deps);
+    leases(dir, 3);
+    const twice = fakeDeps(now, ["kit-ap-acme-bugfix"]);
+    twice.deps.leaseUnit = () => null; // no unit known for the lease: the start counts on top (3 + 1)
+    expect((await dispatch(dir, twice.deps, { dryRun: true })).held[0]).toContain("leases 4/6");
+    const once = fakeDeps(now, ["kit-ap-acme-bugfix"]);
+    once.deps.leaseUnit = () => "kit-ap-acme-bugfix"; // the lease holder runs in acme's unit: counted once
+    expect((await dispatch(dir, once.deps)).started).toEqual(["widget|ops-followup|2026-12-15T10:07"]);
   });
 });
 
@@ -824,6 +953,28 @@ describe("final review fixes (2026-12-15)", () => {
     // a stale entry from an older reaper (until before openedAt) is not kept
     const stale = { "acme|feature|agent_error": { openedAt: now, until: now - 4 * 3600_000, fails: 3, reason: "" } };
     expect(computeBreakers(join(dir, "ledger.db"), m, stale, now)["acme|feature|agent_error"]).toBeUndefined();
+  });
+
+  test("breaker: settling the failure closes it, so the job's next slot runs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kit-fleet-b3-"));
+    const db = ledger(dir);
+    const now = T("2026-12-15T10:00:00Z");
+    const add = (id: string, status: string, outcome: string, h: number) =>
+      db.query("insert into runs values (?, 'acme', 'bugfix', ?, ?, ?)").run(id, status, outcome, now - h * 3600_000);
+    for (const h of [1, 2, 3]) add(`b${h}`, "failed", "deploy_failed", h);
+    const m: Manifest = {
+      version: 1,
+      generatedAt: "",
+      products: { acme: { repo: dir, entries: [makeEntry("acme", "acme-bugfix", "0 3 * * *", "x", {})] } },
+    };
+    const open = () => Object.keys(computeBreakers(join(dir, "ledger.db"), m, {}, now));
+    expect(open()).toEqual(["acme|bugfix|deploy_failed"]);
+    add("b1.closed", "ok", "decided", 0);
+    expect(open()).toEqual([]);
+    // a new failure after the settled one starts a new count
+    add("b0", "failed", "deploy_failed", 0.5);
+    expect(open()).toEqual([]);
+    db.close();
   });
 
   test("lastStart: a run that ENDED after the next slot does not mark that slot as already run", async () => {

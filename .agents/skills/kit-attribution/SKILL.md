@@ -26,6 +26,8 @@ channel (`attribution.md` rule 1). All values lowercase, short codes:
    (web pack, `app/routes/go.ts`): it redirects to the page with the UTM tags, and only to a page of this site, and
    sets the HttpOnly touch cookies on the same response. A custom site mounts `attributionResponse` of
    `kit/core/attribution` (both `/go` and `/touch`; Node adapter `src/node.ts`) instead of porting the routes.
+   On Cloudflare Pages the routes are Pages Functions: the release target sets `functions` and production `verify`
+   checks `/go/qa-test` (`status: [302]`) and `DELETE /touch` (`status: [204]`), so a static-only upload rolls back.
    A short code `/go/<code>` (one lowercase word, not a channel like `yt`) is tagged by the handler itself
    (`utm_source=video`, `utm_content`/`ref` = code, `codes.campaign` option) and every click sends `link_clicked`.
 2. Test traffic uses `utm_source=qa-test`: the growth funnel and the real-users filter drop it. Links between the

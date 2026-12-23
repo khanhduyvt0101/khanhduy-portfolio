@@ -27,6 +27,20 @@ export type TargetType = "slots" | "pages" | "command";
 /** A hook: one command for every environment, or one per environment id. */
 export type Hook = string | Record<string, string>;
 
+/** Remote site build (TargetSpec.buildq). */
+export interface SiteBuildq {
+  /** build-run --cap (e.g. "linux,bun"), --mem GB, --cpus N. */
+  cap?: string;
+  mem?: number;
+  cpus?: number;
+  /**
+   * Per environment (or one for all): a release-host command writing the job's credentials file `{file}` as
+   * `KEY=<base64 of the value>` lines (mode 0600); the job exports them before `build`. Only for values the build
+   * really bakes in (public client keys); never deploy tokens.
+   */
+  secret?: Hook;
+}
+
 export interface TargetSpec {
   id: string;
   type: TargetType;
@@ -61,6 +75,18 @@ export interface TargetSpec {
   site?: string;
   /** pages: per-environment build writing the site into {out} (runs before any switch). */
   build?: Hook;
+  /**
+   * pages: run `build` on the build queue instead of the release host (build-run: the commit's tree, `{out}` = the
+   * job's output folder, fetched back). The build must need no credentials beyond what `secret` hands it; deploy
+   * tokens stay on the release host.
+   */
+  buildq?: SiteBuildq;
+  /**
+   * pages: repo-relative directory holding the site's `functions/` folder (Pages Functions: `/go`, `/touch`, ...);
+   * wrangler runs there so the deployment carries them. A deployment without Functions after one with them (or with
+   * this set) is restored at once and the target fails (static-only uploads used to drop the routes silently).
+   */
+  functions?: string;
   // command
   live?: string;
   deploy?: string;
@@ -86,6 +112,10 @@ export interface VerifySpec {
   equals?: string;
   /** Response headers that must contain these values (case-insensitive). */
   headers?: Record<string, string>;
+  /** Accepted statuses (default any 2xx). Set = redirects are not followed, so a 302 route can be asserted. */
+  status?: number[];
+  /** Request method (default GET), e.g. `DELETE` for a route that only answers writes. */
+  method?: string;
   tries?: number;
   /** Only when one of these targets went out in this environment (default: always). */
   targets?: string[];
@@ -127,6 +157,20 @@ export interface ArtifactSpec {
   retain?: string;
   /** Artifacts kept (default 3). */
   keep?: number;
+  /**
+   * Build the artifact on the build queue instead of the release host: `dir` = `build` in the job's checkout of the
+   * commit, `out` comes back; `image` = docker build in a `docker` job (own engine), the image comes back as a
+   * `docker save` stream and is loaded here (same image id). cap/mem/cpus as a site build's; no credentials go along.
+   * The build queue unavailable (exit 75/76/255) = the build runs here as before, logged.
+   */
+  buildq?: ArtifactBuildq;
+}
+
+/** Remote artifact build (ArtifactSpec.buildq): build-run --cap, --mem GB, --cpus N. */
+export interface ArtifactBuildq {
+  cap?: string;
+  mem?: number;
+  cpus?: number;
 }
 
 export interface ReleaseConfig {
@@ -186,6 +230,13 @@ export function parseReleaseConfig(text: string): ReleaseConfig {
   if (c.artifact?.kind === "dir") need(c.artifact.build && c.artifact.out, "a dir artifact needs build and out");
   if (c.artifact?.kind === "image")
     need(c.artifact.dockerfile && c.artifact.name, "an image artifact needs dockerfile and name");
+  if (c.artifact?.buildq !== undefined) {
+    const b = c.artifact.buildq as ArtifactBuildq & { secret?: unknown };
+    need(b && typeof b === "object" && b.secret === undefined, "artifact.buildq is an object (cap, mem, cpus)");
+    need(b.cap === undefined || /^[A-Za-z0-9_.,:<>=-]+$/.test(b.cap), "artifact.buildq.cap");
+    for (const k of ["mem", "cpus"] as const)
+      need(b[k] === undefined || (Number.isInteger(b[k]) && (b[k] as number) > 0), `artifact.buildq.${k}`);
+  }
   need(Array.isArray(c.envs) && c.envs.length, "envs[] is required");
   const envs = new Set<string>();
   for (const e of c.envs ?? []) {
@@ -194,7 +245,14 @@ export function parseReleaseConfig(text: string): ReleaseConfig {
       `bad or duplicate env ${e?.id}`,
     );
     envs.add(e.id);
-    for (const v of e.verify ?? []) need(typeof v?.url === "string" && v.url, `env ${e.id}: verify[].url`);
+    for (const v of e.verify ?? []) {
+      need(typeof v?.url === "string" && v.url, `env ${e.id}: verify[].url`);
+      if (v.status !== undefined)
+        need(
+          Array.isArray(v.status) && v.status.length && v.status.every((n) => Number.isInteger(n)),
+          `env ${e.id}: verify[].status is a list of status codes`,
+        );
+    }
   }
   need(Array.isArray(c.targets) && c.targets.length, "targets[] is required");
   const ids = new Set<string>();
@@ -213,6 +271,18 @@ export function parseReleaseConfig(text: string): ReleaseConfig {
       need(t.project && typeof t.project === "object", `target ${t.id}: pages needs project per env`);
       for (const e of targetEnvs(c as ReleaseConfig, t)) need(t.project?.[e], `target ${t.id}: no project for ${e}`);
       need(t.site || t.build, `target ${t.id}: pages needs site or build`);
+      if (t.buildq !== undefined) {
+        const b = t.buildq as SiteBuildq;
+        need(t.build && b && typeof b === "object", `target ${t.id}: buildq needs build and is an object`);
+        need(b.cap === undefined || /^[A-Za-z0-9_.,:<>=-]+$/.test(b.cap), `target ${t.id}: buildq.cap`);
+        for (const k of ["mem", "cpus"] as const)
+          need(b[k] === undefined || (Number.isInteger(b[k]) && (b[k] as number) > 0), `target ${t.id}: buildq.${k}`);
+      }
+      if (t.functions !== undefined)
+        need(
+          typeof t.functions === "string" && t.functions && !t.functions.startsWith("/") && !t.functions.includes(".."),
+          `target ${t.id}: functions is a repo-relative directory`,
+        );
     }
     if (t.type === "command")
       need(t.live && t.deploy && t.restore, `target ${t.id}: command needs live, deploy, restore`);
@@ -291,7 +361,7 @@ export function verifyMatches(
   headers: Record<string, string>,
   vars: Record<string, string>,
 ): string | null {
-  if (status < 200 || status >= 300) return `status ${status}`;
+  if (v.status ? !v.status.includes(status) : status < 200 || status >= 300) return `status ${status}`;
   if (v.field) {
     let got: unknown;
     try {
@@ -320,10 +390,22 @@ export function failureVerdict(
   const back = switched.every((id) => now[id] && now[id] === prev[id]);
   const self = switched.every((id) => {
     const t = specs.find((s) => s.id === id);
-    return t?.type === "slots" || t?.selfRestores;
+    // pages: a failed upload never moved the canonical deployment; the Functions guard restores its own switch
+    return t?.type === "slots" || t?.type === "pages" || t?.selfRestores;
   });
   if (back && self) return { exit: 5, state: "restored" };
   return { exit: 1, state: "live" };
+}
+
+/**
+ * Pages Functions guard. Pure: why a new Pages deployment must not stay live, or null. `declared` = the target sets
+ * `functions`; `before` / `after` = the previous and the new canonical deployment use Functions (null = unknown).
+ */
+export function pagesFunctionsLost(declared: boolean, before: boolean | null, after: boolean | null): string | null {
+  if (after !== false) return null;
+  if (declared) return "the target declares functions but the new deployment has none";
+  if (before) return "the live deployment ran Functions and the new one has none (set the target's functions dir)";
+  return null;
 }
 
 /** Group targets into runs of the same `stage` (side by side), keeping declared order. Pure. */
@@ -380,7 +462,10 @@ export interface Deps {
     current: string,
     vars: Record<string, string>,
   ): Promise<boolean>;
-  fetch(url: string): Promise<{ status: number; body: string; headers: Record<string, string> }>;
+  fetch(
+    url: string,
+    init?: { method?: string; redirect?: "follow" | "manual" },
+  ): Promise<{ status: number; body: string; headers: Record<string, string> }>;
   sleep(ms: number): Promise<void>;
   env: Record<string, string | undefined>;
   touch(file: string): void;
@@ -643,7 +728,10 @@ async function verifyOne(v: VerifySpec, vars: Record<string, string>, d: Deps): 
   const tries = v.tries ?? 8;
   for (let i = 0; i < tries; i++) {
     try {
-      const r = await d.fetch(fillVars(v.url, vars));
+      const r = await d.fetch(fillVars(v.url, vars), {
+        method: v.method ?? "GET",
+        redirect: v.status ? "manual" : "follow",
+      });
       why = verifyMatches(v, r.status, r.body, r.headers, vars);
     } catch (e) {
       why = String(e).slice(0, 120);

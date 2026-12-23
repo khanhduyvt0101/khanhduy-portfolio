@@ -11,6 +11,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tryReadJson } from "../fsx.ts";
 import type { Finding } from "./doctor.ts";
+import editionDependencies from "./release-smoke-dependencies.json" with { type: "json" };
 
 export const WORKER_INPUTS = "packages/server/scripts/lib/worker-inputs.ts";
 /** Dependencies that mean accounts or payments (a critical flow exists). */
@@ -31,12 +32,14 @@ function packageJsons(root: string): string[] {
 }
 
 /** The auth/billing dependency names the product uses (empty = no critical flow to declare). */
-export function criticalDeps(root: string): string[] {
+export function criticalDeps(root: string, extraDependencies: readonly string[] = editionDependencies): string[] {
   const names = new Set<string>();
+  const extra = new Set(extraDependencies);
   for (const file of packageJsons(root)) {
     const pkg = tryReadJson<Record<string, Record<string, string> | undefined>>(file);
     for (const k of ["dependencies", "devDependencies"])
-      for (const name of Object.keys(pkg?.[k] ?? {})) if (AUTH_OR_BILLING.test(name)) names.add(name);
+      for (const name of Object.keys(pkg?.[k] ?? {}))
+        if (AUTH_OR_BILLING.test(name) || extra.has(name)) names.add(name);
   }
   return [...names].sort();
 }
@@ -45,6 +48,7 @@ export async function checkReleaseFlows(
   root: string,
   release: { smoke?: { flows?: unknown[] } } | undefined,
   findings: Finding[],
+  extraDependencies: readonly string[] = editionDependencies,
 ): Promise<void> {
   const file = join(root, WORKER_INPUTS);
   // loaded only here: a platform install has no rollout module (install-shape.test.ts)
@@ -77,7 +81,7 @@ export async function checkReleaseFlows(
           });
       }
   }
-  const deps = criticalDeps(root);
+  const deps = criticalDeps(root, extraDependencies);
   if (deps.length && !release?.smoke?.flows?.length)
     findings.push({
       id: "release-smoke-missing",

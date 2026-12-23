@@ -5,7 +5,8 @@
     "Script error.",
     "AbortError: The user aborted a request",
     "AbortError: signal is aborted without reason",
-    "NetworkError when attempting to fetch resource (navigation)"
+    "NetworkError when attempting to fetch resource (navigation)",
+    "Object Not Found Matching Id:"
   ],
   "frameUrlPrefixes": ["chrome-extension://", "moz-extension://", "safari-extension://", "safari-web-extension://"]
 }

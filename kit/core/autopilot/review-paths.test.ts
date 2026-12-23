@@ -45,6 +45,7 @@ test("missing reviewer holds only when required and lists at most three paths", 
 
 function commands(file: string, exit = 0): Exec {
   return async (cmd) => {
+    if (cmd[1] === "rev-parse") return { code: 0, stdout: "a".repeat(40) + "\n", stderr: "" };
     if (cmd[0] === "git") return { code: 0, stdout: cmd.includes("--name-only") ? file + "\0" : "patch", stderr: "" };
     return { code: exit, stdout: "", stderr: "" };
   };
@@ -114,6 +115,25 @@ test("pricing requires the owner across profiles even without review paths", asy
     });
     expect(askOf({ outcome: "pr_open", action: result.action ?? "" })).toBe("owner");
   }
+});
+
+test("a test file never holds for the owner: tests ship no price", () => {
+  const s = settings();
+  for (const file of [
+    "packages/server/test/catalog-pages.test.ts",
+    "src/pricing.test.ts",
+    "app/plans/pro.spec.tsx",
+    "billing/price_test.go",
+    "tests/test_prices.py",
+  ])
+    expect(pricingHold([file], s.review.pricing, url)).toBeNull();
+  // the same change with a shipped pricing file still waits, and names only that file
+  expect(pricingHold(["src/pricing.test.ts", "src/pricing.ts"], s.review.pricing, url)).toMatchObject({
+    allow: false,
+    action: `needs: owner(money) price or plan change in src/pricing.ts: review and merge ${url}`,
+  });
+  // a folder named test is no test file (a file-based router serves it)
+  expect(pricingHold(["pages/test/pricing.ts"], s.review.pricing, url)?.allow).toBeFalse();
 });
 
 test("driver declarations and numeric cost aliases distinguish reported zero from missing cost", () => {

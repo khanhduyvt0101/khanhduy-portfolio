@@ -13,6 +13,7 @@ import { dirname, join, posix } from "node:path";
 import { type Kit, moduleFiles } from "./kitsource.ts";
 import { moduleSource } from "./lanes.ts";
 import { packageClosure } from "./package-closure.ts";
+import { clearPinnedBunCopies } from "./pinned-bun-install.ts";
 import { KitError } from "./result.ts";
 import { stripLaunches, withoutComments } from "./thin.ts";
 
@@ -22,7 +23,7 @@ import { stripLaunches, withoutComments } from "./thin.ts";
  *
  *   .kit/pin -> /opt/kit/releases/<kit.commit>
  *
- * Native code by path (`../../.kit/pin/core/mobile/ios` in an Xcode/XcodeGen project, a Gradle `projectDir` with its
+ * Native code by path (`../../.kit/pin/core/mobile/ios/KitMobile` in an Xcode/XcodeGen project, a Gradle `projectDir` with its
  * build directory moved into the product: the release is read-only), JavaScript as an installable package that
  * kit-release builds for the revision (`"@kit/watch": "file:<to root>/.kit/pin/packages/@kit/watch"`; the package
  * manager copies it into node_modules). `kit update` re-points the link with every pin move, so the link and the
@@ -295,6 +296,8 @@ export function writePinLink(root: string, commit: string, ids: readonly string[
   if (state !== "missing") rmSync(p, { force: true });
   mkdirSync(dirname(p), { recursive: true });
   symlinkSync(pinTarget(commit), p);
+  // the copies of the old revision's packages in node_modules must not be overwritten in place (pinned-bun-install.ts)
+  clearPinnedBunCopies(root);
 }
 
 /**

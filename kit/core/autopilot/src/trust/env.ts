@@ -87,6 +87,15 @@ export function treeEnv(
   return { ...out, ...set };
 }
 
+/**
+ * `KIT_GATE_REQUIRE_COMPLETE` of a command in an untrusted run's worktree: "1" (a gate there must cover the change),
+ * unless the runner's own call says "0". Its run-branch push does: the push's pre-push hook runs the product's fast
+ * gate as a pre-check after the runner's complete gate judged this tree, and a fast gate with no step for the change
+ * (blog content, store metadata) failed finished, gated runs as runner_error ("gate fast checked nothing").
+ */
+export const gateCompleteness = (set: Record<string, string | undefined> = {}): "0" | "1" =>
+  set.KIT_GATE_REQUIRE_COMPLETE === "0" ? "0" : "1";
+
 /** Is `dir` the worktree `tree` or inside it. */
 export function inside(dir: string, tree: string): boolean {
   const d = resolve(dir);

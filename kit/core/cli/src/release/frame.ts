@@ -343,6 +343,24 @@ const gitOut = (root: string, args: string[]) => {
   return r.exitCode === 0 ? r.stdout.toString().trim() : null;
 };
 
+/**
+ * What the root-run gate wrote into a checkout of another user goes back to that user: its installs, builds and dev
+ * servers leave root-owned directories, and the release command, which runs those tools as the owner, then stops with
+ * EEXIST or a permission error. Links are not followed; a file with a second hard link is left alone (it is the
+ * package manager's cache too; its directory is enough to replace it).
+ */
+export function giveBackToOwner(
+  root: string,
+  uid = process.getuid?.() ?? -1,
+  exec: (cmd: string[]) => void = (cmd) => void Bun.spawnSync(cmd, { stdout: "ignore", stderr: "inherit" }),
+): boolean {
+  const owner = statSync(root);
+  if (uid !== 0 || owner.uid === 0) return false;
+  const own = ["-user", "0", "(", "!", "-type", "f", "-o", "-links", "1", ")"];
+  exec(["find", root, "-xdev", ...own, "-exec", "chown", "-h", `${owner.uid}:${owner.gid}`, "{}", "+"]);
+  return true;
+}
+
 /** A complete full gate (every step run or reused, none skipped), no commit status: it records the tree's proof. */
 const defaultGate = async (root: string) => {
   const r = Bun.spawnSync(["bun", CLI_MAIN, "gate", "full", "--no-status"], {
@@ -351,6 +369,7 @@ const defaultGate = async (root: string) => {
     env: { ...process.env, KIT_GATE_REQUIRE_COMPLETE: "1", ...releaseUrgency() },
     stdio: ["ignore", "inherit", "inherit"],
   });
+  giveBackToOwner(root);
   return r.exitCode === 0;
 };
 

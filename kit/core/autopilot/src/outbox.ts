@@ -300,6 +300,7 @@ export async function watchRun(
  * fix. Records one ledger row (`<run_id>.closed`, kind `decision`, `ok / decided`, the note as summary, no cost) and
  * queues its `autopilot.run` event: the hub's "decisions waiting" rule is "newest needs_you run of a job with no later
  * ok run", so the closing row clears the wait without a fake agent run. Idempotent (same row and event uuid).
+ * The job's earlier failed attempts at the same change are settled with it (`earlierAttempts`).
  */
 export function closeDecision(
   ledger: Ledger,
@@ -362,7 +363,35 @@ export function closeDecision(
   };
   ledger.upsertRun(record);
   queueRunEvent(ledger, s, record);
+  if (local)
+    for (const e of earlierAttempts(ledger, local))
+      closeDecision(ledger, s, e.run_id, `settled with the later attempt ${runId}: ${text}`, now);
   return { record };
+}
+
+/** How far back settling a run looks for the job's earlier attempts at the same change. */
+const ATTEMPT_MS = 14 * 86400_000;
+
+/**
+ * The job's earlier failed runs, not settled yet, that worked on the same change as `r`: the same PR, or issues that
+ * `r` worked on too (all of them). Settling only the last attempt left the ones before it open for good: nothing else
+ * closes them when the precheck finds no work left, so each aged past its budget alone (one handed to the
+ * follow-up job too, whose re-run is that later attempt). A run that asks for
+ * something is never one of them, and one that names neither a PR nor an issue needs its own close.
+ */
+export function earlierAttempts(ledger: Ledger, r: RunRecord): RunRecord[] {
+  const all = ledger.listRuns(r.started_at - ATTEMPT_MS, 3000, r.product);
+  const ids = new Set(all.map((x) => x.run_id));
+  return all.filter(
+    (x) =>
+      x.job === r.job &&
+      x.started_at < r.started_at &&
+      !x.run_id.includes(".") &&
+      !ids.has(`${x.run_id}.closed`) &&
+      ["failed", "timeout", "abandoned"].includes(x.status) &&
+      !askOf(x) &&
+      ((!!x.pr_url && x.pr_url === r.pr_url) || (x.issues.length > 0 && x.issues.every((i) => r.issues.includes(i)))),
+  );
 }
 
 /** How far back a healthy precheck looks for the job's precheck failures to settle. */
@@ -548,14 +577,19 @@ export { checkInSlug };
  * schedule from the job's), whatever the outcome; held and skipped starts included. A job whose scheduler stops
  * firing then misses its slot, watch opens one `missed` issue and its owner alert sends one message. Failed runs are
  * reported by the runner itself, so the check-in never says `error` (that would alert twice). Production runner
- * only (same rule as `queueRunEvent`), best effort: sent at once, never queued (a late check-in is worthless).
+ * only (same rule as `queueRunEvent`), best effort: never queued in the outbox (a check-in hours late is worthless),
+ * but a watch that is restarting (network error, 5xx, 429) gets `CHECKIN_RETRY_MS` more tries: one lost check-in
+ * during a 10 s watch restart left pilotfuel's 6-hourly bugfix `missed` on the Hub for 2 h although it ran on time.
  */
+export const CHECKIN_RETRY_MS = [5_000, 20_000, 60_000];
+
 export async function sendCheckIn(
   s: Settings,
   job: Job,
   r: { status: string; outcome: string },
   env: Record<string, string | undefined>,
   now = Date.now(),
+  retryMs: readonly number[] = CHECKIN_RETRY_MS,
 ): Promise<boolean> {
   // a job with its own check-in project (`job.watch`) sends with that project's key (the key decides the project)
   const key = env[job.watch?.keyEnv ?? s.watch.keyEnv];
@@ -570,13 +604,22 @@ export async function sendCheckIn(
     // the same config `autopilot monitors` registers whenever the schedule is (re)installed (monitors.ts)
     monitor_config: monitorConfig(job, queueMin(s, job.id, now)),
   };
-  const res = await fetch(`${s.watch.url.replace(/\/+$/, "")}/v1/batch`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({ items: [item] }),
-    signal: AbortSignal.timeout(10_000),
-  }).catch(() => null);
-  return !!res && res.ok;
+  const url = `${s.watch.url.replace(/\/+$/, "")}/v1/batch`;
+  const body = JSON.stringify({ items: [item] });
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => null);
+    if (res?.ok) return true;
+    // a 4xx (bad key, refused item) will not get better by asking again
+    const transient = !res || res.status >= 500 || res.status === 429 || res.status === 408;
+    const wait = retryMs[attempt];
+    if (!transient || wait === undefined) return false;
+    await Bun.sleep(wait);
+  }
 }
 
 /** The product's job list as the hub shows it: the `autopilot.jobs` event props (kit.config is the source). */

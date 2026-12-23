@@ -18,3 +18,11 @@ Rule: `support.md` rule 13. Module: `kit/core/support-chat/README.md`. Websites 
    live page reaches the desk's QA inbox (the test swaps the page's inbox id for the QA inbox's; delete its contact).
 5. Answering chats: the desk's conversations are user conversations under rules 3-5; a bug found in a chat is
    linked to a bug id like a report.
+
+## Discord support server
+
+Discord support server: the same responder answers posts in the product's own Discord server as the product's bot
+(`discord.sources` in the responder config, README "Discord support server"). Enable it per guild with the forum /
+text channel ids, the bot token (env or dotenv-file key) and, for live tests, a hidden test channel + a test bot in
+`testAuthors`; check with `support-chat discord check`. Old unanswered posts: `support-chat discord backlog` (dry
+list), then `--run`. Team members' replies keep the bot quiet in that thread; never answer as the bot by hand there.

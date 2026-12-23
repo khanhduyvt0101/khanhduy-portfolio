@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { push, pushResumed, type Worktree } from "./src/git.ts";
+import { gateCompleteness } from "./src/trust/env.ts";
 import { realExec } from "./src/util.ts";
 
 const git = (cwd: string, ...args: string[]) => {
@@ -108,6 +109,33 @@ describe("git push reasons", () => {
       await push(realExec, ["origin", "HEAD:refs/heads/ap/blog/run3"], a);
       expect(git(a, "ls-remote", "origin", "refs/heads/ap/blog/run3")).toStartWith(git(a, "rev-parse", "HEAD"));
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the pre-push fast gate is not held to cover the change (the runner gated the tree already)", async () => {
+    const { root, a } = repos();
+    const was = process.env.KIT_GATE_REQUIRE_COMPLETE;
+    try {
+      // a runner whose environment demands complete gates (an untrusted run's worktree commands get "1")
+      process.env.KIT_GATE_REQUIRE_COMPLETE = "1";
+      const hook = join(a, ".git", "hooks", "pre-push");
+      writeFileSync(
+        hook,
+        "#!/bin/sh\n[ \"$KIT_GATE_REQUIRE_COMPLETE\" = 1 ] && { echo 'gate fast checked nothing'; exit 5; }\nexit 0\n",
+      );
+      chmodSync(hook, 0o755);
+      git(a, "commit", "--quiet", "--allow-empty", "-m", "blog post");
+      await push(realExec, ["origin", "HEAD:refs/heads/ap/blog/run4"], a);
+      expect(git(a, "ls-remote", "origin", "refs/heads/ap/blog/run4")).toStartWith(git(a, "rev-parse", "HEAD"));
+      // the tainted runner's env filter keeps the push's "0" and demands "1" of everything else
+      expect(gateCompleteness({ KIT_GATE_REQUIRE_COMPLETE: "0" })).toBe("0");
+      expect(gateCompleteness({})).toBe("1");
+      expect(gateCompleteness({ KIT_GATE_REQUIRE_COMPLETE: undefined })).toBe("1");
+      expect(gateCompleteness({ KIT_GATE_REQUIRE_COMPLETE: "" })).toBe("1");
+    } finally {
+      if (was === undefined) delete process.env.KIT_GATE_REQUIRE_COMPLETE;
+      else process.env.KIT_GATE_REQUIRE_COMPLETE = was;
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -43,7 +43,9 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
 4. Reply policy. The agent replies itself, through the feedback service's reply operation, to:
    acknowledgements of a bug ("we can reproduce it, a fix is on the way"), "fixed" notices, and answers that are
    grounded in the product's docs or code. Replies are short, honest, in the user's language, name only shipped
-   behaviour, and promise no dates.
+   behaviour, and promise no dates. Every mail sent (replies and "fixed" notices) also lands in the Sent folder of
+   the sending address's mailbox, same Message-ID (feedback service `sent-copy`): a person checking that mailbox
+   must see what went out, and a missing copy reads as "never sent".
    Money, refunds, legal requests, account or data deletion, and anything that changes a user's data need the
    owner: the agent prepares the reply and asks one yes/no decision with an expiry (default 72 h; expired =
    declined, the user gets the safe answer). Ask with buttons or a one-word answer, never an essay; batch several
@@ -192,7 +194,8 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     `new` 2 h to a first triage, `needs_info` 48 h after the ask (then the support job settles it from what is
     attached or closes it with a polite note; never a second ask), `triaged` 24 h (a bug fixed or in progress, an
     idea decided: build, plan or decline), `in_progress` 12 h. At 75 % of a budget kit-sla wakes the product's job
-    that owns the status (`new`/`needs_info`: support, triaged bug: bugfix, triaged idea: feature); past it, the
+    that owns the status (`new`/`needs_info`: support, or for an internal report its bug/idea job; triaged bug:
+    bugfix, triaged idea: feature); past it, the
     escalation ladder. Copies of one report (a product's own notification mail routed back to its support mailbox,
     the same text twice) and sales mail close by themselves in the support precheck.
     Why: reports sat 4 days in `needs_info`, `new` and `triaged` with nobody waking the job that owned them; an

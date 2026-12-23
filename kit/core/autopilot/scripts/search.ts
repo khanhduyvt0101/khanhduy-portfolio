@@ -21,7 +21,8 @@
  * hreflang, valid JSON-LD, no links to missing pages), Search Console's sitemap errors and URL Inspection of
  * `HEALTH_INSPECT` of them (problems Google saw at a crawl of the last 7 days). Each kind of problem becomes one watch
  * error (fingerprint `site-health/<kind>/<host>`), so the product's bugfix job fixes it like any other error and
- * watch reopens the issue when it comes back. The sample rotates daily, so every URL is seen within days.
+ * watch reopens the issue when it comes back. The sample rotates daily, so every URL is seen within days; page
+ * quality (`meta`, `headings`, `images`) runs on every sitemap URL each day, so its issue lists every failing page.
  *
  * Sitemaps: the `Sitemap:` lines of robots.txt, else the first of /sitemap.xml, /sitemap-index.xml,
  * /sitemap_index.xml that answers; sitemap indexes are followed (bounded).
@@ -43,10 +44,23 @@
  * (service account JSON, or a path to it; the account is a user of the Search Console property), or
  * `GSC_TOKEN_COMMAND` (prints an OAuth access token); `GSC_PROPERTY` (default `sc-domain:<domain>`);
  * `BING_WEBMASTER_API_KEY`; `INDEXNOW_KEY`. Exit 0 also when a source fails (the line says why), 1 on bad usage.
+ *
+ * `DATA_BACKEND_URL` + `DATA_BACKEND_KEY` (optional, `search-backend.ts`): `collect` reads the same numbers through a
+ * data backend's typed site intents instead of the engines (the backend holds their credentials); `submit` is unchanged.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import {
+  analyticsInput,
+  backendHealth,
+  backendRows,
+  bingRowsOf,
+  type DataBackend,
+  dataBackend,
+  type GscDim,
+  gscRowsOf,
+} from "./search-backend.ts";
 import { checkSite, gscHealth, healthItems } from "./site-health.ts";
 
 const DAY = 86_400_000;
@@ -326,8 +340,9 @@ export async function googleToken(): Promise<string | null> {
   return ((await response.json()) as { access_token: string }).access_token;
 }
 
+export const gscProperty = (domain: string) => process.env.GSC_PROPERTY?.trim() || `sc-domain:${domain}`;
 export const gscBase = (domain: string) =>
-  `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(process.env.GSC_PROPERTY?.trim() || `sc-domain:${domain}`)}`;
+  `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(gscProperty(domain))}`;
 
 async function gscQuery(token: string, domain: string, body: object) {
   const response = await fetch(`${gscBase(domain)}/searchAnalytics/query`, {
@@ -362,13 +377,21 @@ export const HEALTH_INSPECT = 8;
  * Search health (`site-health.ts`): the crawler checks on today's sample of sitemap URLs plus Search Console's own
  * view (sitemap errors, URL Inspection), as watch error items: one issue per kind for the product's bugfix job.
  */
-async function healthFor(site: URL, product: string, day: string): Promise<ReturnType<typeof healthItems>> {
+async function healthFor(
+  site: URL,
+  product: string,
+  day: string,
+  data: DataBackend | null,
+): Promise<ReturnType<typeof healthItems>> {
   const res = await checkSite(site, { sample: HEALTH_SAMPLE });
   const problems = [...res.problems];
+  const domain = site.hostname.replace(/^www\./, "");
   try {
-    const token = await googleToken();
-    if (token)
-      problems.push(...(await gscHealth(token, site.hostname.replace(/^www\./, ""), res.urls, HEALTH_INSPECT)));
+    if (data) problems.push(...(await backendHealth(data, gscProperty(domain), res.urls, HEALTH_INSPECT)));
+    else {
+      const token = await googleToken();
+      if (token) problems.push(...(await gscHealth(token, domain, res.urls, HEALTH_INSPECT)));
+    }
   } catch (error) {
     console.log(`health gsc: failed (${masked((error as Error).message)})`);
   }
@@ -377,6 +400,21 @@ async function healthFor(site: URL, product: string, day: string): Promise<Retur
   );
   for (const p of problems.slice(0, 20)) console.log(`  ${p.kind} ${p.url}: ${p.detail}`);
   return healthItems(product, day, problems, site.origin);
+}
+
+/** A search engine whose numbers were not read today: one watch issue per engine and site, never only a log line. */
+export function readFailure(product: string, day: string, engine: "google" | "bing", host: string, why: string) {
+  return {
+    type: "error",
+    uuid: uuidOf(`${product}:search-read:${engine}:${day}`),
+    ts: new Date().toISOString(),
+    level: "error",
+    environment: "production",
+    service: "search-collect",
+    logentry: { message: `Search numbers of ${host} not read from ${engine}: ${why}` },
+    fingerprint: ["search-read", engine, host],
+    tags: { engine, source: "kit-search" },
+  };
 }
 
 async function collect(
@@ -393,12 +431,21 @@ async function collect(
   const rowStart = new Date(Date.now() - ROW_DAYS * DAY).toISOString().slice(0, 10);
   const metrics: Metric[] = [];
   let rows: SearchRow[] = [];
+  const failed: ReturnType<typeof readFailure>[] = [];
+  const data = dataBackend();
+  if (data) console.log("search data: through DATA_BACKEND_URL");
   try {
-    const token = await googleToken();
-    if (!token) console.log("gsc: skipped (no GSC_CREDENTIALS or GSC_TOKEN_COMMAND)");
+    const token = data ? null : await googleToken();
+    const query = (body: { startDate: string; endDate: string; dimensions: GscDim[]; rowLimit?: number }) =>
+      data
+        ? backendRows(data, "site.search_analytics", analyticsInput("google", gscProperty(domain), body)).then((r) =>
+            gscRowsOf(r, body.dimensions),
+          )
+        : gscQuery(token as string, domain, body);
+    if (!data && !token) console.log("gsc: skipped (no GSC_CREDENTIALS or GSC_TOKEN_COMMAND)");
     else {
-      const totals = await gscQuery(token, domain, { startDate: start, endDate: end, dimensions: ["date"] });
-      const pages = await gscQuery(token, domain, {
+      const totals = await query({ startDate: start, endDate: end, dimensions: ["date"] });
+      const pages = await query({
         startDate: start,
         endDate: end,
         dimensions: ["date", "page"],
@@ -409,8 +456,8 @@ async function collect(
       console.log(`gsc: ${got.length / 4} days`);
       const window = { startDate: rowStart, endDate: end, rowLimit: 25_000 };
       const [byPage, byQuery] = await Promise.all([
-        gscQuery(token, domain, { ...window, dimensions: ["page"] }),
-        gscQuery(token, domain, { ...window, dimensions: ["query"], rowLimit: limits.queries }),
+        query({ ...window, dimensions: ["page"] }),
+        query({ ...window, dimensions: ["query"], rowLimit: limits.queries }),
       ]);
       const sitemap = await findSitemaps(site)
         .then((maps) => {
@@ -429,23 +476,31 @@ async function collect(
       );
     }
   } catch (error) {
-    console.log(`gsc: failed (${(error as Error).message})`);
+    console.log(`gsc: failed (${masked((error as Error).message)})`);
+    failed.push(readFailure(product, end, "google", domain, masked((error as Error).message)));
   }
   try {
-    if (!process.env.BING_WEBMASTER_API_KEY?.trim()) console.log("bing: skipped (no BING_WEBMASTER_API_KEY)");
+    if (!data && !process.env.BING_WEBMASTER_API_KEY?.trim()) console.log("bing: skipped (no BING_WEBMASTER_API_KEY)");
     else {
-      const rows = (await bing("GetRankAndTrafficStats", { siteUrl: `${site.origin}/` })) as Parameters<
-        typeof bingMetrics
-      >[0];
+      const rows = data
+        ? bingRowsOf(
+            await backendRows(
+              data,
+              "site.search_analytics",
+              analyticsInput("bing", `${site.origin}/`, { startDate: start, dimensions: ["date"] }),
+            ),
+          )
+        : ((await bing("GetRankAndTrafficStats", { siteUrl: `${site.origin}/` })) as Parameters<typeof bingMetrics>[0]);
       const got = bingMetrics(rows ?? [], start);
       metrics.push(...got);
       console.log(`bing: ${got.length / 2} days`);
     }
   } catch (error) {
-    console.log(`bing: failed (${(error as Error).message})`);
+    console.log(`bing: failed (${masked((error as Error).message)})`);
+    failed.push(readFailure(product, end, "bing", domain, masked((error as Error).message)));
   }
-  const issues = health ? await healthFor(site, product, new Date().toISOString().slice(0, 10)) : [];
-  const items = [...metricItems(product, metrics), ...rowItems(product, end, rows), ...issues];
+  const issues = health ? await healthFor(site, product, new Date().toISOString().slice(0, 10), data) : [];
+  const items = [...metricItems(product, metrics), ...rowItems(product, end, rows), ...issues, ...failed];
   const url = process.env.WATCH_URL?.trim();
   const key = process.env.WATCH_KEY?.trim();
   if (dryRun || !url || !key) {

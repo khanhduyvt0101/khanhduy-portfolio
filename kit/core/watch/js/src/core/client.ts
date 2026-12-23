@@ -99,11 +99,30 @@ export const DEFAULT_IGNORE: RegExp[] = [
   /can't redefine non-configurable property "solana"/,
   /vv\(\)\.getRestrictions is not a function/,
   /Can't find variable: _AutofillCallbackHandler/,
-  /Object Not Found Matching Id:\d+, MethodName:simulateEvent/,
+  // Microsoft link scanners (Outlook Safe Links) call into the page with any method name (simulateEvent, update, ...)
+  /Object Not Found Matching Id:\d+, MethodName:\w+, ParamCount:\d+/,
   /Java exception was raised during method invocation$/,
   /Java object is gone$/,
 ]
 export const DEFAULT_DENY_URLS: RegExp[] = [/^(chrome|moz|safari(-web)?|ms-browser)-extension:/]
+/**
+ * Errors of the browser extension messaging API (chrome/browser.runtime, Safari web extensions). A web page cannot
+ * call it, so on a site's own page they come from an installed extension, often with no frame at all (WebKit hides
+ * extension frames). Dropped only on pages that are not extension pages (`extensionNoise`) and only while no frame
+ * points at a web page script: an extension's own pages still report them.
+ */
+export const EXTENSION_NOISE: RegExp[] = [
+  /Invalid call to runtime\.\w+\(\)/,
+  /Extension context invalidated/,
+  /Could not establish connection\. Receiving end does not exist/,
+  /The message port closed before a response was received/,
+  /message channel closed before a response was received/,
+]
+/** EXTENSION_NOISE unless the page itself is an extension page (`chrome-extension:` ...). */
+export const extensionNoise = (protocol: string | undefined): RegExp[] =>
+  protocol && /^(chrome|moz|safari(-web)?|ms-browser)-extension:$/.test(protocol) ? [] : EXTENSION_NOISE
+const webFrame = (e: ErrorEvent) =>
+  (e.exception?.values ?? []).some((v) => (v.stacktrace?.frames ?? []).some((f) => /^https?:/.test(f.filename ?? "")))
 
 export function messagesOf(e: ErrorEvent): string[] {
   const out: string[] = []
@@ -161,6 +180,8 @@ export type ClientHooks = {
   gzip?: TransportOptions["gzip"]
   send: Sender
   contexts?: Dict
+  /** runtime noise dropped unless disableErrorDefaults, only when no frame is a web page script (browser: EXTENSION_NOISE) */
+  ignore?: RegExp[]
   /** source context for frames (Node contextLines) */
   frameContext?: (frames: Frame[]) => void
   maxRetries?: number
@@ -278,6 +299,7 @@ export class Client {
     const msgs = messagesOf(ev)
     const ignore = [...(o.disableErrorDefaults ? [] : DEFAULT_IGNORE), ...(o.ignoreErrors ?? [])]
     if (msgs.some((m) => matches(m, ignore))) return this.dropped("ignored")
+    if (!o.disableErrorDefaults && this.hooks.ignore?.length && !webFrame(ev) && msgs.some((m) => matches(m, this.hooks.ignore))) return this.dropped("ignored")
     const url = eventUrl(ev)
     if (url && matches(url, [...(o.disableErrorDefaults ? [] : DEFAULT_DENY_URLS), ...(o.denyUrls ?? [])])) return this.dropped("denied_url")
     if (url && o.allowUrls?.length && !matches(url, o.allowUrls)) return this.dropped("denied_url")

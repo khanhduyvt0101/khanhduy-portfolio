@@ -90,12 +90,16 @@ the host tools) follows the same rules.
    whose paths changed from a staged tree of the new commit: `install`, then `--check`, and on a failure the previous
    commit's `install` + `--check` with one owner report line. Only installers that restart nothing, or one company
    service for at most 60 s, run unattended; one that restarts a production product or the agent host, or needs a
-   person, is reported with a pending item and never run. A company service released by its own deploy command
+   person, is reported with a pending item and never run. An installer that needs a person only for a part (firewall,
+   sshd) offers an `unattended` install: safe files go in, the rest is held (exit 4). `--check` compares EVERY file
+   `install` writes, since a clean check of the new tree reads as "nothing to install". A company service released by its own deploy command
    (staged build, health check, switch only when the new release is ready, its own rollback) follows the same way:
    its `install` runs that command and a `rollback` verb, run from the new tree, puts back the release that ran
    before when the new one is live (a no-op when the deploy already restored it), so a failure costs one switch,
    not a rebuild; the owner hears only failures. A daily `kit-fleet-sync drift` (Watch check-in) runs every
-   installer's `--check` and reports new drift once.
+   installer's `--check` and reports new drift once. Changed tests (and an entry's `ignore` globs) run no installer;
+   a `service` installer waits (bounded, `releaseWaitS`) while any product release holds its release lock, else it is
+   deferred to the next reinstall, so a shared service never restarts under a product's canary.
    Why: a merged platform change otherwise reached the host only when someone remembered to run the installer, and a
    host that silently drifts from its repo turns the next install into a surprise.
    Check: `kit-fleet-sync reinstall --dry-run` names the installers a change picks; `kit-fleet-sync drift` exits 0.
@@ -117,7 +121,10 @@ in `/var/log/<base>/`, run as `user` (default `<base>`), which must exist (the i
 Without root: a LaunchAgent in `~/Library/LaunchAgents/` run as you, with app, env file and data under
 `~/Library/Application Support/<base>/` and logs in `~/Library/Logs/<base>/`; it runs while you are signed in, so turn
 on automatic sign-in. No memory bound is applied on macOS.
-After editing the env file run `install` again: it restarts the service when that file changed. The installer keeps
+After editing the env file run `install` again: it restarts the service when that file changed, apart from keys the
+spec lists in `envNoRestart` (labels read at start, such as a release id written on every Kit move: used from the next
+real restart). A service that keeps long-lived responses open (event streams) ends them when it drains, so a stop is
+quick and exits 0. The installer keeps
 the port private (loopback by default); the TLS proxy or tunnel in front, backups (`host-operations.md` rule 7) and
 watch monitors stay the company's own. A hosted service (`"kind": "command"`) maps the verbs to its deploy commands
 and `--check` to its health URL.

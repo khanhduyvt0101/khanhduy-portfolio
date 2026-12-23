@@ -33,6 +33,8 @@
  *                   dates) and none is in the future;
  *   - `twin-canonical` a page's `.md` twin names the page in `Link: <url>; rel="canonical"`.
  * `--sample N` checks N sitemap URLs (the same N on one day, others the next: the daily collector's mode); default all.
+ * Page quality (`meta`, `headings`, `images`) runs on every sitemap URL whatever the sample, and names every
+ * offending image, so an issue lists all that a fix must clean. `--only kind,kind` prints just those kinds.
  * Exit 0 clean (advisory WARN lines allowed), 1 problems (one line each), 2 bad usage. `--json` prints `{checked, links, problems}`.
  *
  * The daily `search.ts collect` runs the same check on a sample, adds Search Console's own view (sitemap errors,
@@ -90,6 +92,8 @@ export interface Fetched {
   html: string;
   /** the `Link` header (machine twins name their page as canonical there) */
   link?: string;
+  /** the `Retry-After` header (seconds) of a site that asks for less traffic */
+  retryAfter?: string;
 }
 
 /** One GET without following redirects (a sitemap URL must answer itself). Never throws: status 0 = no answer. */
@@ -114,6 +118,7 @@ export const httpFetch: Fetch = async (url) => {
       xRobots: r.headers.get("x-robots-tag") ?? "",
       html,
       link: r.headers.get("link") ?? "",
+      retryAfter: r.headers.get("retry-after") ?? "",
     };
   } catch {
     return { status: 0, location: null, xRobots: "", html: "" };
@@ -490,16 +495,20 @@ export function pageQuality(f: PageFacts): { kind: Kind; detail: string }[] {
   const noAlt = shown.filter((i) => i.alt === null);
   const badAlt = content.filter((i) => i.alt && chars(i.alt) > LIMITS.altMax);
   const unsized = content.filter((i) => !i.sized);
-  if (noAlt.length) out.push({ kind: "images", detail: `${noAlt.length} <img> without alt (e.g. ${noAlt[0]?.src})` });
+  // every offending image by name, not one example: a fix of the example alone leaves the page failing
+  const named = (list: string[]) =>
+    `${list.slice(0, 10).join(", ")}${list.length > 10 ? ` and ${list.length - 10} more` : ""}`;
+  if (noAlt.length)
+    out.push({ kind: "images", detail: `${noAlt.length} <img> without alt (${named(noAlt.map((i) => i.src))})` });
   if (badAlt.length)
     out.push({
       kind: "images",
-      detail: `${badAlt.length} alt texts over ${LIMITS.altMax} characters (move the detail into a caption; e.g. ${badAlt[0]?.src})`,
+      detail: `${badAlt.length} alt texts over ${LIMITS.altMax} characters (move the detail into a caption; ${named(badAlt.map((i) => `${i.src} ${chars(i.alt ?? "")}`))})`,
     });
   if (unsized.length)
     out.push({
       kind: "images",
-      detail: `${unsized.length} <img> without width and height (layout shift; e.g. ${unsized[0]?.src})`,
+      detail: `${unsized.length} <img> without width and height (layout shift; ${named(unsized.map((i) => i.src))})`,
     });
   return out;
 }
@@ -535,21 +544,53 @@ async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>)
   return out;
 }
 
+/**
+ * Pages fetched at once. The daily check reads every sitemap URL, most of them in no cache: 6 at once asked one site
+ * for 15 uncached pages a second and overloaded its database, so our own monitor filed the errors real visitors got.
+ */
+const CONCURRENCY = 2;
+const PAUSE_MS = 5_000;
+const MAX_PAUSE_MS = 30_000;
+
+/** A site that answers 429 or 503 gets a pause of the whole crawl (`Retry-After`, at most 30 s), then one more ask. */
+export function polite(get: Fetch, sleep: (ms: number) => Promise<unknown> = (ms) => Bun.sleep(ms)): Fetch {
+  let pause: Promise<unknown> | null = null;
+  return async (url) => {
+    if (pause) await pause;
+    const r = await get(url);
+    if (r.status !== 429 && r.status !== 503) return r;
+    const asked = Number(r.retryAfter) * 1000;
+    pause ??= sleep(Math.min(asked > 0 ? asked : PAUSE_MS, MAX_PAUSE_MS)).then(() => {
+      pause = null;
+    });
+    await pause;
+    return get(url);
+  };
+}
+
 export interface CheckOptions {
   fetch?: Fetch;
   /** sitemap reader (search.ts `Get`); default plain fetch */
   get?: Get;
-  /** check only this many sitemap URLs (daySample); default all */
+  /**
+   * check only this many sitemap URLs (daySample); default all. Page quality (`meta`, `headings`, `images`) still runs on every
+   * sitemap URL (up to `qualityMax`), so one issue names every page that fails a kind.
+   */
   sample?: number;
+  /** sitemap URLs checked for page quality; default 2000 */
+  qualityMax?: number;
   day?: number;
   /** distinct same-site links fetched for `broken-link`; default 300 */
   maxLinks?: number;
+  /** default 2 (`CONCURRENCY`) */
   concurrency?: number;
 }
 
 export interface CheckResult {
   sitemapUrls: number;
   checked: number;
+  /** sitemap URLs checked for page quality (`meta`, `headings`, `images`): all of them, whatever the sample */
+  quality: number;
   links: number;
   problems: Problem[];
   /** every sitemap URL (the collector samples them for URL Inspection) */
@@ -558,7 +599,7 @@ export interface CheckResult {
 
 /** Check the site's sitemap URLs (see the file comment). Never throws on site errors: they are problems. */
 export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckResult> {
-  const get = o.fetch ?? httpFetch;
+  const get = polite(o.fetch ?? httpFetch);
   const problems: Problem[] = [];
   const add = (kind: Kind, url: string, detail: string) => problems.push({ kind, url, detail });
   const robotsRes = await get(`${site.origin}/robots.txt`);
@@ -612,7 +653,7 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     return f;
   };
 
-  await pool(chosen, o.concurrency ?? 6, async (url) => {
+  await pool(chosen, o.concurrency ?? CONCURRENCY, async (url) => {
     const self = new URL(url).href;
     if (!robotsAllows(rules, pathOf(self))) add("robots", self, "robots.txt disallows a sitemap URL");
     const r = await once(self);
@@ -680,7 +721,7 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     const u = new URL(url);
     if (u.pathname !== "/") twinOf.set(`${u.origin}${u.pathname.replace(/\/$/, "")}.md`, u.href);
   }
-  await pool([...twins], o.concurrency ?? 6, async (url) => {
+  await pool([...twins], o.concurrency ?? CONCURRENCY, async (url) => {
     const r = await once(url);
     if (r.status !== 200) return;
     if (!/noindex|none/i.test(r.xRobots))
@@ -689,9 +730,21 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
       add("twin-canonical", url, `no Link: <${twinOf.get(url)}>; rel="canonical" header (the page it mirrors)`);
   });
 
+  // Page quality on EVERY sitemap URL, not only today's sample: a fix of the sampled pages alone came back as
+  // "regressed" the next day on pages of the next sample. The issue lists every page failing the kind instead.
+  const sampled = new Set(chosen.map((u) => new URL(u).href));
+  const rest = own
+    .map((u) => new URL(u).href)
+    .filter((u) => !sampled.has(u) && robotsAllows(rules, pathOf(u)))
+    .slice(0, o.qualityMax ?? 2000);
+  await pool(rest, o.concurrency ?? CONCURRENCY, async (self) => {
+    const f = await factsOf(self);
+    if (f) for (const q of pageQuality(f)) add(q.kind, self, q.detail);
+  });
+
   // the product's other hosts: a 200 page there without noindex gets indexed next to the site
   const apex = site.hostname.replace(/^www\./, "");
-  await pool(OTHER_HOSTS, o.concurrency ?? 6, async (sub) => {
+  await pool(OTHER_HOSTS, o.concurrency ?? CONCURRENCY, async (sub) => {
     const url = `https://${sub}.${apex}/`;
     const r = await once(url);
     if (r.status !== 200 || /noindex|none/i.test(r.xRobots)) return;
@@ -726,7 +779,7 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     }
   }
   const links = [...from.keys()].slice(0, o.maxLinks ?? 300);
-  await pool(links, o.concurrency ?? 6, async (l) => {
+  await pool(links, o.concurrency ?? CONCURRENCY, async (l) => {
     let url = l;
     for (let hop = 0; hop < 5; hop++) {
       const r = await once(url);
@@ -743,7 +796,7 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
   });
   // one title per page: two sitemap pages with the same title compete for the same query
   const byTitle = new Map<string, string>();
-  for (const url of chosen) {
+  for (const url of [...chosen, ...rest]) {
     const t = facts.get(new URL(url).href)?.title;
     if (!t) continue;
     const first = byTitle.get(t);
@@ -756,7 +809,14 @@ export async function checkSite(site: URL, o: CheckOptions = {}): Promise<CheckR
     const k = `${p.kind} ${p.url} ${p.detail}`;
     return seen.has(k) ? false : (seen.add(k), true);
   });
-  return { sitemapUrls: own.length, checked: chosen.length, links: links.length, problems: unique, urls: own };
+  return {
+    sitemapUrls: own.length,
+    checked: chosen.length,
+    quality: chosen.length + rest.length,
+    links: links.length,
+    problems: unique,
+    urls: own,
+  };
 }
 
 // ---------------------------------------------------------------- Search Console's own view
@@ -899,19 +959,24 @@ if (import.meta.main) {
     : undefined;
   const siteArg = opt("site") ?? (manifest?.product.domain ? `https://${manifest.product.domain}` : undefined);
   if (!siteArg || args.includes("--help")) {
-    console.error("usage: site-health.ts [--site https://<domain>] [--sample N] [--max-links N] [--json]");
+    console.error(
+      "usage: site-health.ts [--site https://<domain>] [--sample N] [--max-links N] [--only kind,kind] [--json]",
+    );
     process.exit(2);
   }
   const res = await checkSite(new URL(siteArg), {
     ...(opt("sample") ? { sample: Number(opt("sample")) } : {}),
     ...(opt("max-links") ? { maxLinks: Number(opt("max-links")) } : {}),
   });
+  // --only images,meta: just these kinds (a fix's check: no line left for the issue's kind on the whole site)
+  const only = opt("only")?.split(",").filter(Boolean);
+  if (only) res.problems = res.problems.filter((p) => only.includes(p.kind));
   if (args.includes("--json")) console.log(JSON.stringify({ ...res, urls: undefined }));
   else {
     for (const p of res.problems)
       console.log(`${ADVISORY_KINDS.has(p.kind) ? "WARN" : "FAIL"} ${p.kind} ${p.url}: ${p.detail}`);
     console.log(
-      `site health ${siteArg}: ${res.checked} of ${res.sitemapUrls} sitemap URLs, ${res.links} links checked, ${res.problems.length} problems`,
+      `site health ${siteArg}: ${res.checked} of ${res.sitemapUrls} sitemap URLs (page quality: ${res.quality}), ${res.links} links checked, ${res.problems.length} problems`,
     );
   }
   process.exit(res.problems.some((p) => !ADVISORY_KINDS.has(p.kind)) ? 1 : 0);
