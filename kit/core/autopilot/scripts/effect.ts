@@ -17,7 +17,8 @@
  *   effect.ts ledger guard --file <f.jsonl> --key <field> --match arg=field[,..] [--state f --in a,b] [--drop a,b]
  *                         -- <program> <args...>
  *       pass the request on (JSON on stdin) only when it matches its ledger record (e.g. the mail goes to the address
- *       the record holds, the record is `queued`).
+ *       the record holds, the record is `queued`). Refused = exit 77, the program never started (the request may be
+ *       asked again); the program's own 77 is passed on as 1, so a send that ran is never taken for one that did not.
  *   effect.ts argv -- <program> <verb> <arg|{field}|{field:type}>...
  *       run an existing CLI with each field as one whole argument (no shell; types slug (default), id, date,
  *       line (one printable line), int:<min>-<max>; values starting with '-' or '@' refused).
@@ -46,6 +47,7 @@ import {
   parseArgs,
   sendMail,
 } from "../src/effect-tools.ts";
+import { EXIT_NOTHING_DONE } from "../src/effects.ts";
 import { bareId, listMessages, lookup, type MailboxCli } from "../src/mailbox.ts";
 import { realExec } from "../src/util.ts";
 
@@ -134,10 +136,11 @@ async function main(): Promise<void> {
         drop: list("drop"),
       });
     } catch (e) {
-      return fail(e);
+      return die(e instanceof Error ? e.message : String(e), EXIT_NOTHING_DONE);
     }
     const p = Bun.spawn(tail, { stdin: new Blob([JSON.stringify(out)]), stdout: "inherit", stderr: "inherit", env });
-    process.exit(await p.exited);
+    const code = await p.exited;
+    process.exit(code === EXIT_NOTHING_DONE ? 1 : code);
   }
   if (cmd === "mailbox" && (sub === "lookup" || sub === "list")) {
     const cli: MailboxCli = {

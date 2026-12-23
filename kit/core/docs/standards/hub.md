@@ -128,7 +128,7 @@ Procedure (install, tokens, add a page or a number): skill `kit-hub`.
     autopilot works those and the one that needs the owner is counted where it lives. Meters turn amber at their
     threshold and red only when the page counts the same thing: CPU is never red (not a counted item), amber from
     80 % with no buildq job, and a CPU at >= 95 % for 15 min (15-minute load per core >= 0.95) with no buildq job adds
-    an amber line to the machine card; disk red only under its Buildq floor, memory and disk amber from 90 %. Amber
+    an amber line to the machine card; disk red only under its Buildq floor, memory and disk amber from 90 %, a disk's temperature amber near its limit (never counted). Amber
     is a yellow (`--warn`), never a second red. Why: identity dots, a red "failed" chip on a run the autopilot had already retried and a red CPU bar
     at 62 % read like alarms next to the one real item. Check: `bun test services/hub/client/test/colour-rule.test.ts
     services/hub/client/test/cpu-tone.test.ts`.

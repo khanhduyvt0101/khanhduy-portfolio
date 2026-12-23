@@ -31,6 +31,7 @@ import { checkEnvironments, checkForeignNonprod } from "./doctor-env.ts";
 import { checkForge } from "./doctor-forge.ts";
 import { releaseChecks } from "./doctor-release.ts";
 import { checkReleaseFlows } from "./doctor-release-flows.ts";
+import { checkRunnerEnvFiles } from "./doctor-runner-env.ts";
 import { newCounts, readBaseline, score, writeBaseline } from "./doctor-score.ts";
 import { checkEngineering, checkSecurity } from "./doctor-standards.ts";
 import { checkIndexes, checkLessons, checkSigningKeys } from "./doctor-store.ts";
@@ -335,6 +336,7 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
   checkEnvSchema(root, manifest, files, findings);
   if (fleet && manifest.kind !== "platform") checkForeignNonprod(root, manifest.product.id, fleet, files, findings);
   checkAutopilot(root, config, findings);
+  checkRunnerEnvFiles(root, files, findings);
   checkEnforcement(root, manifest, config, findings);
   await checkForge(root, config, findings, { offline: ctx.offline });
   // Same checks as kit adopt (shared code): the gradual rollout and its health contract, as warnings.

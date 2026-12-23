@@ -88,7 +88,7 @@ names never raise it. A product may declare higher, never lower.
 | 44 | Backups | Every store hourly to the append-only restic vault plus an off-site copy; the backup check knows `kind: restic` (freshness + drill proof); age-pq for public-key exports (`crypto.md` 3) | HS |
 | 45 | Audit log | `audit(actor, action, target, outcome)`: sign-in results, role changes, API-key create/revoke, payment transitions, account deletion, admin reads. Opaque ids only | T `audit` |
 | 46 | Incident | One runbook: contain (rotate, revoke sessions, pull the release), scope, restore, notify, add the attack as a test | S |
-| 47 | Disclosure | `/.well-known/security.txt` on every public origin from one kit value (`Contact`, `Expires` < 1 year, `Policy`), only once the mailbox reaches the support desk; no bounty | T; HS |
+| 47 | Disclosure | `/.well-known/security.txt` on every public origin from one kit value (`Contact`, `Expires` < 1 year, `Policy`), rendered per request (never a static file or a hard-coded date), only once the mailbox reaches the support desk; no bounty | T; G; D; HS |
 | 48 | Tests | `gate full`: gitleaks on new commits, osv on lockfile change, header and authz unit tests. DAST = the weekly passive surface scan; missing headers and `security.txt` are findings | G; U; HS |
 
 ## Tier deltas

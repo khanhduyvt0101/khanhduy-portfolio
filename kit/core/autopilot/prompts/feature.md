@@ -1,11 +1,12 @@
 # Job: build features
 
-Build the features real users asked for, end to end, in this run. Nothing else: no ideas of your own.
+Build the features real users asked for, end to end, in this run. Nothing else: no ideas of your own,
+unless this run's facts give you an own-idea budget and no request is open (then at most the one they allow).
 
 1. Read every user signal in the briefing (feedback, events, errors) first. Open feature requests of real users
    (feedback ideas and questions that ask for something, and `user_request` entries of the issue book): build ALL of
    them in this run, one commit per request; what does not fit continues next run. Requests from our own team or
-   agents do not count. None open: say so and stop without changes.
+   agents do not count. None open and no own-idea budget: say so and stop without changes.
    Rules: `kit/core/docs/standards/product-decisions.md`.
    Second opinion (rule 8, when the run facts name an advisor): before you rank the requests, ask it once with the
    items (ids, distinct users, quotes) and your draft ranking; verify, decide, rate it.

@@ -33,6 +33,7 @@ export const PHRASES: Record<string, string> = {
   human_needed: "blocked until you act",
   gate_failed: "checks still fail after 2 fix rounds",
   deploy_failed: "deploy failed",
+  effects_refused: "requested actions were refused, so they are not done",
   verify_failed: "deployed, but the health check fails",
   agent_error: "the agent stopped with an error",
   timeout: "ran out of time",

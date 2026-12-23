@@ -39,21 +39,26 @@ const PRODUCT_FLAGS = [
 export const COMMANDS: CommandSpec[] = [
   {
     name: "init",
-    usage: "kit init product|platform --id <id> --dir <dir> [--name ..] [--platforms a,b|none]",
+    usage: "kit init product|platform --id <id> --dir <dir> [--name ..] [--platforms a,b|none] [--packages a,b]",
     summary: "Create a product or platform repo from the templates and write the manifest",
     options: [
       ...PRODUCT_FLAGS,
       opt("--platforms", "Packs to add (product default: kit.json productPlatforms; none = bare root)"),
+      opt(
+        "--packages",
+        "Only these package keys of the packs (key or pack.key, e.g. website: a web product that is a website only); default all",
+      ),
       flag("--no-git", "Skip git init"),
       flag("--paths", "With --dry-run, list scaffold, pack and module paths in data.paths (--json)"),
     ],
   },
   {
     name: "add",
-    usage: "kit add platform <id> [--path key=dir] | kit add modules [<id>...]",
+    usage: "kit add platform <id> [--path key=dir] [--packages a,b] | kit add modules [<id>...]",
     summary: "Install a platform pack; or copy the core modules into an adopted repo (base + what its packs require)",
     options: [
       opt("--path", "Override package paths: key=dir[,key=dir]"),
+      opt("--packages", "Only these package keys of the pack (plus the keys they need); default all"),
       opt("--bundle-id", "Exact production bundle id of an app already in a store, case kept (Apple packs)"),
     ],
   },

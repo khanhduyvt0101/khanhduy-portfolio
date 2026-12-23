@@ -1,12 +1,12 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { copyFile, hashFile, isEmptyDir, tryReadJson, writeJson } from "./fsx.ts";
-import { type Kit, layerTemplate, loadPack, type Pack, packLayers } from "./kitsource.ts";
+import { copyFile, hashFile, isEmptyDir, tryReadJson, writeJson, writeText } from "./fsx.ts";
+import { type Kit, layerTemplate, loadPack, type Pack, type PackShape, packLayers } from "./kitsource.ts";
 import { isLinked, packsDir, templatesDir } from "./lanes.ts";
 import type { Manifest } from "./manifest.ts";
 import { KitError } from "./result.ts";
 import { moduleRunnerImports, vendoredFiles } from "./thin.ts";
-import { copyTemplate, tokensFor } from "./tokens.ts";
+import { applyTokens, copyTemplate, type Tokens, tokensFor } from "./tokens.ts";
 
 /** Copies a core module into the repo and records the hash of every file. Core files are copied byte for byte. */
 export function installModule(kit: Kit, id: string, root: string, manifest: Manifest, dryRun: boolean): number {
@@ -66,6 +66,7 @@ export function installPack(
   manifest: Manifest,
   overrides: Record<string, string>,
   dryRun: boolean,
+  only?: string[],
 ): PackInstall {
   const pack = loadPack(kit, id);
   if (manifest.platforms[id])
@@ -88,8 +89,10 @@ export function installPack(
   if (unknownLayer) throw new KitError(`pack "${id}" extends unknown layer "${unknownLayer}"`, 1);
 
   const tokens = tokensFor(manifest.product);
+  const keys = selectPackages(pack, only);
   const paths: Record<string, string> = {};
-  for (const [key, spec] of Object.entries(pack.packages)) paths[key] = overrides[key] ?? spec.default;
+  for (const [key, spec] of Object.entries(pack.packages))
+    if (keys.includes(key)) paths[key] = overrides[key] ?? spec.default;
   const taken = Object.values(paths).filter((path) => !isEmptyDir(join(root, path)));
   if (taken.length)
     throw new KitError(`${taken.join(", ")} already exists; adopt it instead of installing over it`, 1, { taken }, [
@@ -98,12 +101,22 @@ export function installPack(
 
   const written: string[] = [];
   const packDir = join(packsDir(kit.root), id);
+  // A package left out (`--packages`) may change the others: the pack's shape for it (`without`) lays its own files
+  // in first, then copies, drops and edits template files (`changes.json`).
+  const shapes = packShapes(kit, pack, paths);
   for (const [key, path] of Object.entries(paths)) {
+    const own = shapes.flatMap((shape) =>
+      existsSync(join(shape.dir, key))
+        ? copyTemplate(join(shape.dir, key), join(root, path), tokens, dryRun).written
+        : [],
+    );
     // the pack's own template, then its layer fills the rest: a file in both is the pack's (copyTemplate keeps it)
     const copied = copyTemplate(join(packDir, "template", key), join(root, path), tokens, dryRun);
     const layer = layers[key];
     const base = layer ? copyTemplate(layerTemplate(kit, layer), join(root, path), tokens, dryRun).written : [];
-    written.push(...[...new Set([...copied.written, ...base])].map((file) => `${path}/${file}`));
+    const files = new Set([...own, ...copied.written, ...base]);
+    for (const shape of shapes) shapePackage(packDir, shape, key, join(root, path), tokens, dryRun, files);
+    written.push(...[...files].map((file) => `${path}/${file}`));
     const notes = join(packDir, "AGENTS.md");
     if (existsSync(notes) && !copied.written.includes("AGENTS.md")) {
       if (!dryRun) copyFile(notes, join(root, path, "AGENTS.md"));
@@ -128,6 +141,116 @@ export function installPack(
   if (!dryRun) copyFile(join(packDir, "pack.json"), join(root, packCopyPath(id)));
   manifest.platforms[id] = { version: kit.version, paths };
   return { pack, paths, written, modulesAdded };
+}
+
+/**
+ * The package keys to install: all of the pack's, or `only` plus every key those need (`packages.<key>.needs`).
+ * An unknown key fails; the pack's order is kept.
+ */
+export function selectPackages(pack: Pack, only?: string[]): string[] {
+  const all = Object.keys(pack.packages);
+  if (!only) return all;
+  const unknown = only.filter((key) => !pack.packages[key]);
+  if (unknown.length) throw new KitError(`pack "${pack.id}" has no package "${unknown[0]}"`, 1, { packages: all });
+  const wanted = new Set<string>();
+  const add = (key: string) => {
+    if (wanted.has(key)) return;
+    wanted.add(key);
+    for (const need of pack.packages[key]?.needs ?? []) add(need);
+  };
+  for (const key of only) add(key);
+  return all.filter((key) => wanted.has(key));
+}
+
+/** True when an item (gate step, human step) applies: every key of `packages` is installed and none of `without`. */
+export function appliesTo(item: { packages?: string[]; without?: string[] }, paths: Record<string, string>): boolean {
+  return (item.packages ?? []).every((key) => paths[key]) && !(item.without ?? []).some((key) => paths[key]);
+}
+
+/** The human steps of a pack that apply to the installed packages (without the `packages` / `without` conditions). */
+export const packHuman = (pack: Pack, paths: Record<string, string>) =>
+  (pack.human ?? []).filter((item) => appliesTo(item, paths)).map(({ packages: _p, without: _w, ...item }) => item);
+
+interface Shape {
+  dir: string;
+  changes: Record<string, PackShape>;
+}
+
+/** The shapes (`without.<key>`) of the packages this install leaves out. */
+function packShapes(kit: Kit, pack: Pack, paths: Record<string, string>): Shape[] {
+  return Object.entries(pack.without ?? {})
+    .filter(([key]) => pack.packages[key] && !paths[key])
+    .map(([, name]) => {
+      const dir = join(packsDir(kit.root), pack.id, name);
+      if (!existsSync(dir)) throw new KitError(`pack "${pack.id}": shape directory ${name} is missing`, 1);
+      return { dir, changes: tryReadJson<Record<string, PackShape>>(join(dir, "changes.json")) ?? {} };
+    });
+}
+
+/**
+ * Applies a shape's `changes.json` to one package: `from` copies another package's template directory in (files
+ * already there are kept), `drop` removes template files, `edit` replaces text in template files (every `find` must
+ * match: a template change that breaks an edit fails the install, never ships a half-changed file), `merge` merges
+ * objects into JSON template files (`null` removes a key; dependency maps stay sorted).
+ */
+function shapePackage(
+  packDir: string,
+  shape: Shape,
+  key: string,
+  dest: string,
+  tokens: Tokens,
+  dryRun: boolean,
+  files: Set<string>,
+): void {
+  const change = shape.changes[key];
+  if (!change) return;
+  for (const [to, from] of Object.entries(change.from ?? {}))
+    for (const file of copyTemplate(join(packDir, "template", from), join(dest, to), tokens, dryRun).written)
+      files.add(`${to}/${file}`);
+  for (const file of change.drop ?? []) {
+    if (!files.delete(file))
+      throw new KitError(`pack shape ${shape.dir}: drop ${key}/${file} is not a template file`, 1);
+    if (!dryRun) rmSync(join(dest, file), { force: true });
+  }
+  for (const [file, edits] of Object.entries(change.edit ?? {})) {
+    const source = join(packDir, "template", key, file);
+    if (!files.has(file) || !existsSync(source))
+      throw new KitError(`pack shape ${shape.dir}: edit ${key}/${file} is not a template file`, 1);
+    let text = applyTokens(readFileSync(source, "utf8"), tokens, file);
+    for (const { find, replace } of edits) {
+      const wanted = applyTokens(find, tokens, file);
+      if (!text.includes(wanted))
+        throw new KitError(`pack shape ${shape.dir}: ${key}/${file} no longer contains ${JSON.stringify(find)}`, 1);
+      text = text.replace(wanted, applyTokens(replace, tokens, file));
+    }
+    if (!dryRun) writeText(join(dest, file), text);
+  }
+  for (const [file, patch] of Object.entries(change.merge ?? {})) {
+    if (!files.has(file)) throw new KitError(`pack shape ${shape.dir}: merge ${key}/${file} is not a template file`, 1);
+    if (dryRun) continue;
+    const tokened = JSON.parse(applyTokens(JSON.stringify(patch), tokens, file)) as Record<string, unknown>;
+    const merged = mergeJson(tryReadJson<Record<string, unknown>>(join(dest, file)) ?? {}, tokened);
+    for (const field of ["dependencies", "devDependencies"]) {
+      const deps = merged[field] as Record<string, unknown> | undefined;
+      if (deps) merged[field] = Object.fromEntries(Object.entries(deps).sort(([a], [b]) => (a < b ? -1 : 1)));
+    }
+    // the template's layout (two spaces, expanded): the nearest biome.json of a package only extends the root's
+    writeText(join(dest, file), `${JSON.stringify(merged, null, 2)}\n`);
+  }
+}
+
+const isPlain = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** `patch` merged into `base`: nested objects merge, `null` removes the key, anything else replaces. */
+export function mergeJson(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete out[key];
+    else if (isPlain(value) && isPlain(out[key])) out[key] = mergeJson(out[key] as Record<string, unknown>, value);
+    else out[key] = value;
+  }
+  return out;
 }
 
 /**

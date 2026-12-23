@@ -119,6 +119,11 @@ export interface JobConfig {
    */
   precheck?: string | null;
   /**
+   * Kind `feature` only: ideas of the job's own it may start per week (Monday to Sunday in `report.timezone`) on days
+   * without a waiting user request (`autopilot.md` rule 18). Default 0: it builds requests only. Requests never count.
+   */
+  ownIdeasPerWeek?: number;
+  /**
    * After the merge: `true` runs `kit gate deploy --strict`; `{ platforms }` adds `--platform a,b` (the packs this job
    * releases, so another pack's missing host capability does not block it); `{ run }` runs the product's own release
    * command instead, killed after `timeoutS` seconds (default 1800). `merge: "controller"` requires `{ run }` and

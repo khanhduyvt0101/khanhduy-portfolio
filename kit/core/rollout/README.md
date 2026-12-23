@@ -9,7 +9,8 @@ Gradual production rollout with health checks and automatic rollback, as a libra
 bun kit/core/rollout/cli.ts --worker <name> --env production --health https://api.<domain>/healthz \
   --config wrangler.production.json --cwd packages/server [--release <sha>] [--stages 10,100] \
   [--observe 120] [--max-errors 3] [--project <watch project>] [--service <watch service[,service]>] \
-  [--all-issues] [--no-bundle] [--wrangler-env <section>] [--var KEY:VALUE ...] [--wait 120] [--dry-run]
+  [--all-issues] [--no-bundle] [--wrangler-env <section>] [--var KEY:VALUE ...] \
+  [--secrets <spec.json>] [--credentials <url>] [--wait 120] [--dry-run]
 ```
 
 Uploads a version with no traffic, applies the config's routes, custom domains and crons (`wrangler triggers deploy`:
@@ -28,6 +29,46 @@ without pinning traffic. Set up and rehearse that response contract before switc
 
 Pass `--service` with this Worker's Watch service name(s); the release is shared across components. Only issues
 new to this release in a 7-day lookback count by default; `--all-issues` counts every event of the release.
+
+## Worker secrets
+
+A release that changes config (a cloud project, a model) needs the key that fits it. `--secrets <spec.json>` (library:
+`secrets: { values, required, hold }` on the Worker) sends the vault values with the version itself (`versions upload
+--secrets-file`): the canary runs config and key together, and a rollback brings both back. Never `wrangler secret put`
+before a release: that moves the live version to the new key while it still has the old config.
+
+**On by default:** commit the spec as `worker-secrets.<worker>.json` in the Worker's directory (`--cwd`) and every
+release compares and sends, with no flag or script change. A Worker that holds secrets and has no spec is released with
+a warning that names them. The spec holds no value:
+
+```json
+{ "AI_API_KEY": "<command that prints the value>",
+  "FEEDBACK_KEY": { "command": "<command>", "optional": true },
+  "PARTNER_KEY": { "hold": "the partner still uses the first key" } }
+```
+
+- Each version carries a print (keyed hash) per value in the plain var `KIT_SECRET_PRINTS`. The release compares them
+  with the vault and logs `CHANGED since the live version: AI_API_KEY`, names only. A value put by hand is replaced by
+  the vault's on the next release: change the vault, or `hold` the name.
+- First release with a spec: values no version has a print for are compared through a Cloudflare dev session (what
+  `wrangler dev --remote` opens: a probe answers with the prints; no version, no traffic). The same = the release goes
+  on by itself. Needs `CLOUDFLARE_API_TOKEN` in the environment, and the latest uploaded version must be the live one.
+- It stops before the upload, naming the secrets, when a required one is in neither place, when the Worker holds
+  another value than the vault, or when it could not be compared: `hold` what differs on purpose, then release once
+  with `KIT_SECRETS_ADOPT=<names|all>`.
+- A secret the Worker holds and the spec does not list is named in the log (`ON THE WORKER BUT NOT COMPARED`).
+- The blocking calls (`uploadVersion`, `deployAll`) refuse such a Worker: use `uploadVersionAsync`, `deployAllAsync`.
+- A required name without a value on this machine stays as it is on the Worker (logged). Every vault value is sent each
+  time, because an omitted one is inherited from the latest upload, maybe a rolled-back one.
+- Library: `checkWorkerSecrets(cf, worker)` does the comparison alone: call it before builds and migrations, and deploy
+  the Worker when `changed` or `added` is not empty although its code is the same. Needs wrangler 4.156 or newer.
+
+## Credential check
+
+`--credentials <url>` (library: `credentials: (version) => checkHealth(url, { version, worker, release })`) asks the new
+version once, pinned, at the first stage: do your paid provider keys work? `ok: false` rolls back with the answer's
+`checks` in the detail. Plain health cannot tell: it stays green on a refused key. The product answers that URL with
+something free at the provider (`@kit/ai/credential-check`). A timeout or 5xx is asked again twice.
 
 ## Library
 
@@ -82,6 +123,26 @@ already reached 100% back to its previous version (`reverted` in the result). `p
 run concurrently, so a shared `budget` is refused: each has its own 5-minute monitoring window, all in the same
 wall-clock span. The web pack's `deploy.ts` uses both and observes 45 s instead of 120 s when the API is not in the
 release.
+
+## Client app parts: own change or Kit sync only
+
+```sh
+bun kit/core/rollout/app-change-cli.ts --from <commit the live app was built from> [--to HEAD] \
+  --match '^(packages/macos/|packages/engine/|bun\.lock$|\.kit/pin$)' [--except '^packages/macos/scripts/'] [--json]
+```
+
+For a store or desktop app part of a release plan (library: `appChange(files, match, except)`). Exit 0 `app`: an input
+of the app's own code changed, release it with its notes (also `unknown`: the base is not a known ancestor). Exit 10
+`kit-only`: only Kit sync paths (`.kit/`, `kit/`) among the inputs changed (a nightly Kit sync): defer the app to its
+next own change, which carries the Kit moves; a forced release of the part still ships it. Exit 11 `none`. Standard
+`deploy.md` rule 20.
+
+## Watch error check during a restart
+
+`errorsSince` asks an unanswered query again (5xx, 429, no connection, timeout; `WATCH_RETRY`: 7 tries 5 s apart,
+6th argument `{ tries, pauseMs }`) before it returns `checked: false`: Watch restarts for a few seconds when its host
+installs a new Kit revision. A refused token, a 4xx or an unreadable answer is final at once. A Watch that stays down
+is still unchecked and the caller decides as before (`deploy.md` rule 21).
 
 ## Compose services
 
@@ -264,7 +325,8 @@ bun kit/core/rollout/product-release-cli.ts install [--check] release.json # hos
 - **Environments in order**: freeze check (last environment only; `freeze: {tz, from: "6 18:00", to: "1 08:00",
   override}`, the target waits for the next release, only a person lifts it), `before` hooks (each distinct filled
   command once per environment), the targets (same `stage` = side by side), `after` hooks (warnings), `verify`
-  (status, JSON `field` = `equals` (default `{commit}`), `headers` substrings; 8 tries 2 s apart). A failure in an
+  (status: any 2xx, or `status: [302]` = these codes with redirects not followed; `method`, e.g. `DELETE`; JSON
+  `field` = `equals` (default `{commit}`), `headers` substrings; 8 tries 2 s apart). A failure in an
   earlier environment = exit 4, production untouched. `$KIT_READY` is touched right before the environment with
   `ready: true` (Tier A).
 - **Kinds**: `slots` = the slots switch below (systemd: the artifact is installed once at `dir`, old release dirs
@@ -272,7 +334,23 @@ bun kit/core/rollout/product-release-cli.ts install [--check] release.json # hos
   e.g. a secrets runner; env var `watchEnv` feeds its error check). `pages` = copy of the site (`noindex`
   environments must carry robots `Disallow: /`), its `before` hook with `{publish}` (source map upload, key files),
   source maps removed (refused if any would go out), `wrangler pages deploy`; live id = the project's canonical
-  deployment (Cloudflare API), restore = that API's rollback. `command` = `live`/`deploy`/`restore`/`check` as in
+  deployment (Cloudflare API), restore = that API's rollback. Pages Functions (`/go`, `/touch`, `/k`) are not in the
+  upload: set `functions` to the folder holding `functions/` (wrangler runs there). Guard: a new deployment without
+  Functions while the target declares them or the live one had them is rolled back at once and the target fails (a
+  site-only release then exits 5); add production `verify` entries for the routes (`/go/qa-test` `status: [302]`,
+  `DELETE /touch` `status: [204]`). A pages `build` runs on the build queue instead of the release host with
+  `buildq: {cap, mem, cpus, secret}`: `build-run --sync . --git={commit}` (label `<product>-<target>-site`), `{out}` =
+  the job's `$BUILDQ_OUT/site`, fetched back with `build-run get` (it must hold `index.html`). The job starts from the
+  commit's tree without `node_modules`: the build installs its deps itself. It gets no environment from the release
+  host: values the site bakes in (public client keys) come only through `secret` (per environment), a release-host
+  command writing `{file}` as `KEY=<base64>` lines that the job exports first; deploy tokens never go there.
+  The artifact itself builds on the build queue with `artifact.buildq: {cap, mem, cpus}` (label `<product>-artifact`,
+  the commit's tree via `--git={commit}`, no release-host environment or credentials): `dir` runs `build` there and
+  fetches `out` back into the artifact store; `image` builds in a `docker` job (own engine; `platform` as declared) from
+  a `git archive` of the commit and comes back as a `docker save` stream that is loaded here, the loaded id checked
+  against the job's `--iidfile`; `smoke`/`retain`/`check` then run here as before. Queue unavailable (75/76/255) = the
+  build runs on the release host, logged; a failed remote build fails the artifact (4 unchanged).
+  `command` = `live`/`deploy`/`restore`/`check` as in
   `release-targets-cli.ts`.
 - **Result**: `$KIT_RESULT` with the last environment's ids. Exit 0 live/noop, 4 unchanged (artifact, earlier
   environment, freeze-only), 5 restored (every switched target back and self-restoring: slots), 1 held.

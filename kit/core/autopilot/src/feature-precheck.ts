@@ -10,12 +10,17 @@
  *
  *   bun kit/core/autopilot/src/feature-precheck.ts
  *
- * Exit 0 = requests waiting, 1 = none (the runner ends silently, no session), 2 = cannot tell (the Feedback service
+ * Opt-in: with `ownIdeasPerWeek` on the job (`ideas.ts`, default 0) a day without a request also opens a session while
+ * the week's budget has room or an idea of its own is unfinished (line `KIT_OWN_IDEA: <started>/<budget>`).
+ *
+ * Exit 0 = requests waiting (or an own idea allowed), 1 = none (the runner ends silently, no session), 2 = cannot tell (the Feedback service
  * failed). A product with no Feedback connection and no issue book has no request source: exit 1.
  * The job's own `precheck` in kit.config replaces this one; `precheck: null` turns it off.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadSettings } from "./config.ts";
+import { ideaBudget, ownIdeaLine } from "./ideas.ts";
 import { fromRealUser, openReports, teamInstalls } from "./signal.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
@@ -47,6 +52,35 @@ export async function featurePrecheck(
   repoDir: string,
   env: Record<string, string | undefined>,
   deps: { reports?: typeof openReports } = {},
+  budget: Parameters<typeof ideaBudget>[0] | null = null,
+  now = Date.now(),
+): Promise<PrecheckResult> {
+  const r = await requestPrecheck(repoDir, env, deps);
+  if (r.code !== 1 || !budget?.limit) return r;
+  let b: ReturnType<typeof ideaBudget>;
+  try {
+    b = ideaBudget(budget, now);
+  } catch (error) {
+    return { code: 2, line: `feature precheck: own ideas: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!b.left && !b.unfinished)
+    return { code: 1, line: `${r.line}; own ideas: ${b.started.length} of ${b.limit} started this week, none left` };
+  const why = b.left ? `${b.started.length} of ${b.limit} started this week` : `unfinished: ${b.unfinished?.id}`;
+  return { code: 0, line: `${r.line}; an own idea may run (${why})\n${ownIdeaLine(b)}` };
+}
+
+/** The budget of the job this precheck runs for (`KIT_JOB`, else the first feature job); null = requests only. */
+async function budgetOf(repoDir: string, env: Record<string, string | undefined>) {
+  const s = await loadSettings(repoDir).catch(() => null); // no readable settings: requests only, as without a budget
+  const jobs = s?.jobs.filter((j) => j.kind === "feature") ?? [];
+  const limit = (jobs.find((j) => j.id === env.KIT_JOB) ?? jobs[0])?.ownIdeasPerWeek ?? 0;
+  return s && limit ? { stateDir: s.stateDir, product: s.product, limit, timezone: s.report.timezone } : null;
+}
+
+async function requestPrecheck(
+  repoDir: string,
+  env: Record<string, string | undefined>,
+  deps: { reports?: typeof openReports },
 ): Promise<PrecheckResult> {
   const app = env.FEEDBACK_APP_ID?.trim() || env.KIT_PRODUCT?.trim() || "";
   const book = bookRequests(repoDir);
@@ -77,7 +111,7 @@ export async function featurePrecheck(
 }
 
 if (import.meta.main) {
-  const r = await featurePrecheck(process.cwd(), process.env).catch(
+  const r = await featurePrecheck(process.cwd(), process.env, {}, await budgetOf(process.cwd(), process.env)).catch(
     (e: unknown): PrecheckResult => ({ code: 2, line: `feature precheck: ${String(e)}` }),
   );
   (r.code === 2 ? console.error : console.log)(r.line);

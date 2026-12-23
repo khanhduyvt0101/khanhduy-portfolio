@@ -2,8 +2,10 @@ import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { productKitCommand } from "../../gates/src/pin.ts";
 import { tagAction } from "./asks.ts";
+import { ideaId } from "./ideas.ts";
+import { CHECK_MAX_MS } from "./signal.ts";
 import { ownFolder, ownRead, ownWrite } from "./trust/own-fs.ts";
-import type { Exec, Job, Settings } from "./types.ts";
+import type { DatedCheck, Exec, Job, RunRecord, Settings } from "./types.ts";
 import { render, scrub, shell, tail } from "./util.ts";
 
 /**
@@ -314,6 +316,15 @@ export function readResult(dir: string): { summary: string; action: string } {
   }
 }
 
+/** The own idea a feature session started building (result.json `idea`, an issue-book id; `ideas.ts`), else null. */
+export function readIdea(dir: string): string | null {
+  try {
+    return ideaId((JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>).idea);
+  } catch {
+    return null;
+  }
+}
+
 /** An issue id as watch prints it (`APP-76`). */
 const ISSUE_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -338,13 +349,31 @@ export function readResolve(dir: string): { id: string; note: string }[] {
   }
 }
 
-/** A follow-up run's extra result fields: `done` (task run ids it settled) and `rerun` (job ids to start again). */
-export function readFollowup(dir: string): { done: string[] | null; rerun: string[] } {
+/** result.json `waits: [{ issue, until, note }]`: entries without an issue, a reason or a time within 14 days are dropped. */
+function readWaits(v: unknown, now: number): DatedCheck[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Map<string, DatedCheck>();
+  for (const w of v as Record<string, unknown>[]) {
+    const issue = typeof w?.issue === "string" ? w.issue.trim().toUpperCase() : "";
+    const at = typeof w?.until === "string" ? Date.parse(w.until) : Number.NaN;
+    const note = typeof w?.note === "string" ? scrub(w.note).replace(/\s+/g, " ").trim().slice(0, 500) : "";
+    if (ISSUE_ID.test(issue) && note && at > now && at <= now + CHECK_MAX_MS)
+      out.set(issue, { issue, until: new Date(at).toISOString(), note });
+  }
+  return [...out.values()].slice(0, 5);
+}
+
+/**
+ * A follow-up run's extra result fields: `done` (task run ids it settled), `rerun` (job ids to start again) and `waits`
+ * (issues that wait for a dated check).
+ */
+export function readFollowup(dir: string, now = Date.now()): NonNullable<RunRecord["followup"]> {
   const ids = (v: unknown) =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && /^[\w.-]{1,80}$/.test(x)) : null;
   try {
     const j = JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>;
-    return { done: ids(j.done), rerun: ids(j.rerun) ?? [] };
+    const waits = readWaits(j.waits, now);
+    return { done: ids(j.done), rerun: ids(j.rerun) ?? [], ...(waits.length ? { waits } : {}) };
   } catch {
     return { done: null, rerun: [] };
   }

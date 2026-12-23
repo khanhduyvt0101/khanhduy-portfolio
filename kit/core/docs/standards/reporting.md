@@ -126,8 +126,11 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
     router's finished lines and adds what the Hub knows itself, so every number is the Hub's (hub.md rule 18).
     A product down for less than the router's page threshold is not paged: the router passes it as an `outage`
     line and the evening summary names it once (`short outages: name N min (hh:mm)`).
-    A problem older than a day is no longer a bullet: it joins one `still open: name (N d)` line with the items past
-    their SLA (evening only). The evening summary always goes out with ONE money line (revenue net, cost, month
+    A problem older than a day moves to the `still open` list (evening only): `name: what is wrong (N d)`, oldest
+    first, at most 3, then `+N`; never a name without its problem. It holds only what agents could not close: the
+    router hands an alert no agent is on to an agent first and lists it when that hand-off fails or runs out of
+    time. Items past their SLA are agents' work and reach the report only as the ladder's own line (stalls.md).
+    The evening summary always goes out with ONE money line (revenue net, cost, month
     forecast against the budget, window named), ONE autopilot line (releases, failed releases, held runs, problems
     agents are on, since the last summary) and one Hub link; the morning one carries only asks, new problems and
     money exceptions (over or heading over budget, a cost increase) and is not sent without them. At most 6
@@ -139,6 +142,8 @@ monitor and budget alerts. Code: `kit/core/autopilot/src/report.ts`. Procedure: 
     full of releases, counts and fixed items, made the chat unreadable; the few lines that needed him were lost.
     Owner 2026-12-19 ("the reports did not cover autopilot and costs"): a decision list with no money number left
     him blind on cost and revenue, and the same open item as a full bullet in 7 reports in a row read as noise.
+    Later correction: the list then held only a product name and an age for three days, so the owner could not tell
+    what was wrong, and no agent had been given the item because only asks were handed over, not alerts.
     Check: the router's sender check exits 0; its morning summary of a day with only releases and fixed items is
     empty; `hub-status --digest` prints the same revenue and cost figures as the Overview.
 

@@ -32,6 +32,11 @@ export const EFFECT_TIMEOUT_S = 120;
 /** All effects of one run together (a stuck command never keeps the run, or its job lock, for long). */
 export const EFFECTS_BUDGET_S = 600;
 const REF_MAX = 200;
+/**
+ * A command's exit code for "refused before anything was handed on" (`effect.ts ledger guard`, before it starts its
+ * program): nothing left the machine for certain, so the request's key is free again. Every other failure keeps it.
+ */
+export const EXIT_NOTHING_DONE = 77;
 
 export interface EffectRequest {
   op: string;
@@ -199,7 +204,7 @@ export function checkRequests(
   return { ok, refused, attack: false };
 }
 
-interface LogRow {
+export interface LogRow {
   at: number;
   run: string;
   job: string;
@@ -213,7 +218,7 @@ interface LogRow {
 const day = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 /** The log's rows; null when it exists but cannot be read (the caller refuses: a cap it cannot count holds). */
-function logRows(file: string): LogRow[] | null {
+export function logRows(file: string): LogRow[] | null {
   let text = "";
   try {
     text = readFileSync(file, "utf8");
@@ -233,18 +238,22 @@ function logRows(file: string): LogRow[] | null {
   return rows;
 }
 
-/** The one place a request's key is claimed: created once, never removed (an in-doubt send is never repeated). */
-function claim(dir: string, job: string, r: EffectRequest, spec: EffectSpec, today: string): boolean {
+/**
+ * The one place a request's key is claimed: its file, or "" when it is taken. Created once and kept (an in-doubt send is
+ * never repeated), except after EXIT_NOTHING_DONE.
+ */
+function claim(dir: string, job: string, r: EffectRequest, spec: EffectSpec, today: string): string {
   const keys = spec.key?.length ? spec.key : Object.keys(spec.args).sort();
   const id = createHash("sha256")
     .update(JSON.stringify([job, r.op, keys.map((k) => (k === "$day" ? today : (r.args[k] ?? null)))]))
     .digest("hex")
     .slice(0, 32);
   try {
-    closeSync(openSync(join(dir, id), FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600));
-    return true;
+    const file = join(dir, id);
+    closeSync(openSync(file, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600));
+    return file;
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -327,7 +336,8 @@ export async function carryOut(
         continue;
       }
     }
-    if (!claim(claims, job.id, r, spec, today)) {
+    const claimed = claim(claims, job.id, r, spec, today);
+    if (!claimed) {
       log(r, false, "the same request was carried out (or tried) before");
       continue;
     }
@@ -360,7 +370,10 @@ export async function carryOut(
       });
       const tail = (t: string) => t.trim().split("\n").filter(Boolean).at(-1) ?? "";
       if (out.code === 0) log(r, true, tail(out.stdout));
-      else log(r, false, `command exit ${out.code}${tail(out.stderr) ? `: ${tail(out.stderr)}` : ""}`);
+      else {
+        if (out.code === EXIT_NOTHING_DONE) rmSync(claimed, { force: true });
+        log(r, false, `command exit ${out.code}${tail(out.stderr) ? `: ${tail(out.stderr)}` : ""}`);
+      }
     } catch (e) {
       log(r, false, `command failed to start (${e instanceof Error ? e.name : "error"})`);
     } finally {
@@ -370,12 +383,19 @@ export async function carryOut(
   return lines;
 }
 
-/** What a session is told about its job's effects (one line per op with its fields); "" when it has none. */
-export function effectsPromptLines(job: Pick<Job, "effects">): string {
+/**
+ * What a session is told about its job's effects (one line per op with its fields and the values they take: a session
+ * that has to guess them gets every request refused); "" when it has none. `last` = `lastEffects`.
+ */
+export function effectsPromptLines(job: Pick<Job, "effects">, last = ""): string {
   const ops = Object.entries(job.effects);
   if (!ops.length) return "";
+  const rule = (f: EffectField) => {
+    const only = [f.email, f.url].flatMap((x) => (Array.isArray(x) ? x : []));
+    return `${only.length ? `, only ${only.join(", ")}` : ""}${f.pattern ? `, must match ${f.pattern}` : ""}`;
+  };
   const field = (n: string, f: EffectField) =>
-    `${n}${f.required ? "*" : ""} (${f.email ? "mail address" : f.url ? "https URL" : f.multiline ? "text" : "one line"}, max ${f.max})`;
+    `${n}${f.required ? "*" : ""} (${f.email ? "mail address" : f.url ? "https URL" : f.multiline ? "text" : "one line"}, max ${f.max}${rule(f)})`;
   return [
     `- actions outside this run (you hold no credential for them) go ONLY through \`.autopilot/effects.json\`, a JSON array of {"op","args"} (args = strings, * = required, at most ${MAX_REQUESTS}); the runner checks and carries them out after the run and logs refusals:`,
     ...ops.map(
@@ -386,5 +406,6 @@ export function effectsPromptLines(job: Pick<Job, "effects">): string {
           .map(([n, f]) => field(n, f))
           .join(", ")}`,
     ),
+    `  a request is not a result: write "requested" in docs, ledgers and your summary, never "sent" or "done"; done is only what the runner counted${last ? ` (last run that asked, ${last})` : ""}`,
   ].join("\n");
 }

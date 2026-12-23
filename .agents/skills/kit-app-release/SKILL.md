@@ -73,7 +73,9 @@ key everywhere it was stored (`secrets.md` rules 6 and 8).
 
 1. Batch merged changes for store apps and direct-download macOS on the product's release schedule, not on
    every green merge. Decide what ships since the last release tag and choose the version: feature = minor,
-   fixes = patch. Versions and build numbers only go up and are never reused.
+   fixes = patch. Versions and build numbers only go up and are never reused. A Kit sync alone (`.kit/pin`,
+   `.kit/`, `kit/`) never makes the app due: `bun kit/core/rollout/app-change-cli.ts --from <live app commit>
+   --match '<app inputs>'` exits 10 for it; defer the app, it ships with its next own change (`deploy.md` rule 20).
 2. Release notes: user-facing, short, per store locale where the listing has locales; no internal names, no
    pricing claims, no filler like "bug fixes and improvements".
 3. Reuse green `gate full` evidence for the exact release commit, then `gate deploy --strict` (`kit-release`).

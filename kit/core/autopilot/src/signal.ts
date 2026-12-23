@@ -151,11 +151,18 @@ export async function recurringClaimed(
 export const AGED_MS = 2 * 3600_000;
 /** A claim, an investigation or a PR with no work update for this long holds nothing: the issue is open work again. */
 export const STALE_WORK_MS = 24 * 3600_000;
+/** An issue may wait for its dated check (`blocked` with an `eta`) this long at most, from its last work update. */
+export const CHECK_MAX_MS = 14 * 24 * 3600_000;
+
+const sqlLike = (v: string) => v.replace(/[\\%_]/g, "\\$&").replace(/'/g, "''");
 
 /**
  * Open issues the fix loop owes an answer for, real user or not (`autopilot.md` rule 18): a failed fix (the issue
  * came back after a recorded fix: always, at once), an issue open longer than `AGED_MS` that nobody works on, and a
- * claim / investigation / PR whose last work update is older than `STALE_WORK_MS`. `blocked` stays with its blocker.
+ * claim / investigation / PR whose last work update is older than `STALE_WORK_MS`. `blocked` by one of the product's
+ * own jobs (owner `<product>-<job>@<host>`: a run gave up) is nobody's work after `AGED_MS`: the next run takes it with
+ * what the first one left (the attempt cap still applies), except while it waits for a dated check (`eta` at most 14
+ * days after that update; owed again `AGED_MS` after it). `blocked` by anybody else stays with its blocker.
  * Oldest first. Watch's synthetic alarms (service silence, monitors) count too: somebody has to end them.
  */
 export async function agedIssues(
@@ -167,6 +174,10 @@ export async function agedIssues(
   const query = `select id, title, work_state, users_seen from issues where status = 'unresolved' and (
  work_state = 'fix_failed'
  or (coalesce(work_state, 'none') in ('none', 'released', 'wont_fix') and coalesce(opened_at, first_seen) < ${aged})
+ or (work_state = 'blocked' and work_owner like '${sqlLike(w.project)}-%@%' escape '\\'
+     and coalesce(json_extract(work, '$.updated_at'), 0) < ${aged}
+     and not (coalesce(json_extract(work, '$.eta'), 0) >= ${aged}
+              and json_extract(work, '$.eta') <= coalesce(json_extract(work, '$.updated_at'), 0) + ${CHECK_MAX_MS}))
  or (work_state in ('claimed', 'investigating', 'pr_open') and coalesce(json_extract(work, '$.updated_at'), 0) < ${stale}))
  order by case when work_state = 'fix_failed' then 0 else 1 end, coalesce(opened_at, first_seen) limit 50`;
   const rows = await watchSql(w, query, fetcher);

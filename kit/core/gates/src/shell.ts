@@ -12,19 +12,21 @@ export function quoteArg(value: string, windows = WINDOWS): string {
   return windows ? `"${value.replaceAll('"', '""')}"` : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-type SpawnOptions = Omit<NonNullable<Parameters<typeof Bun.spawn>[1]>, "stdin" | "stdout" | "stderr" | "cmd">;
+type SpawnOptions = Omit<NonNullable<Parameters<typeof Bun.spawn>[1]>, "stdin" | "stdout" | "stderr" | "cmd"> & {
+  captureStderr?: boolean;
+};
 
 /**
- * Bun.spawn of `command` through the platform shell, stdout piped, stdin and stderr ignored. On Windows Bun would escape
+ * Bun.spawn of `command` through the platform shell, stdout piped, stdin ignored, stderr optionally piped. On Windows Bun would escape
  * every `"` of the line as `\"`, which cmd.exe hands on unchanged (a quoted path or a `bun -e "..."` step would break),
  * so the line goes to cmd.exe as written: verbatim, wrapped in the one pair of quotes that `/s` strips.
  */
 export function spawnShell(
   command: string,
-  options: SpawnOptions,
+  { captureStderr, ...options }: SpawnOptions,
   windows = WINDOWS,
-): Bun.Subprocess<"ignore", "pipe", "ignore"> {
-  const io = { stdin: "ignore", stdout: "pipe", stderr: "ignore" } as const;
+): Bun.Subprocess<"ignore", "pipe", "pipe" | "ignore"> {
+  const io = { stdin: "ignore", stdout: "pipe", stderr: captureStderr ? "pipe" : "ignore" } as const;
   if (!windows) return Bun.spawn(shellArgv(command, false), { ...options, ...io });
   const argv = ["cmd.exe", "/d", "/s", "/c", `"${command}"`];
   return Bun.spawn(argv, { ...options, ...io, windowsVerbatimArguments: true });

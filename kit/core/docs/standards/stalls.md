@@ -57,6 +57,9 @@ not slow. So every unit of work has a visible age, a budget and a named owner wh
    Why: items the normal job did not settle sat "in progress" for days (a build-queue feedback item 2 days, user
    reports 4 days) while every dashboard said green: the job that owned them was paused, its precheck filtered them,
    or it claimed them and never came back. Open counts were deliberately never attention, so nothing ever escalated.
+   A High/Critical vulnerable package whose fix the daily security job does not make (a new major) is an item too
+   (source `security`, 14 days): it stays on the Hub with its age, then an escalation run bumps or replaces it, or
+   accepts it with a date and a reason. Why: such findings were one digest line on their first day and then nobody's.
    Check: `python3 -B host/host-tools/kit-sla/test_kit_sla.py`; `kit-sla status`.
    A `ROOTFIX-NEEDED` run-log line nobody owns gets an agent after 2 h too: `kit-sla lead-gate` wakes the escalation
    job for it (once per line, before any budget runs out); that run fixes it (`ROOTFIX-DONE <id> <proof>`) or names an

@@ -8,6 +8,21 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RolloutDriver } from "./rollout.ts";
+import { sessionPrints } from "./secret-session.ts";
+import {
+  committedSpec,
+  describeSecrets,
+  formatPrints,
+  type LiveSecrets,
+  parsePrints,
+  planSecrets,
+  SECRET_PRINTS_VAR,
+  type SecretPlan,
+  secretsFile,
+  secretsProblem,
+  specName,
+  type WorkerSecrets,
+} from "./worker-secrets.ts";
 
 export interface Cf {
   dryRun: boolean;
@@ -26,6 +41,11 @@ export interface Worker {
   wranglerEnv?: string;
   /** Deploy-time vars (`--var KEY:VALUE`) for upload and first deploy; values are masked in printed commands. */
   vars?: Record<string, string>;
+  /**
+   * Vault values that go with the uploaded version (`./worker-secrets.ts`). Unset = its committed
+   * `worker-secrets.<name>.json` in `cwd`, when there is one.
+   */
+  secrets?: WorkerSecrets;
 }
 
 /** `--env <section>` when the Worker's config keeps production in an environment section. */
@@ -165,6 +185,108 @@ export function sourceVersion(cf: Cf, worker: Pick<Worker, "cwd" | "name">, id: 
   return source;
 }
 
+type SecretBindings = { resources?: { bindings?: { type?: string; name?: string; text?: string }[] } };
+
+const secretNames = (view: SecretBindings | null) =>
+  (view?.resources?.bindings ?? []).flatMap((b) => (b.type === "secret_text" && b.name ? [b.name] : []));
+
+/**
+ * Prints of the live values of `names`, or why there are none. A dev session has the secrets of the latest upload, so
+ * it is asked only when that version is the one serving everything (not after a rolled-back release).
+ */
+async function sessionOf(cf: Cf, worker: Worker, live: string, names: string[]): Promise<Partial<LiveSecrets>> {
+  try {
+    const list = await wranglerAsync(cf, worker, ["versions", "list", "--name", worker.name, "--json"]);
+    const versions = parseJson<{ id: string; number?: number }[]>(list.stdout) ?? [];
+    const latest = versions.reduce<(typeof versions)[number] | undefined>(
+      (best, v) => (!best || (v.number ?? 0) > (best.number ?? 0) ? v : best),
+      undefined,
+    );
+    if (latest?.id !== live) return { sessionProblem: "the latest uploaded version is not the live one" };
+    return { session: await sessionPrints(worker.name, names) };
+  } catch (error) {
+    return { sessionProblem: error instanceof Error ? error.message.split("\n")[0] : String(error) };
+  }
+}
+
+/**
+ * Secret names and prints of the version serving now; both empty for a Worker that was never deployed. Names of
+ * `wanted` the version carries no print for are compared through a dev session.
+ */
+async function liveSecrets(cf: Cf, worker: Worker, wanted: string[]): Promise<LiveSecrets> {
+  const status = await wranglerAsync(cf, worker, statusArgs(worker), { allowFailure: true });
+  const id = parseStatus(status)[0]?.id;
+  if (!id) {
+    // 10007: the Worker does not exist. Any other failure is "unknown", never "has no secrets".
+    if (status.ok || /\b10007\b|does not exist/.test(status.stdout + status.stderr)) return { names: [], prints: {} };
+    throw new Error(`${worker.name}: live version not readable: ${wranglerErrorTail(status.stdout + status.stderr)}`);
+  }
+  const view = await wranglerAsync(cf, worker, ["versions", "view", id, "--name", worker.name, "--json"]);
+  const detail = parseJson<SecretBindings>(view.stdout);
+  const bindings = detail?.resources?.bindings;
+  if (!bindings) throw new Error(`${worker.name}: bindings of live version ${id} not readable`);
+  const names = secretNames(detail);
+  const prints = parsePrints(bindings.find((b) => b.name === SECRET_PRINTS_VAR)?.text ?? "");
+  const open = wanted.filter((name) => names.includes(name) && !prints[name]);
+  return { names, prints, ...(open.length ? await sessionOf(cf, worker, id, open) : {}) };
+}
+
+/**
+ * Compares the Worker's vault values with its live version and throws (names only) when the release must stop. The
+ * upload does this too; call it first in a deploy script that builds or migrates before the upload, and to deploy a
+ * Worker whose code did not change but whose secret did (`changed`, `added`). Null for a Worker without `secrets` and
+ * without a committed spec.
+ */
+export async function checkWorkerSecrets(cf: Cf, worker: Worker): Promise<SecretPlan | null> {
+  const secrets = worker.secrets ?? committedSpec(worker, cf.dryRun);
+  if (!secrets) return null;
+  if (cf.dryRun) {
+    console.log(`  [dry-run] compare the secrets of ${worker.name} with its live version`);
+    return planSecrets(worker.name, { ...secrets, required: [] }, { names: [], prints: {} });
+  }
+  const wanted = Object.keys(secrets.values).filter((name) => secrets.values[name] && !(name in (secrets.hold ?? {})));
+  const plan = planSecrets(worker.name, secrets, await liveSecrets(cf, worker, wanted));
+  const problem = secretsProblem(worker.name, plan);
+  if (problem) throw new Error(problem);
+  return plan;
+}
+
+/** Runs one upload or deploy with the Worker's secrets as `--secrets-file`; the file is gone afterwards. */
+async function withSecrets<T>(
+  cf: Cf,
+  worker: Worker,
+  use: (worker: Worker, flags: string[]) => Promise<T>,
+): Promise<T> {
+  const plan = await checkWorkerSecrets(cf, worker);
+  if (!plan) return use(worker, []);
+  if (!cf.dryRun) console.log(`  ${describeSecrets(worker.name, plan)}`);
+  const printed = { ...worker, vars: { ...worker.vars, [SECRET_PRINTS_VAR]: formatPrints(plan.prints) } };
+  if (cf.dryRun) return use(printed, ["--secrets-file", "<secrets>"]);
+  const file = secretsFile(plan.send);
+  try {
+    return await use(printed, ["--secrets-file", file.path]);
+  } finally {
+    file.remove();
+  }
+}
+
+/**
+ * Warns about a Worker that holds secrets no release compares with the vault: such a Worker can go on with an outdated
+ * key for weeks. Reads the uploaded version (it inherits the names); never fails a release.
+ */
+async function warnUncompared(cf: Cf, worker: Worker, version: string): Promise<void> {
+  if (cf.dryRun || worker.secrets || committedSpec(worker, true)) return;
+  const view = await wranglerAsync(cf, worker, ["versions", "view", version, "--name", worker.name, "--json"], {
+    allowFailure: true,
+  });
+  const names = view.ok ? secretNames(parseJson<SecretBindings>(view.stdout)) : [];
+  if (names.length)
+    console.warn(
+      `  ${worker.name}: no release compares its secrets with the vault: ${names.join(", ")}. An outdated one would ` +
+        `stay unnoticed: commit ${specName(worker.name)} next to its config (rollout README "Worker secrets").`,
+    );
+}
+
 /** `wrangler versions upload` arguments of a release. */
 const uploadArgs = (worker: Worker, release: string) => [
   "versions",
@@ -189,8 +311,14 @@ function uploadedVersion(report: string, worker: Worker): string {
   throw new Error(`wrangler versions upload did not report a version id for ${worker.name}`);
 }
 
+/** The blocking calls cannot compare secrets: refuse rather than ship config without its key. */
+const refuseSecrets = (worker: Worker, call: string) => {
+  if (worker.secrets || committedSpec(worker, true)) throw new Error(`${worker.name}: secrets need ${call}`);
+};
+
 /** Uploads a new version without sending traffic to it. Returns its id. */
 export function uploadVersion(cf: Cf, worker: Worker, release: string): string {
+  refuseSecrets(worker, "uploadVersionAsync");
   const report = join(tmpdir(), `wrangler-output-${crypto.randomUUID()}.ndjson`);
   wrangler(cf, worker, uploadArgs(worker, release), { env: { WRANGLER_OUTPUT_FILE_PATH: report } });
   return cf.dryRun ? "<new-version>" : uploadedVersion(report, worker);
@@ -301,6 +429,7 @@ const deployArgs = (worker: Worker, release: string) => [
   `release ${release}`,
 ];
 export function deployAll(cf: Cf, worker: Worker, release: string): void {
+  refuseSecrets(worker, "deployAllAsync");
   wrangler(cf, worker, deployArgs(worker, release));
 }
 
@@ -331,7 +460,7 @@ export function workersDriver(
     current: async () => (await liveVersionsAsync(cf, worker))[0]?.id,
     upload: async () => {
       const id = await uploadVersionAsync(cf, worker, release);
-      await applyTriggersAsync(cf, worker);
+      await Promise.all([applyTriggersAsync(cf, worker), warnUncompared(cf, worker, id)]);
       if (!cf.dryRun) await afterRoutes?.();
       return id;
     },
@@ -352,7 +481,9 @@ export async function liveVersionsAsync(cf: Cf, worker: Worker): Promise<{ id: s
 
 export async function uploadVersionAsync(cf: Cf, worker: Worker, release: string): Promise<string> {
   const report = join(tmpdir(), `wrangler-output-${crypto.randomUUID()}.ndjson`);
-  await wranglerAsync(cf, worker, uploadArgs(worker, release), { env: { WRANGLER_OUTPUT_FILE_PATH: report } });
+  await withSecrets(cf, worker, (w, flags) =>
+    wranglerAsync(cf, w, [...uploadArgs(w, release), ...flags], { env: { WRANGLER_OUTPUT_FILE_PATH: report } }),
+  );
   return cf.dryRun ? "<new-version>" : uploadedVersion(report, worker);
 }
 
@@ -373,7 +504,7 @@ export async function trySplitAsync(
 }
 
 export async function deployAllAsync(cf: Cf, worker: Worker, release: string): Promise<void> {
-  await wranglerAsync(cf, worker, deployArgs(worker, release));
+  await withSecrets(cf, worker, (w, flags) => wranglerAsync(cf, w, [...deployArgs(w, release), ...flags]));
 }
 
 export async function applyTriggersAsync(cf: Cf, worker: Worker): Promise<void> {

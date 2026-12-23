@@ -196,6 +196,27 @@ describe("a contained phase's unit", () => {
     expect(readdirSync(store)).toEqual(["pkg.js"]);
   });
 
+  test("a hard-linked bin target another install closed after the first phase is opened again for the next one", () => {
+    // HUB-RED-1221: a `bun install` under umask 077 elsewhere set the cache's vitest.mjs to 0700 between a run's
+    // session and its gate; the gate box got "Permission denied" and the run reported a red base
+    const root = temp();
+    const cache = join(root, "cache", "vitest.mjs");
+    mkdirSync(dirname(cache), { recursive: true });
+    writeFileSync(cache, "#!/usr/bin/env node\n", { mode: 0o755 });
+    const store = join(root, "node_modules", ".bun");
+    mkdirSync(store, { recursive: true });
+    linkSync(cache, join(store, "vitest.mjs"));
+    const done = new Set<string>();
+    openForBox(store, done);
+    expect(statSync(join(store, "vitest.mjs")).nlink).toBe(2); // open already: left linked
+    chmodSync(cache, 0o700); // the other install, between two phases
+    openForBox(store, done);
+    const st = statSync(join(store, "vitest.mjs"));
+    expect(st.mode & 0o777).toBe(0o755);
+    expect(st.nlink).toBe(1);
+    expect(statSync(cache).mode & 0o777).toBe(0o700); // the other name is never chmod-ed
+  });
+
   test("dependencies: bun's store bound read-only, the rest of node_modules copied; a big real install read-only whole", () => {
     const wt = temp();
     for (const d of [

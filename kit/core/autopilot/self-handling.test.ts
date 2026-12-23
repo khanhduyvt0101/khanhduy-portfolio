@@ -6,7 +6,15 @@ import { readFollowup, readResult } from "./src/agent.ts";
 import { askOf, environmental, handoffOf, ownerTag, tagAction, waitsForOwner } from "./src/asks.ts";
 import { finishRun } from "./src/completion.ts";
 import { FOLLOWUP_JOB, resolveSettings } from "./src/config.ts";
-import { HANDOFF_LIMIT, handOff, markUnsettled, openTasks, rerunProves, taskLines } from "./src/followup.ts";
+import {
+  bookChecks,
+  HANDOFF_LIMIT,
+  handOff,
+  markUnsettled,
+  openTasks,
+  rerunProves,
+  taskLines,
+} from "./src/followup.ts";
 import { Ledger } from "./src/ledger.ts";
 import { closeDecision, openAsk, openAsks, runResult } from "./src/outbox.ts";
 import { buildPrompt } from "./src/prompt.ts";
@@ -83,6 +91,17 @@ describe("classify an ask", () => {
     writeFileSync(join(dir, ".autopilot", "result.json"), JSON.stringify(body));
     expect(readResult(dir).action).toBe("needs: owner(money) pay the invoice");
     expect(readFollowup(dir)).toEqual({ done: ["R1"], rerun: ["bugfix"] });
+    const now = Date.parse("2027-01-10T00:00:00Z");
+    const waits = [
+      { issue: "demo-7", until: "2027-01-11T12:00:00+01:00", note: "did the user's  app start?" },
+      { issue: "DEMO-8", until: "2027-01-09T12:00:00Z", note: "over already" },
+      { issue: "DEMO-9", until: "2027-02-09T12:00:00Z", note: "more than 14 days ahead" },
+      { issue: "DEMO-10", until: "2027-01-11T12:00:00Z" },
+    ];
+    writeFileSync(join(dir, ".autopilot", "result.json"), JSON.stringify({ ...body, waits }));
+    expect(readFollowup(dir, now).waits).toEqual([
+      { issue: "DEMO-7", until: "2027-01-11T11:00:00.000Z", note: "did the user's app start?" },
+    ]);
   });
 });
 
@@ -98,6 +117,13 @@ describe("handoff of a finished run", () => {
       rec({ status: "abandoned", outcome: "abandoned" }),
       rec({ status: "failed", outcome: "agent_error", detail: "agent command exit 1 (agent host lost the session)" }),
       rec({ status: "failed", outcome: "runner_error", detail: "fetch failed: ECONNRESET" }),
+      // Forgejo refuses a PR the moved base conflicts with (or still checks) as HTTP 405 "Please try again later"
+      rec({
+        status: "failed",
+        outcome: "merge_failed",
+        detail:
+          "kit forge pr merge 'https://git.example/o/p/pulls/253' --squash: exit 1: not-mergeable: POST /repos/o/p/pulls/253/merge: HTTP 405: Please try again later",
+      }),
     ]) {
       expect(environmental(r)).toBe(true);
       expect(handoffOf(r, ok)).toBe("retry");
@@ -352,6 +378,71 @@ describe("follow-up work list", () => {
       ledger.upsertRun(last);
       const failed = handOff(ledger, s, { run: last, type: "operator" }, "x", "still open");
       expect([failed.status, failed.outcome, runResult(failed)]).toEqual(["failed", "followup_stuck", "failed"]);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("the hub's own hand-offs never add a second failure; other asks keep their limit", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      let at = Date.now();
+      const ask = (action: string) => {
+        const run = rec({
+          job: "handoff",
+          kind: "adhoc",
+          outcome: "handed_off",
+          action,
+          handoff: "followup",
+          started_at: at++,
+        });
+        ledger.upsertRun(run);
+        return handOff(ledger, s, { run, type: "operator" }, "nothing to do before tomorrow", "still open").outcome;
+      };
+      for (let i = 0; i < HANDOFF_LIMIT + 2; i++)
+        expect(ask("From Hub self-heal / hub-heal:bugfix")).toBe("handed_off");
+      for (let i = 0; i < HANDOFF_LIMIT; i++) expect(ask("rotate the read token")).toBe("handed_off");
+      expect(ask("rotate the read token")).toBe("followup_stuck");
+    } finally {
+      ledger.close();
+    }
+  });
+
+  test("a dated check blocks the issue with its time under the job that took it", () => {
+    const s = settings();
+    const ledger = Ledger.open(s.stateDir);
+    try {
+      const project = s.watch.project.toUpperCase();
+      ledger.upsertRun(rec({ job: "bugfix-urgent", kind: "bugfix", outcome: "no_change", issues: [`${project}-7`] }));
+      const until = new Date(Date.now() + 86_400_000).toISOString();
+      const waits = [`${project}-7`, `${project}-8`, "OTHER-1"].map((issue) => ({ issue, until, note: "ask again" }));
+      const run = rec({ job: "ops-followup", kind: "followup", followup: { done: [], rerun: [], waits } });
+      bookChecks(ledger, s, run);
+      const sent = ledger
+        .pending(Date.now() + 1000)
+        .map((x) => JSON.parse(x.payload) as { issue: string; body: object });
+      expect(sent.map((x) => [x.issue, x.body])).toEqual([
+        [
+          `${project}-7`,
+          {
+            state: "blocked",
+            actor: `${s.product}-bugfix-urgent@${s.host}`,
+            note: `waits for a check at ${until}: ask again`,
+            eta: until,
+          },
+        ],
+        [
+          `${project}-8`,
+          {
+            state: "blocked",
+            actor: `${s.product}-ops-followup@${s.host}`,
+            note: `waits for a check at ${until}: ask again`,
+            eta: until,
+            force: true,
+          },
+        ],
+      ]);
     } finally {
       ledger.close();
     }

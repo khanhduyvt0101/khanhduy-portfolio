@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -130,6 +131,32 @@ describe("real-signal gates", () => {
     }) as typeof fetch;
     await agedIssues(w, { fetcher: spy, now: 1_800_000_000_000 });
     expect(sent).toContain(`coalesce(opened_at, first_seen) < ${1_800_000_000_000 - 2 * 3600_000}`);
+    // an issue our own run gave up on is nobody's work after 2 h; one blocked by a person stays with that person
+    const db = new Database(":memory:");
+    db.run(
+      "create table issues (id integer, title text, status text, work_state text, work_owner text, work text, users_seen integer, opened_at integer, first_seen integer)",
+    );
+    const blocked = (id: number, owner: string, at: number, eta?: number) =>
+      db.run("insert into issues values (?, 'x', 'unresolved', 'blocked', ?, ?, 0, 0, 0)", [
+        id,
+        owner,
+        JSON.stringify({ updated_at: at, eta }),
+      ]);
+    blocked(1, "demo-bugfix-urgent@host", 1_800_000_000_000 - 3 * 3600_000);
+    blocked(2, "demo-bugfix-urgent@host", 1_800_000_000_000 - 3600_000);
+    blocked(3, "ada@laptop", 0);
+    // a dated check: left alone until 2 h after its time; a date more than 14 days ahead holds nothing
+    const [t, h] = [1_800_000_000_000, 3600_000];
+    blocked(4, "demo-bugfix@host", t - 5 * h, t + 20 * h);
+    blocked(5, "demo-bugfix@host", t - 5 * h, t - h);
+    blocked(6, "demo-bugfix@host", t - 5 * h, t - 3 * h);
+    blocked(7, "demo-bugfix@host", t - 5 * h, t + 20 * 24 * h);
+    expect(
+      db
+        .query<{ id: number }, []>(sent)
+        .all()
+        .map((r) => r.id),
+    ).toEqual([1, 6, 7]);
   });
 
   test("feature precheck: a real user's idea or the issue book; team, internal and test reports are not", async () => {

@@ -242,6 +242,16 @@ export function checkAutopilot(root: string, config: KitConfig, findings: Findin
       path: "kit.config.ts",
       message: "autopilot trigger/urgent precheck need watch: set services.watch.url (or autopilot.watch.url)",
     });
+  // Watch marks an issue urgent and waits for the product's taker (`autopilot listen` from `trigger`, or a job with
+  // the urgent precheck). Agent jobs without either leave every urgent issue "nobody on it" on the Hub.
+  if (jobs.length && config.autopilot?.agent?.command?.trim() && !urgent)
+    findings.push({
+      id: "autopilot-no-urgent-taker",
+      severity: "warn",
+      path: "kit.config.ts",
+      message:
+        "no job takes urgent Watch issues: set autopilot.trigger to a bugfix-kind job with the urgent precheck (kit/core/autopilot/src/urgent-precheck.ts)",
+    });
   for (const entry of jobs) {
     const job = typeof entry === "string" ? { id: entry, kind: entry } : entry;
     if (!JOB_ID.test(job.id)) bad(`job id "${job.id}" must match [a-z0-9-]`);

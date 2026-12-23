@@ -16,6 +16,8 @@ const calls: { method: string; path: string; body: Record<string, unknown> | nul
 let monitors: Mon[] = [];
 let old = false; // a watch from before PUT /v1/monitors
 let busy = 0; // PUTs answered 503 (storage busy) before the next one succeeds
+let batchDown = 0; // batch POSTs answered 503 (watch restarting) before the next one succeeds
+let batchStatus = 503;
 const watch = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -24,7 +26,13 @@ const watch = Bun.serve({
     calls.push({ method: req.method, path: u.pathname + u.search, body, auth: req.headers.get("authorization") });
     if (req.method === "GET" && u.pathname === "/v1/monitors")
       return Response.json(monitors.filter((m) => !m.project || m.project === u.searchParams.get("project")));
-    if (req.method === "POST" && u.pathname === "/v1/batch") return Response.json({ ok: true });
+    if (req.method === "POST" && u.pathname === "/v1/batch") {
+      if (batchDown > 0) {
+        batchDown--;
+        return Response.json({ error: "unavailable" }, { status: batchStatus });
+      }
+      return Response.json({ ok: true });
+    }
     if (req.method === "PUT" && busy > 0) {
       busy--;
       return Response.json({ error: "storage busy, retry later" }, { status: 503 });
@@ -319,4 +327,32 @@ test("a job a fleet lane dispatches gets its queue time on the margin (sync and 
   // the cut-over is rolled back: the scheduler starts the job on the slot again, the margin is the job's own
   writeFileSync(join(fleet, "owners.json"), JSON.stringify({ acme: { custom: { mode: "legacy" } } }));
   expect(queueMin(s, "marketing")).toBe(0);
+});
+
+test("a check-in that meets a restarting watch (503) is tried again and lands; a 4xx is not retried", async () => {
+  const s = settings();
+  const job = s.jobs[0]!;
+  const keys = { WATCH_KEY: "wk_acme" };
+  const batches = () => calls.filter((c) => c.path === "/v1/batch").length;
+  // pilotfuel 12-21 06:13Z: watch answered 503 for ~10 s, the single try was lost, the slot showed `missed` 2 h
+  calls.length = 0;
+  batchDown = 2;
+  batchStatus = 503;
+  expect(await sendCheckIn(s, job, { status: "skipped", outcome: "precheck_infra" }, keys, Date.now(), [1, 1, 1])).toBe(
+    true,
+  );
+  expect(batches()).toBe(3);
+  // down longer than the retry budget: gives up (best effort), never throws
+  calls.length = 0;
+  batchDown = 10;
+  expect(await sendCheckIn(s, job, { status: "ok", outcome: "done" }, keys, Date.now(), [1, 1])).toBe(false);
+  expect(batches()).toBe(3);
+  // a refused item: one try only
+  calls.length = 0;
+  batchDown = 1;
+  batchStatus = 400;
+  expect(await sendCheckIn(s, job, { status: "ok", outcome: "done" }, keys, Date.now(), [1, 1, 1])).toBe(false);
+  expect(batches()).toBe(1);
+  batchDown = 0;
+  batchStatus = 503;
 });

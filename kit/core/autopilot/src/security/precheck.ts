@@ -22,7 +22,8 @@
  * image older than KIT_SECURITY_IMAGE_MAX_AGE_DAYS (default 7, 0 = off) with none is a weekly `image rebuild` finding.
  *
  * Also applied by the job: same-major minor bumps for High/Critical advisories (held 72 h after the fixed version
- * was first offered, one package per run, 2 sessions per target in total, never code changes); majors stay a digest
+ * was first offered, one package per run in every lockfile and version it sits in, 2 sessions per target in total,
+ * never code changes); majors stay a digest
  * line. Host items the host-security module already put back (`fixed`, e.g. drift heal) become one "auto-fixed"
  * digest line; urgent host items carry their own step.
  *
@@ -31,7 +32,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { cmpVersion, gitleaks, HIGH, osv, patchLevel, type Run, vulnLine } from "../../../gates/src/security/scan.ts";
 import { findTool } from "../../../gates/src/security/tools.ts";
 import { loadSettings } from "../config.ts";
@@ -425,8 +426,8 @@ export async function securityPrecheck(
 
   // agent only for patch-level and image fixes, at most FIX_ATTEMPTS sessions per fix in 7 days
   const week = now - 7 * 86400_000;
-  // minor upgrades: capped per fixed version in total, held MINOR_HOLD_MS after first seen, one per run (highest
-  // score first: a failure is attributable)
+  // minor upgrades: capped per fixed version in total, held MINOR_HOLD_MS after first seen, one package per run
+  // (highest score first: a failure is attributable)
   // one unit per package + lockfile: every advisory of it fixed by its highest fixed version (cross-spawn with three
   // advisories is one session, not three); the hold counts from the newest of them
   const minorScore = (f: Finding) => Number(/\bcvss (\d+(?:\.\d+)?)/.exec(f.text)?.[1] ?? 0);
@@ -455,14 +456,19 @@ export async function securityPrecheck(
     fixSeen[k] = st.fixSeen?.[k] ?? now;
   }
   st.fixSeen = fixSeen;
-  const pick = [...groups.entries()]
+  const due = [...groups.entries()]
     .filter(
       ([g, fs]) =>
         now - (fixSeen[`${g}|${groupTo.get(g)}`] ?? now) >= MINOR_HOLD_MS &&
         (st.attempts[minorKey(fs[0] as Finding)] ?? []).length < MINOR_ATTEMPTS,
     )
-    .sort(([, a], [, b]) => Math.max(...b.map(minorScore)) - Math.max(...a.map(minorScore)))[0];
-  const minors = pick ? pick[1] : [];
+    .sort(([, a], [, b]) => Math.max(...b.map(minorScore)) - Math.max(...a.map(minorScore)));
+  // the same package in other lockfiles or at other versions rides along (two exact pins of one library and a second
+  // lockfile were three days of runs before); each target keeps its own hold and session count
+  // (same kind of lockfile only: an npm and a python package may share a name)
+  const pkg = (fs: Finding[] | undefined) => `${fs?.[0]?.patch?.name}|${basename(fs?.[0]?.patch?.source ?? "")}`;
+  const picked = due.map(([, fs]) => fs).filter((fs) => pkg(fs) === pkg(due[0]?.[1]));
+  const minors = picked.flat();
   for (const f of minors) if (f.patch) f.patch.to = groupTo.get(groupOf(f)) ?? f.patch.to;
   const fixes = [
     ...found.filter(
@@ -479,7 +485,7 @@ export async function securityPrecheck(
   for (const [k, ts] of Object.entries(st.attempts))
     if (k.startsWith("minor|") && ts.some((t) => t > now - 90 * 86400_000)) attempts[k] = ts;
   for (const f of fixes.filter((x) => !x.patch?.minor)) attempts[f.fp] = [...(attempts[f.fp] ?? []), now];
-  if (minors[0]) attempts[minorKey(minors[0])] = [...(attempts[minorKey(minors[0])] ?? []), now];
+  for (const [f] of picked) if (f) attempts[minorKey(f)] = [...(attempts[minorKey(f)] ?? []), now];
   st.attempts = attempts;
   // a capped fix stays in the report without its fix mark, so the agent never works on it
   const eligible = new Set(fixes.map((f) => f.fp));

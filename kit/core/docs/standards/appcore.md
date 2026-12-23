@@ -117,7 +117,7 @@ and money events are `tracking.md`.
 19. Mobile shares only billing (RevenueCat adapter), purchase/restore/disclosure with terms and privacy, the account
     deletion row, feedback, telemetry and the `minVersion` gate. Paywall, onboarding and settings screens stay per
     app. Upgrades are tested against existing local state (entitlement, quota, onboarding progress); restore works.
-    The shared parts are the core module `mobile` (`kit/core/mobile/ios` Swift package, `kit/core/mobile/android`
+    The shared parts are the core module `mobile` (`kit/core/mobile/ios/KitMobile` Swift package, `kit/core/mobile/android`
     Gradle modules; contracts in its README, how-to in skill `kit-mobile`).
 
 ## Support

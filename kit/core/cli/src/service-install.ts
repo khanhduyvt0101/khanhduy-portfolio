@@ -32,11 +32,11 @@ import {
 import { connect } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { sha } from "./fsx.ts";
 import { launchdActivate, launchdRemove, launchdState, renderPlist } from "./service-launchd.ts";
 import {
   appSource,
   bunPath,
+  envStartHash,
   fill,
   type Layout,
   layout,
@@ -198,8 +198,10 @@ async function installService(o: Options, spec: ServiceSpec): Promise<number> {
     restart = true;
   }
   const started = join(l.real(l.opt), ".env-started");
-  const envHash = sha(envText);
-  if ((existsSync(started) ? readFileSync(started, "utf8") : "") !== envHash) restart = true;
+  const { hash: envHash, legacy } = envStartHash(envText, spec.envNoRestart);
+  const startedHash = existsSync(started) ? readFileSync(started, "utf8") : "";
+  // a change of an `envNoRestart` key only (a release label) waits for the next real restart
+  if (startedHash !== envHash && startedHash !== legacy) restart = true;
 
   // 4. units (systemd) or the job file (launchd)
   let reload = false;
@@ -329,7 +331,9 @@ async function checkInstalled(o: Options, spec: ServiceSpec): Promise<number> {
       const to = fill(file.to, { etc: l.etc, data: l.data });
       if (read(to) === null) drift.push(`missing: ${to}`);
     }
-    if (!l.scratch && read(`${l.opt}/.env-started`) !== sha(env))
+    const startHash = envStartHash(env, spec.envNoRestart);
+    const startedHash = read(`${l.opt}/.env-started`);
+    if (!l.scratch && startedHash !== startHash.hash && startedHash !== startHash.legacy)
       drift.push(`changed since the last start: ${l.envFile} (run install)`);
   }
   if (!l.scratch) {

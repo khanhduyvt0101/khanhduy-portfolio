@@ -45,6 +45,14 @@
           },
           "role": {
             "type": "string"
+          },
+          "needs": {
+            "description": "Other package keys of this pack the package imports: installed with it when `--packages` selects some.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
@@ -67,6 +75,13 @@
             "pattern": "^[a-z0-9][a-z0-9-]*(:[a-z0-9][a-z0-9-]*)?$"
           }
         }
+      }
+    },
+    "without": {
+      "description": "Package key -> shape directory under the pack (`<dir>/<key>/` files laid in first, `<dir>/changes.json` per key: `from`, `drop`, `edit`) applied when `--packages` leaves that package out.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/id"
       }
     },
     "detect": {
@@ -170,6 +185,20 @@
           "verify": {
             "type": "string",
             "description": "A command (product root) that exits 0 once the item is done; doctor, the manual adapter and agents run it instead of asking."
+          },
+          "packages": {
+            "description": "Package keys that must be installed for the step to apply.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "without": {
+            "description": "Package keys that must not be installed for the step to apply.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
@@ -276,6 +305,13 @@
         "fallback": {
           "description": "Command used instead of `run` when `run` is `bun run <script>` and the package has no such script.",
           "type": "string"
+        },
+        "without": {
+          "description": "Package keys that must not be installed: a step of the pack's shape without them (dropped while any is mapped).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

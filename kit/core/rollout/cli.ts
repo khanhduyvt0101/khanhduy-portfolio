@@ -5,7 +5,10 @@
  *     [--config <wrangler config, default wrangler.jsonc>] [--cwd <dir>] [--release <sha, default git HEAD>]
  *     [--stages 10,100] [--observe <seconds, 120>] [--max-errors <n, 3>] [--project <watch project>]
  *     [--service <watch service[,service]>] [--all-issues] [--no-bundle] [--wrangler-env <section>]
- *     [--var KEY:VALUE ...] [--dry-run]
+ *     [--var KEY:VALUE ...] [--secrets <spec.json>] [--credentials <url>] [--dry-run]
+ *   --secrets: names and the commands that print their values (README "Worker secrets"): the vault values go with the
+ *     version; changed names are logged, a missing or never compared one stops the release before the upload.
+ *   --credentials: asked once at the first stage: do the paid provider keys work? No = rolled back (both modes).
  *   --wrangler-env: the config keeps production under `env.<section>` (passed as wrangler `--env`).
  *   --var: repeatable deploy-time var, passed to upload and first deploy; the dry run prints `KEY:***`.
  * It replaces the script's "deploy to 100%" call: upload a version, move traffic through the stages with health
@@ -31,6 +34,7 @@ import { checkHealth } from "./src/health.ts";
 import { waitForIdentity } from "./src/identity.ts";
 import { rollout } from "./src/rollout.ts";
 import { errorsSince } from "./src/watch-errors.ts";
+import { readSecretSpec } from "./src/worker-secrets.ts";
 
 // a pinned dispatch (KIT_PIN) runs only as that Kit revision (exit 78 otherwise)
 assertPin(import.meta.dir);
@@ -49,8 +53,8 @@ const options = (name: string) =>
         : [],
   );
 const usage =
-  "usage: bun kit/core/rollout/cli.ts --worker <name> --env production --health <url> [--config <file>] [--cwd <dir>] [--release <id>] [--stages 10,100] [--observe <s>] [--wait <s>] [--max-errors <n>] [--project <id>] [--service <name[,name]>] [--all-issues] [--no-bundle] [--wrangler-env <config section>] [--var KEY:VALUE ...] [--dry-run]\n" +
-  "   or: bun kit/core/rollout/cli.ts --compose <file> [--compose <file> ...] --compose-service <svc> --image <ref> --image-var <VAR> --pins <file> --env production --health <url> [--env-file <file> ...] [--release <id>] [--observe <s>] [--wait <s>] [--max-errors <n>] [--project <id>] [--service <name>] [--all-issues] [--docker <exe>] [--dry-run]";
+  "usage: bun kit/core/rollout/cli.ts --worker <name> --env production --health <url> [--config <file>] [--cwd <dir>] [--release <id>] [--stages 10,100] [--observe <s>] [--wait <s>] [--max-errors <n>] [--project <id>] [--service <name[,name]>] [--all-issues] [--no-bundle] [--wrangler-env <config section>] [--var KEY:VALUE ...] [--secrets <spec.json>] [--credentials <url>] [--dry-run]\n" +
+  "   or: bun kit/core/rollout/cli.ts --compose <file> [--compose <file> ...] --compose-service <svc> --image <ref> --image-var <VAR> --pins <file> --env production --health <url> [--env-file <file> ...] [--release <id>] [--observe <s>] [--wait <s>] [--max-errors <n>] [--project <id>] [--service <name>] [--all-issues] [--docker <exe>] [--credentials <url>] [--dry-run]";
 
 const composeFiles = options("compose");
 const worker = option("worker");
@@ -96,6 +100,7 @@ const errors = project ? { errors: (since: number) => errorsSince(project, relea
 const observeMs = Number(option("observe") ?? 120) * 1000;
 const waitMs = Number(option("wait") ?? 120) * 1000;
 const maxErrors = Number(option("max-errors") ?? 3);
+const credentialsUrl = option("credentials");
 
 if (composeFiles.length && composeService && image && imageVar && pins) {
   try {
@@ -108,6 +113,7 @@ if (composeFiles.length && composeService && image && imageVar && pins) {
         { files: composeFiles, envFiles: options("env-file"), service: composeService, imageVar, pins, image },
       ),
       health,
+      ...(credentialsUrl ? { credentials: () => checkHealth(credentialsUrl, explicitRelease ? { release } : {}) } : {}),
       promoted: observeSwitched({ health, ...errors, observeMs, waitMs, maxErrors }),
       stages: [100],
       waitMs,
@@ -122,6 +128,15 @@ if (composeFiles.length && composeService && image && imageVar && pins) {
   }
 }
 
+const specFile = option("secrets");
+let secrets: ReturnType<typeof readSecretSpec> | undefined;
+try {
+  // a dry run prints the plan on any machine: the vault is not asked
+  if (specFile) secrets = dryRun ? { values: {} } : readSecretSpec(resolve(specFile));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 const target = {
   cwd,
   config: option("config") ?? "wrangler.jsonc",
@@ -129,6 +144,7 @@ const target = {
   noBundle: argv.includes("--no-bundle"),
   wranglerEnv: option("wrangler-env"),
   vars,
+  ...(secrets ? { secrets } : {}),
 };
 
 try {
@@ -137,6 +153,9 @@ try {
     release,
     driver: workersDriver({ dryRun }, target, release),
     health: (version) => checkHealth(healthUrl, { version, worker: target.name, release }),
+    ...(credentialsUrl
+      ? { credentials: (version) => checkHealth(credentialsUrl, { version, worker: target.name, release }) }
+      : {}),
     promoted: () => waitForIdentity(healthUrl, { expected: { release }, timeoutMs: 60_000 }),
     ...errors,
     stages: (option("stages") ?? "10,100").split(",").map(Number),

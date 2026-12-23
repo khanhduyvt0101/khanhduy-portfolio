@@ -35,6 +35,8 @@ if (fixes.includes(scenario)) {
   const result = {
     summary: "Checkout no longer crashes when the plan is missing.",
     action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
+    // the own idea a feature session names (ideas.ts)
+    ...(existsSync(join(dir, "idea")) ? { idea: readFileSync(join(dir, "idea"), "utf8") } : {}),
   };
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
   // effects the test wants this session to request (security.md rule 21)

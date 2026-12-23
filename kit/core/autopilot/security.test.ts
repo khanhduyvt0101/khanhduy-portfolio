@@ -289,6 +289,40 @@ describe("daily precheck", () => {
     expect((await securityPrecheck(s, env, { run, now: t0 + 74 * 3600_000 })).code).toBe(1); // 2 sessions, not 4
   });
 
+  test("one package at two versions and in two lockfiles is one minor run; another package waits", async () => {
+    const { s, stateDir } = product();
+    const env = { KIT_SECURITY_BIN: binDir(), KIT_HOST_ENV: "/dev/null" };
+    const at = (version: string) => ({ name: "ws", version, id: "GHSA-w", score: "7.5", fixed: "8.23.0" });
+    const other = { name: "undici", version: "6.20.0", id: "GHSA-u", score: "7.1", fixed: "6.29.1" };
+    const root = JSON.parse(osvJson(join(s.repoDir, "bun.lock"), [at("8.21.0"), at("8.22.0"), other]));
+    const video = JSON.parse(osvJson(join(s.repoDir, "video/bun.lock"), [at("8.21.0")]));
+    const python = JSON.parse(osvJson(join(s.repoDir, "tools/uv.lock"), [at("8.21.0")]));
+    const both = JSON.stringify({ ...root, results: [...root.results, ...video.results, ...python.results] });
+    const run = fakeRun({ osvFor: () => both });
+    const t0 = 1_800_000_000_000;
+    const h = 3600_000;
+    const picked = () => readReport(stateDir, "acme")?.findings.flatMap((f) => (f.patch ? [f.patch] : [])) ?? [];
+    await securityPrecheck(s, env, { run, now: t0 });
+    expect(picked()).toEqual([]);
+    for (const at of [72, 73]) {
+      expect((await securityPrecheck(s, env, { run, now: t0 + at * h })).code).toBe(0);
+      expect(picked().map((p) => `${p.source} ${p.name}@${p.from}`)).toEqual([
+        "bun.lock ws@8.21.0",
+        "bun.lock ws@8.22.0",
+        "video/bun.lock ws@8.21.0",
+      ]);
+    }
+    // every npm ws target used its 2 sessions: the python package of the same name is its own run, then the other one
+    for (const [at, next] of [
+      [74, "tools/uv.lock ws"],
+      [76, "bun.lock undici"],
+    ] as const) {
+      expect((await securityPrecheck(s, env, { run, now: t0 + at * h })).code).toBe(0);
+      if (at === 74) await securityPrecheck(s, env, { run, now: t0 + 75 * h });
+      expect(picked().map((p) => `${p.source} ${p.name}`)).toEqual([next]);
+    }
+  });
+
   test("a host item the module already put back (fixed) is one auto-fixed digest line, once", async () => {
     const { s, stateDir } = product();
     const env = { KIT_SECURITY_BIN: binDir(), KIT_HOST_ENV: "/dev/null", KIT_HOST_SECURITY_CHECK: "host-check" };

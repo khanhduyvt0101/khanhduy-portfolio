@@ -134,6 +134,9 @@ const SECRETS = [
   /\bxox[abprs]-[\w-]{10,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\b(bearer)\s+[\w.~+/-]{16,}=*/gi,
+  // a bare JWT and a URL's user:password (crash reports and logs carry both without a variable name)
+  /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g,
+  /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+(?=@)/gi,
   // `NAME=value` of a credential-named variable, also inside an env dump a tool printed (`\n` escapes in JSONL)
   /\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY|PRIVATE_KEY|CREDENTIALS?|_DSN|COOKIE)[A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s"'\\]+)/gi,
 ];

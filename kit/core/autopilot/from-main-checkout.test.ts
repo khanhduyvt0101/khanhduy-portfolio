@@ -1,7 +1,16 @@
 // scripts/from-main-checkout.sh: the shared "release from the clean main checkout" deploy wrapper.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { judge } from "../cli/src/release/result.ts";
@@ -73,6 +82,33 @@ describe.skipIf(process.platform === "win32")("from-main-checkout.sh", () => {
     // a known release on HEAD still wins
     expect(release(run, merged, { KIT_LAST_DEPLOYED: merged }).status).toBe(0);
     expect(readFileSync(join(main, "released.txt"), "utf8").trim()).toBe(`${main} ${merged} v2`);
+  });
+
+  test("a pinned @kit copy that differs from .kit/pin is dropped and reinstalled although HEAD did not move", () => {
+    // kit-runner-sync already fast-forwarded the checkout (and its pin): no diff, but Bun kept the old revision's copy
+    // (same store name) with a stale tail -> the release bundled the old @kit package
+    const { main, run, merged } = setup("stale-pin");
+    git(main, "fetch", "-q", "origin");
+    git(main, "merge", "-q", "--ff-only", "origin/main");
+    const pin = join(tmp, "stale-pin-rev");
+    mkdirSync(join(pin, "packages", "@kit", "watch"), { recursive: true });
+    writeFileSync(join(pin, "packages", "@kit", "watch", "package.json"), '{"name":"@kit/watch"}\n');
+    mkdirSync(join(main, ".kit"));
+    symlinkSync(pin, join(main, ".kit", "pin"));
+    const copy = join(main, "node_modules", ".bun", "@kit+watch@file+.kit+pin+packages+@kit+watch+0441d6f8f57aca1e");
+    mkdirSync(join(copy, "node_modules", "@kit", "watch"), { recursive: true });
+    writeFileSync(
+      join(copy, "node_modules", "@kit", "watch", "package.json"),
+      '{"name":"@kit/watch"}\nreact": "^19"\n}\n',
+    );
+    const bin = join(tmp, "stale-pin-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "bun"), `#!/bin/bash\necho "$*" >> ${join(tmp, "stale-pin-bun.log")}\n`, { mode: 0o755 });
+    const r = release(run, merged, { PATH: `${bin}:${process.env.PATH}` });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("pinned @kit copies differ from .kit/pin");
+    expect(existsSync(copy)).toBe(false);
+    expect(readFileSync(join(tmp, "stale-pin-bun.log"), "utf8").trim()).toBe("install --frozen-lockfile");
   });
 
   test("refuses a dirty main checkout (3) and a merge commit that is not on origin/main (4)", () => {

@@ -11,13 +11,13 @@ shared telemetry events or the update gate. Rules: `kit/core/docs/standards/appc
 
 ## 1. Wire the shared modules
 
-- iOS: local path package `kit/core/mobile/ios` (XcodeGen `packages: KitMobile: path: ../../kit/core/mobile/ios`),
+- iOS: local path package `kit/core/mobile/ios/KitMobile` (XcodeGen `packages: KitMobile: path: ../../kit/core/mobile/ios/KitMobile`),
   link only the products you use (`KitBilling`, `KitLegal`, `KitAccount`, `KitTelemetry`, `KitMinVersion`).
 - Android: the template's `settings.gradle.kts` includes the build; `implementation("kit.mobile:kitmobile")`, plus
   `kit.mobile:kitmobile-play` for Play Billing. A product that includes modules by `projectDir` adds
   `include(":kitmobile")` with `projectDir = file("<repo>/kit/core/mobile/android/kitmobile")`.
 - Module from the pin (`kit.fromPin` lists `mobile/ios`/`mobile/android`, docs/ARCHITECTURE.md "Modules from the
-  pin"): no copy under `kit/core`; XcodeGen `path: ../../.kit/pin/core/mobile/ios`. Gradle refuses a read-only
+  pin"): no copy under `kit/core`; XcodeGen `path: ../../.kit/pin/core/mobile/ios/KitMobile`. Gradle refuses a read-only
   `projectDir` ("can't be written to"): the build script copies the revision's `core/watch` + `core/mobile/android`
   once per revision to `$BUILD_ROOT/kit-pin/<sha>` (tmp dir + mv, keep 3) and exports `KIT_PIN_GRADLE`;
   settings.gradle.kts uses `file((System.getenv("KIT_PIN_GRADLE") ?: "../../.kit/pin") + "/core/mobile/android/kitmobile")`.

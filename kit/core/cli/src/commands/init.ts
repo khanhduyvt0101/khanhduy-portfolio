@@ -5,7 +5,7 @@ import type { Ctx } from "../ctx.ts";
 import { kitFeedback } from "../feedback.ts";
 import { copyFile, isEmptyDir, tryReadJson, writeText } from "../fsx.ts";
 import { git, isRepo } from "../git.ts";
-import { installModule, installPack } from "../install.ts";
+import { installModule, installPack, packHuman } from "../install.ts";
 import { type Kit, loadPack, moduleFiles, resolveKit, SOURCE_NOTE, selfKitRoot, serviceModule } from "../kitsource.ts";
 import { isLinked, templatesDir } from "../lanes.ts";
 import { kitLatestReleaseUrl, kitUpstream } from "../latest-release.ts";
@@ -166,11 +166,12 @@ async function install(
   const platforms = (asked ?? defaults).split(",").filter((id) => id && id !== "none");
   const human: unknown[] = [];
   const packPaths: Record<string, string[]> | undefined = ctx.args.flags.paths === true ? {} : undefined;
+  const only = packageSelection(kit, platforms, (str(ctx.args, "packages") ?? "").split(",").filter(Boolean));
   at.step = "platforms";
   for (const platform of platforms) {
-    const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun);
+    const installed = installPack(kit, platform, root, manifest, {}, ctx.dryRun, only[platform]);
     if (packPaths) packPaths[platform] = [...new Set(installed.written)].sort();
-    human.push(...(installed.pack.human ?? []).map((item) => ({ platform, ...item })));
+    human.push(...packHuman(installed.pack, installed.paths).map((item) => ({ platform, ...item })));
   }
   // a known-good lockfile from the first pack that ships one: the first install does not depend on today's registry
   const seeded =
@@ -218,6 +219,25 @@ async function install(
     `created ${kind} ${id} in ${root} (kit ${kit.version}, ${modules.length} core modules, ${platforms.length} platforms)`,
     next,
   );
+}
+
+/**
+ * `--packages a,b` (or `pack.key`): the package keys to install per pack, e.g. `website` for a web product that is a
+ * website only. A bare key applies to every named pack that declares it; a pack none of the keys names installs all
+ * its packages. A key no named pack declares fails.
+ */
+export function packageSelection(kit: Kit, platforms: string[], keys: string[]): Record<string, string[]> {
+  const only: Record<string, string[]> = {};
+  for (const entry of keys) {
+    const [packId, key] = entry.includes(".") ? entry.split(".", 2) : [undefined, entry];
+    const targets = platforms.filter(
+      (id) => (packId === undefined || id === packId) && Boolean(loadPack(kit, id).packages[key as string]),
+    );
+    if (!targets.length)
+      throw new KitError(`--packages ${entry}: no pack of --platforms ${platforms.join(",") || "(none)"} has it`, 1);
+    for (const id of targets) only[id] = [...(only[id] ?? []), key as string];
+  }
+  return only;
 }
 
 /**
@@ -301,7 +321,8 @@ export async function add(ctx: Ctx): Promise<Result> {
       );
     manifest.product.bundleId = bundleId;
   }
-  const installed = installPack(kit, id, root, manifest, pairs(str(ctx.args, "path")), ctx.dryRun);
+  const only = packageSelection(kit, [id], (str(ctx.args, "packages") ?? "").split(",").filter(Boolean))[id];
+  const installed = installPack(kit, id, root, manifest, pairs(str(ctx.args, "path")), ctx.dryRun, only);
   if (!ctx.dryRun) saveManifest(root, manifest);
   const { pack } = installed;
   return ok(
@@ -313,7 +334,7 @@ export async function add(ctx: Ctx): Promise<Result> {
       modulesAdded: installed.modulesAdded,
       env: pack.wire?.env ?? [],
       checks: pack.wire?.checks ?? [],
-      human: pack.human ?? [],
+      human: packHuman(pack, installed.paths),
       autopilot: pack.autopilot?.jobs ?? [],
       dryRun: ctx.dryRun,
     },

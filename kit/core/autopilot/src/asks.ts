@@ -72,11 +72,15 @@ export const NEXT_RUN = "next_run";
 /**
  * A failure of the machine around the job, not of the job's work: worth one plain re-run before anyone looks.
  * Exit 75/76 (temp fail, buildq/heavy queue busy), a held lock, the network, a time limit, a lost or killed agent
- * session, a runner that died, a base that moved under the run.
+ * session, a runner that died, a base that moved under the run. A forge that refuses the merge for now (Forgejo/Gitea
+ * HTTP 405 "Please try again later" = the PR cannot be merged automatically at this moment: the base moved under it
+ * and conflicts, or the mergeability check still runs; Kit forge code `not-mergeable`) is one too: the retry resumes
+ * the open PR (rebase, gate, merge). As a `followup` it went to the digest for a job that acts on no signal and stayed
+ * a failing job on the hub with its PR open.
  */
 const ENV_OUTCOMES = new Set(["timeout", "killed", "interrupted", "abandoned", "merge_conflict"]);
 const ENV_DETAIL =
-  /\bexit (75|76)\b|\block(ed)?\b|\bbusy\b|still going|lost the session|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|network|timed? ?out|HTTP 50[234]|temporar|rate.?limit|database is locked/i;
+  /\bexit (75|76)\b|\block(ed)?\b|\bbusy\b|still going|lost the session|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|network|timed? ?out|HTTP 50[234]|temporar|\btransient\b|rate.?limit|database is locked|try again later|not-mergeable/i;
 
 /** Words of a failure of the machine around a command (network, time limit, a busy or failing service). */
 export const environmentalText = (text: string): boolean => ENV_DETAIL.test(text);

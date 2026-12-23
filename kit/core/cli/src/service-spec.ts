@@ -39,6 +39,12 @@ export interface ServiceSpec {
   files?: { from: string; to: string }[];
   /** Names generated once (random) into the env file. */
   secrets?: string[];
+  /**
+   * systemd: env-file keys whose change alone never restarts the service (labels read once at start, e.g. the release
+   * id an installer writes on every Kit pin move): the new value is used from the next real restart (new code, unit or
+   * any other env line). Without this, every pin move restarted the service for code that had not changed.
+   */
+  envNoRestart?: string[];
   /** systemd: path on the service's port; command: a URL with {vars}. */
   health: string;
   memoryMax?: string;
@@ -280,6 +286,19 @@ export function appSource(spec: ServiceSpec, l: Layout): { files: [string, strin
   }
   const lines = files.map(([rel, abs]) => `${rel} ${sha(readFileSync(abs))}`);
   return { files, hash: sha([...lines, JSON.stringify(spec.build ?? [])].join("\n")) };
+}
+
+/**
+ * The hash of an env file that decides a restart: every line except the `envNoRestart` keys. `legacy` = the hash of the
+ * whole text (the marker installers wrote before `envNoRestart`), so the first install after it restarts nothing.
+ */
+export function envStartHash(text: string, noRestart: string[] = []): { hash: string; legacy: string } {
+  const skip = new Set(noRestart);
+  const kept = text.split("\n").filter((line) => {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line.trim());
+    return !(m?.[1] && skip.has(m[1]));
+  });
+  return { hash: skip.size ? sha(`env-start\n${kept.join("\n")}`) : sha(text), legacy: sha(text) };
 }
 
 export function parseEnvNames(text: string): Set<string> {

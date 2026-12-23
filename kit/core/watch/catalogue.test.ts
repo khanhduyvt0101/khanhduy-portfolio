@@ -76,7 +76,9 @@ test("the catalogue check finds missing activation, questions, Title Case, perso
 });
 
 test("ignore-defaults.json lists the browser noise every wrapper drops", () => {
-  expect(ignore.messages).toEqual(expect.arrayContaining(["ResizeObserver loop", "Script error."]));
+  expect(ignore.messages).toEqual(
+    expect.arrayContaining(["ResizeObserver loop", "Script error.", "Object Not Found Matching Id:"]),
+  );
   expect(ignore.frameUrlPrefixes).toEqual(expect.arrayContaining(["chrome-extension://", "moz-extension://"]));
 });
 

@@ -61,7 +61,8 @@ Only when the user asks for one product without a company repo, a forge of their
    --platforms <a,b> --dry-run --json`, review `data`, then run the same command without `--dry-run`.
    Without `--platforms` the product gets the full skeleton (kit.json `productPlatforms`): `util`, `server` (Hono +
    oRPC + better-auth + Drizzle), `client` (signed-in app), `website` (marketing), `bot`, `mcp`, `ios`, `macos`,
-   `android`. Pass only the platforms the plan needs (`--platforms web,mcp`); `none` gives the bare root.
+   `android`. Pass only the platforms the plan needs (`--platforms web,mcp`); `none` gives the bare root. A site
+   with no backend (marketing site, portfolio): `--platforms web --packages website` (the website deploys itself).
    Make the first commit and push it to a new private repo in the company org on the forge; then protect its
    default branch (skill `kit-forge`, "Protection and merges") once `bun run kit gate full` has run on a pushed head.
 5. In the new repo: `bun install`, then `bun run kit doctor --json`. Follow `next`. Check: no error finding.

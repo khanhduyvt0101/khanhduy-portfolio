@@ -12,7 +12,8 @@
 #   3. refuses (exit 3) a checkout that is not on <branch> or has uncommitted changes to tracked files;
 #   4. fetches origin, fast-forwards to origin/<branch>, and refuses (exit 4) when $KIT_COMMIT (the run's merge commit,
 #      set by the runner) is not on it;
-#   5. runs `bun install --frozen-lockfile` when bun.lock or a package.json moved;
+#   5. runs `bun install --frozen-lockfile` (pinned @kit copies dropped first) when bun.lock, a package.json or .kit/pin
+#      moved, or a pinned @kit copy differs from .kit/pin (kit-runner-sync may have moved HEAD and the pin before);
 #   6. exports KIT_RELEASE_FROM = what is live: $KIT_LAST_DEPLOYED (the last released commit from the runner ledger /
 #      `kit release` journal) when it is on HEAD, else the older of the checkout's commit before the fast-forward and
 #      $KIT_COMMIT's parent (an earlier run may have fast-forwarded the checkout and shipped nothing: diffing from there
@@ -34,6 +35,21 @@ refuse() {
     exit 4
   fi
   exit "$1"
+}
+
+# Bun names a pinned @kit copy (node_modules/.bun/@kit+<n>@file+.kit+pin+...) by a hash that stays the same when
+# .kit/pin moves, so an install keeps the old revision's copy, and a recopy writes over files without truncating them (a
+# shorter file keeps the old tail). Stale = a copy that differs from the pin it links to.
+pinned_stale() {
+  [ -L .kit/pin ] && [ -d node_modules/.bun ] && [ ! -L node_modules ] && [ ! -L node_modules/.bun ] || return 1
+  local d n
+  for d in node_modules/.bun/@kit+*@file+.kit+pin+packages+@kit+*; do
+    [ -d "$d" ] || continue
+    n="${d#node_modules/.bun/@kit+}"; n="${n%%@*}"
+    [ -d ".kit/pin/packages/@kit/$n" ] || continue
+    diff -rq -x node_modules "$d/node_modules/@kit/$n" ".kit/pin/packages/@kit/$n" >/dev/null 2>&1 || return 0
+  done
+  return 1
 }
 
 MAIN="${KIT_MAIN_CHECKOUT:-}"
@@ -64,8 +80,17 @@ git fetch -q origin "$BRANCH"
 OLD="$(git rev-parse HEAD)"
 git merge -q --ff-only "origin/$BRANCH" || refuse 3 "$MAIN cannot fast-forward to origin/$BRANCH"
 git merge-base --is-ancestor "$KIT_COMMIT" HEAD || refuse 4 "merge commit $KIT_COMMIT is not on origin/$BRANCH"
-if ! git diff --quiet "$OLD" HEAD -- bun.lock package.json 'packages/*/package.json' 2>/dev/null; then
-  ${HEAVY:-} bun install --frozen-lockfile >/dev/null
+STALE=""; pinned_stale && STALE=1
+if [ -n "$STALE" ] || ! git diff --quiet "$OLD" HEAD -- bun.lock package.json 'packages/*/package.json' .kit/pin 2>/dev/null; then
+  [ -n "$STALE" ] && say "pinned @kit copies differ from .kit/pin: reinstalling them"
+  # Bun recopies pinned @kit packages in place without truncating (a shorter file keeps the old tail): drop those
+  # copies first (host/cli/src/pinned-bun-install.ts), never through a linked node_modules or store.
+  if [ -L .kit/pin ] && [ -d node_modules/.bun ] && [ ! -L node_modules ] && [ ! -L node_modules/.bun ]; then
+    rm -rf node_modules/.bun/@kit+*@file+.kit+pin+packages+@kit+*
+  fi
+  # umask 022: bun chmods the bin targets it hard-links from the host's shared cache to 0777 & ~umask; a release
+  # unit's 077 closed them for every other tree on the host (autopilot git.ts sharedUmask)
+  (umask 022 && ${HEAVY:-} bun install --frozen-lockfile >/dev/null)
 fi
 # Without a known release the checkout's previous HEAD is only a guess: another job (an app release, a run that
 # refused) may already have fast-forwarded it past KIT_COMMIT, and diffing from there deploys nothing. Never start

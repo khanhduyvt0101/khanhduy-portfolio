@@ -7,6 +7,7 @@ import { kitPath } from "../../gates/src/pin.ts";
 import { advisorOf } from "./advisor.ts";
 import { effectPattern, safePattern } from "./effects.ts";
 import { isLane } from "./fleet/lanes.ts";
+import { MAX_OWN_IDEAS } from "./ideas.ts";
 import { hostSetting } from "./keywords.ts";
 import { DEFAULT_REVIEW } from "./review-paths.ts";
 import {
@@ -340,6 +341,16 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
   // support reads its reports itself (one box per report, security.md rule 16); a shared prefetch would mix users' text
   if (d.sandbox?.prefetch?.trim() && (j.kind === "support" || j.kind === "support-research"))
     throw new Error(`autopilot job ${j.id}: sandbox.prefetch is not for kind ${j.kind}`);
+  if (
+    d.ownIdeasPerWeek !== undefined &&
+    !(
+      j.kind === "feature" &&
+      Number.isInteger(d.ownIdeasPerWeek) &&
+      d.ownIdeasPerWeek >= 0 &&
+      d.ownIdeasPerWeek <= MAX_OWN_IDEAS
+    )
+  )
+    throw new Error(`autopilot job ${j.id}: ownIdeasPerWeek is a whole number 0-${MAX_OWN_IDEAS} of a feature job`);
   if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
     throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
@@ -373,6 +384,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     },
     ...(d.lane ? { lane: d.lane } : {}),
     ...(d.minIntervalH ? { minIntervalH: d.minIntervalH } : {}),
+    ...(d.ownIdeasPerWeek ? { ownIdeasPerWeek: d.ownIdeasPerWeek } : {}),
     ...(d.inputs?.length ? { inputs: [...d.inputs] } : {}),
     ...(d.profile ? { profile: d.profile } : {}),
   };

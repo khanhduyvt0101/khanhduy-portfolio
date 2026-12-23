@@ -220,3 +220,39 @@ export function changedUnits(options: ChangeOptions): UnitChange[] {
     return { ...base, changed: true, reason: `${why} since ${unit.deployed}`, files: hit.slice(0, 20) };
   });
 }
+
+/**
+ * What a Kit update moves in a product: the pin link and the Kit's records (`.kit/`), and the vendored modules
+ * (`kit/`). Never the product's own code.
+ */
+export const KIT_SYNC_PATHS = [".kit/", "kit/"] as const;
+export const isKitSync = (file: string) => KIT_SYNC_PATHS.some((p) => file.startsWith(p));
+
+export interface AppChange {
+  /**
+   * `app`: an input of the app's own code changed: release it (with its notes). `kit-only`: only Kit sync paths among
+   * the inputs changed: defer the app to its next own change, which then carries the Kit moves (a nightly Kit sync
+   * must not leave a store/desktop app pending without notes and block every later release). `none`: no input
+   * changed. `unknown`: the base is not a known ancestor: release to be safe.
+   */
+  state: "app" | "kit-only" | "none" | "unknown";
+  /** The app's own changed inputs (at most 20). */
+  app: string[];
+  /** Kit sync paths among the changed inputs (at most 20). */
+  kit: string[];
+}
+
+/**
+ * Whether a client app (desktop or store app) has its own change between two releases. `match` names the app's
+ * inputs (a regexp over repo-relative paths, as the product's release plan writes them, often including `.kit/pin`);
+ * `except` drops paths that never reach the app (its release scripts, their tests). `files` = the changed files, or
+ * null when the base is unknown.
+ */
+export function appChange(files: string[] | null, match: RegExp, except?: RegExp): AppChange {
+  if (!files) return { state: "unknown", app: [], kit: [] };
+  const inputs = files.filter((f) => match.test(f) && !except?.test(f));
+  const kit = inputs.filter(isKitSync);
+  const app = inputs.filter((f) => !isKitSync(f));
+  const state = app.length ? "app" : kit.length ? "kit-only" : "none";
+  return { state, app: app.slice(0, 20), kit: kit.slice(0, 20) };
+}

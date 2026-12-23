@@ -95,15 +95,42 @@ export function boxDriverCommand(command: string): string {
   return command.replace(/(^|\s)(?:\.\/)?(?:kit\/)?core\/autopilot\/agent-hosts\//g, `$1${BOX_LIB}/agent-hosts/`);
 }
 export const BOX_SOCK = "/run/kit-sandbox/model.sock";
+/** The uid a gate phase's tree runs as in a build-queue job's VM (`remote-job.ts`): not 0, 65534 or a lane user. */
+export const BOX_UID = 61234;
 export const MODEL_PORT = 41100;
 /** Result files the runner takes back from `.autopilot/` (regular files only, at most `MAX_COPY` bytes each). */
 export const BACK = ["result.json", "usage.json", "answer.json", "effects.json"] as const;
 const MAX_COPY = 256 * 1024;
 /** Programs a driver may call, bound as single files into the box's PATH (a script needs its folder in `binds`). */
 const PROGRAMS = ["bun", "node", "claude", "codex"] as const;
+/**
+ * `watch` inside the box (first on PATH, before /usr/bin/watch = procps): the box has no network, so the Watch client
+ * cannot run there. `watch issue <ID>` prints the `## Watch issue <ID>` section that follows the runner's issue head
+ * in the session's prompt file (issues.ts `issueDetails`, read from Watch before the session); anything else says
+ * where the data is and exits 69. Written per box with the worktree's fixed prompt path (no git, no cwd lookup).
+ */
+export function watchShim(worktree: string): string {
+  const prompt = `${worktree}/.autopilot/prompt.md`.replace(/'/g, "");
+  return `#!/bin/sh
+# Watch client stand-in of the Kit sandbox (no network here). Not procps watch.
+prompt='${prompt}'
+if [ "$1" = issue ] && [ -n "$2" ] && [ -f "$prompt" ]; then
+  id=$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]')
+  out=$(awk -v h="## Watch issue $id" 'index($0, "${ISSUE_HEAD_PREFIX}") == 1 { seen = 1; next } seen && $0 == h { on = 1; print; next } on && /^## / { exit } on { print }' "$prompt")
+  if [ -n "$out" ]; then
+    printf '%s\\n' "$out"
+    exit 0
+  fi
+fi
+echo "watch: the Watch client cannot run in this sandbox (no network). The runner read this run's issues before the session: see the '## Watch issue <ID>' sections of the prompt (.autopilot/prompt.md); 'watch issue <ID>' prints one. Missing there = not readable in this run: say so in the result." >&2
+exit 69
+`;
+}
+/** Start of the prompt's issue head (prompt.ts `ISSUE_DETAIL_HEAD`): only sections after it are issue data. */
+export const ISSUE_HEAD_PREFIX = "## Watch issues (read by the runner";
 /** System dirs and files mounted read-only into the empty root (missing ones are skipped). */
-const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32"];
-const ETC = [
+export const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32"];
+export const ETC = [
   "/etc/ssl",
   "/etc/ca-certificates",
   "/etc/pki",
@@ -146,6 +173,11 @@ export interface BoxConfig {
   nitroCache?: boolean;
   /** why KIT_SANDBOX_ENV was refused ("" = fine): the box does not start (fail closed) */
   envProblem?: string;
+  /**
+   * What replaces the host toolchains (binds/gateEnv) when the gate phase runs on the build queue (`remote.ts`):
+   * host `KIT_SANDBOX_REMOTE_*`. None = a box with host toolchains keeps its gates local.
+   */
+  remote?: RemoteTools;
   /** Host opt-in for systemd hosts whose raw binds don't carry the DynamicUser state directory's ID mapping. */
   legacyStateOwnership?: boolean;
   /** the runner's home (its `.config`/`.ssh` are never bound) */
@@ -164,7 +196,11 @@ const ENV_DENY =
  * host's KIT_SANDBOX_BINDS (a toolchain's location, nothing else); any bad entry refuses the whole setting. Problems
  * name the entry by its position, never its text.
  */
-export function sandboxEnv(text: string, binds: string[] = []): { env: Record<string, string>; problem: string } {
+export function sandboxEnv(
+  text: string,
+  binds: string[] = [],
+  setting = "KIT_SANDBOX_ENV",
+): { env: Record<string, string>; problem: string } {
   const env: Record<string, string> = {};
   const inside = (v: string) =>
     binds.some((b) => v === b.replace(/\/+$/, "") || v.startsWith(`${b.replace(/\/+$/, "")}/`));
@@ -175,16 +211,65 @@ export function sandboxEnv(text: string, binds: string[] = []): { env: Record<st
     const eq = entry.indexOf("=");
     const name = eq > 0 ? entry.slice(0, eq) : "";
     const value = eq > 0 ? entry.slice(eq + 1) : "";
-    const bad = (why: string) => ({ env: {}, problem: `KIT_SANDBOX_ENV entry ${i + 1}: ${why}` });
+    const bad = (why: string) => ({ env: {}, problem: `${setting} entry ${i + 1}: ${why}` });
     if (!/^[A-Z][A-Z0-9_]*$/.test(name)) return bad("needs NAME=value with an upper-case name");
     if (ENV_DENY.test(name)) return bad(`${name} may not be set (credential, startup or steering variable)`);
     if (name in env) return bad(`${name} is set twice`);
     if (!/^\/[^\0\n\r]*$/.test(value) || value.includes("/../") || value.endsWith("/..") || !inside(value))
-      return bad(`${name} must be an absolute path inside KIT_SANDBOX_BINDS`);
+      return bad(
+        `${name} must be an absolute path inside ${setting === "KIT_SANDBOX_ENV" ? "KIT_SANDBOX_BINDS" : binds.join(" or ")}`,
+      );
     env[name] = value;
   }
   return { env, problem: "" };
 }
+
+/** Where a build-queue gate job's trusted setup puts toolchains (read-only in its box, same path). */
+export const REMOTE_TOOLS = "/run/kit-sandbox/tools";
+
+/**
+ * The build-queue side of a product's host toolchains (B1 v2), host settings next to KIT_SANDBOX_BINDS/ENV:
+ * - `KIT_SANDBOX_REMOTE_CAPS`: build-queue capabilities the gate job needs (e.g. `chrome`: the host's browser in
+ *   /usr, which the job's box sees read-only);
+ * - `KIT_SANDBOX_REMOTE_SETUP`: a shell command the job runs before the gate, outside the box, in the checkout of the
+ *   dependency commit (base files: the trust of the dependency install), as the install user, network on, with
+ *   `KIT_BOX_TOOLS` = REMOTE_TOOLS: what it writes there is bound read-only into the box (e.g. a Python venv);
+ * - `KIT_SANDBOX_REMOTE_ENV`: `NAME=value` entries of the gate there (KIT_SANDBOX_ENV's rules), each value an
+ *   absolute path under REMOTE_TOOLS or /usr.
+ * Owner/host files only, like the binds; a bad entry refuses the whole setting (the gate stays local).
+ */
+export interface RemoteTools {
+  caps: string[];
+  setup: string;
+  env: Record<string, string>;
+  problem: string;
+}
+
+export function remoteTools(env: Record<string, string | undefined> = process.env): RemoteTools {
+  const caps = (hostSetting("KIT_SANDBOX_REMOTE_CAPS", env) ?? "").split(/[\s,]+/).filter(Boolean);
+  const setup = (hostSetting("KIT_SANDBOX_REMOTE_SETUP", env) ?? "").trim();
+  const parsed = sandboxEnv(
+    hostSetting("KIT_SANDBOX_REMOTE_ENV", env) ?? "",
+    [REMOTE_TOOLS, "/usr"],
+    "KIT_SANDBOX_REMOTE_ENV",
+  );
+  const bad = caps.find((c) => !/^[a-z][a-z0-9-]{0,30}$/.test(c) || c === "root");
+  // a value in the tools folder needs the setup that fills it (else the gate would fail on a healthy commit)
+  const unfilled =
+    !setup && Object.values(parsed.env).some((v) => v === REMOTE_TOOLS || v.startsWith(`${REMOTE_TOOLS}/`));
+  const problem = bad
+    ? `KIT_SANDBOX_REMOTE_CAPS: ${JSON.stringify(bad.slice(0, 40))} is not a build-queue capability name`
+    : setup.length > 2000 || /[\0\n\r]/.test(setup)
+      ? "KIT_SANDBOX_REMOTE_SETUP must be one line of at most 2000 characters"
+      : unfilled
+        ? `KIT_SANDBOX_REMOTE_ENV names ${REMOTE_TOOLS} but KIT_SANDBOX_REMOTE_SETUP is not set`
+        : parsed.problem;
+  return { caps, setup, env: parsed.env, problem };
+}
+
+/** Whether the host names any build-queue replacement for its toolchains. */
+export const remoteToolsSet = (r: RemoteTools | undefined): boolean =>
+  !!r && (r.caps.length > 0 || !!r.setup || Object.keys(r.env).length > 0 || !!r.problem);
 
 /** Host paths no extra bind may equal, lie under or contain (secrets, kernel/runtime trees, the boxes' own state). */
 const BIND_DENY = ["/proc", "/sys", "/dev", "/run", "/var/run", "/etc/kit", STATE_ROOT, RUN_ROOT];
@@ -264,6 +349,7 @@ export function boxConfig(s: Settings, env: Record<string, string | undefined> =
     home,
     gateEnv: gateEnv.env,
     envProblem: gateEnv.problem,
+    remote: remoteTools(env),
     relay: hostSetting("KIT_SANDBOX_RELAY", env) ?? "",
     drivers: join(s.moduleDir, "agent-hosts"),
     // the operator's extra read-only paths
@@ -373,6 +459,8 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
     `${p.run}/passwd:/etc/passwd`,
     `${p.run}/group:/etc/group`,
     ...Object.entries(p.programs).map(([name, real]) => `${real}:${BOX_BIN}/${name}`),
+    // before /usr/bin/watch (procps) on PATH: the session's way to its issues' stacks (watchShim)
+    `${p.state}/lib/watch:${BOX_BIN}/watch`,
     ...c.binds.filter(exists),
     ...(kitHomeBind() ? [kitHomeBind() as string] : []),
     ...(worktreePinBind(`${p.state}/repo`) ? [worktreePinBind(`${p.state}/repo`) as string] : []),
@@ -434,7 +522,9 @@ export function boxProperties(c: BoxConfig, p: BoxPlan): string[] {
     `TemporaryFileSystem=/tmp:rw,mode=1777,size=${c.tmpSize}`,
     `BindReadOnlyPaths=${ro.join(" ")}`,
     `BindPaths=${rw.join(" ")}`,
-    ...(p.outer ? [`BindsTo=${p.outer}`, `After=${p.outer}`] : []),
+    // the box ends with the run's unit, but is never ordered after it: a Type=oneshot run unit stays `activating`
+    // until the run ends, so `After=` left the box's start job waiting until the run timed out (0 model requests)
+    ...(p.outer ? [`BindsTo=${p.outer}`] : []),
   ];
 }
 
@@ -887,6 +977,9 @@ export async function launch(
   // systemd's mount lists are space-separated: a path with blanks cannot be named safely
   if (/\s/.test(o.worktree)) throw new SandboxUnavailable(`the worktree path has blanks: ${o.worktree}`);
   const full: BoxPlan = { ...plan, unit: b.unit, state: b.state, run: b.run, worktree: o.worktree, outer: ownUnit() };
+  const shim = join(b.state, "lib", "watch");
+  writeFileSync(shim, watchShim(o.worktree), { mode: 0o755 });
+  chmodSync(shim, 0o755);
   // the extra binds once more right before the unit (a tree changed since the phase began is not mounted)
   const late = bindsProblem(c);
   if (late) throw new SandboxUnavailable(late);

@@ -1,5 +1,5 @@
 // @kit/watch/browser: errors + product analytics + optional lazy replay, all sent to POST {host}/v1/batch.
-import { Client, ingestUrl, Scope, type Breadcrumb, type CoreOptions, type Hint, type Level, type User } from "../core/client.js"
+import { Client, extensionNoise, ingestUrl, Scope, type Breadcrumb, type CoreOptions, type Hint, type Level, type User } from "../core/client.js"
 import { FEEDBACK_EVENT, feedbackProps, type Feedback } from "../core/feedback.js"
 import { logApi } from "../core/logs.js"
 import { browserParser } from "../core/stack.js"
@@ -289,6 +289,7 @@ export class BrowserWatch implements ModuleHost {
         decorate: (it) => this.decorate(it), send: (b, gz) => this.send(b, gz),
         gzip: typeof CompressionStream !== "undefined" && typeof Response !== "undefined" ? gzipStream : null,
         contexts: hasDom ? { browser: { name: "browser" }, page: { url: location.href } } : undefined,
+        ignore: extensionNoise(typeof location !== "undefined" ? location.protocol : undefined),
       })
       const c = this.client
       const gate = c.enqueue.bind(c)

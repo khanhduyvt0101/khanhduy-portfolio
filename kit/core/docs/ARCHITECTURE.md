@@ -106,7 +106,7 @@ Modules from the pin (opt-in on top of thin vendoring: `kit update --apply-prist
 `kit.fromPin` in the manifest; `host/cli/src/from-pin.ts`): the product keeps no copy of those SDK modules at all. One
 committed symlink `.kit/pin` -> `/opt/kit/releases/<kit.commit>` (the one exception to "no symlinks"; `kit update`
 moves it with the pin, doctor `pin-link` fails when it differs) is the only way in: native code by path (XcodeGen
-`path: ../../.kit/pin/core/mobile/ios`; Gradle needs a writable project directory, so the product's build script keeps a
+`path: ../../.kit/pin/core/mobile/ios/KitMobile`; Gradle needs a writable project directory, so the product's build script keeps a
 copy of the pinned Gradle projects per revision on the build host and `projectDir` points there; the release is
 read-only), JavaScript as an installable package. `kit-release install` builds those for every
 revision (`host/host-tools/kit-release/packages.ts` -> `<release>/packages/@kit/<name>`: the package's own files plus

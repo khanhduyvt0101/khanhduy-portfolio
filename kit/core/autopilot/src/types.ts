@@ -23,6 +23,7 @@ export interface Job
       | "effort"
       | "model"
       | "precheck"
+      | "ownIdeasPerWeek"
       | "watch"
       | "lane"
       | "inputs"
@@ -46,6 +47,8 @@ export interface Job
   /** The job's own check-in project, else null (the product's `watch.project` / `watch.keyEnv`). */
   watch: { project: string; keyEnv: string } | null;
   precheck: string | null;
+  /** Own ideas a feature job may start per week (`ideas.ts`), else unset (requests only). */
+  ownIdeasPerWeek?: number;
   prompt: string | null;
   verify: { url: string | null; run: string | null; timeoutS: number } | null;
   effort: string | null;
@@ -176,8 +179,19 @@ export interface RunRecord {
    * row: the kind's trust (`adhoc` = a person = operator).
    */
   trust?: string;
-  /** Follow-up runs only: the task run ids it settled and the jobs to re-run after it (result.json `done`/`rerun`). */
-  followup?: { done: string[] | null; rerun: string[] };
+  /**
+   * Follow-up runs only: the task run ids it settled, the jobs to re-run after it and the issues that wait for a dated
+   * check (result.json `done`/`rerun`/`waits`).
+   */
+  followup?: { done: string[] | null; rerun: string[]; waits?: DatedCheck[] };
+}
+
+/** An open issue nobody can take further before a known time (a user's next start, a vendor's date): checked at `until`. */
+export interface DatedCheck {
+  issue: string;
+  /** ISO time of the check. */
+  until: string;
+  note: string;
 }
 
 /** Exit codes of the autopilot CLI. 0-5 follow the kit CLI contract; 75 = skipped (EX_TEMPFAIL), not a failure. */

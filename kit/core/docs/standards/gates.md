@@ -15,6 +15,7 @@ the repo. This is the only place the rule is stated.
 | `git push` | `kit gate fast` (instant when cached) | lefthook pre-push (same file) |
 | The agent finishes a task | `bun run gate:fast` | the rule in `AGENTS.md`, which every agent tool reads |
 | Autopilot merge | `kit gate full`, at most 2 fix rounds | the runner (`kit/core/autopilot`) |
+| Every gate | No security.txt with a fixed `Expires`: no tracked `security.txt` file, no source that hard-codes its `Expires` date or ties it to a calendar year (step `security-txt`; app-security.md row 47) | `kit gate` (`host/cli/src/security-txt-lint.ts`) |
 | Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`host/cli/src/lockfile.ts`) |
 | `kit gate full` | Security check of what the change adds: gitleaks over the commits since the base; osv-scanner only when a lockfile changed, failing only on a new high/critical vulnerability with a same major.minor fix (rest: warning lines). Pinned scanners; missing scanner or network = warning. Cached per base and head (~1 s; ~2 s with a lockfile change) | `kit gate` (`host/gates/src/security/gate-check.ts`) |
 | After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`host/cli/src/forge/gate-status.ts`) |
@@ -160,8 +161,9 @@ The packs' default steps stay as they are.
 The gate never fails on an old finding: it looks only at the commits and lockfile changes of this branch. The daily
 `security` job (`host/autopilot/prompts/security.md`) scans everything, sends findings to the owner's digest, and
 applies through this gate same major.minor fixes of vulnerable dependencies and, for High/Critical ones, a fix in a
-later minor of the same major (never `0.x`, held 72 h after first seen, one per run, 2 tries per fixed version, no
-code change; majors stay a digest line). Host drift of the confirmed sshd/firewall/upgrades files is put back by the
+later minor of the same major (never `0.x`, held 72 h after first seen, one package per run in every lockfile it sits in, with only
+what its new version itself requires, 2 tries per fixed version, no
+code change; majors stay a digest line and become an SLA item on the Hub, `stalls.md` rule 9). Host drift of the confirmed sshd/firewall/upgrades files is put back by the
 `host-security` module's hourly `heal` (listed once as "auto-fixed"); an unknown open port or a certificate within a
 week of expiry is urgent (never closed or renewed automatically). Container images and host packages
 are scanned once per host by the `host-security` module's daily timer (grype + syft, pinned, unprivileged, no

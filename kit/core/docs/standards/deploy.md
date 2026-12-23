@@ -24,7 +24,10 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
    is triggered by the release or cut-over, not a repeat of the merge suite. For mobile qualification before
    handoff, use the one-run default in `testing.md` rule 10, not a separate staging rehearsal.
    A release script runs `gate:deploy` alone, never `gate:full` before it (the deploy gate holds every full step and
-   reuses its passes), and never inside the host's heavy slot (the gate offloads itself). A build script that wants
+   reuses its passes), and never inside the host's heavy slot (the gate offloads itself: on a host with a build queue
+   its steps with declared `outputs` and the full steps it has not proven run in one job whose outputs come back
+   into the checkout (`--back`); its own plan/upload/check steps run here after it; a queue that is down runs the
+   whole gate here and says so). A build script that wants
    check or test proof reads the gate's pass records of that tree (`collectSteps`, `stepKey`, `hasPass`) instead of
    running them again.
    Why: re-running tests at deploy repeats work the merge gate already proved and can double deploy time; the
@@ -138,3 +141,27 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
     In the autopilot's OS sandbox (no network) the step runs only outside it: skipped as unaffected when the change
     leaves its inputs alone (`compat.json` `inputs`, else `compat/**` plus the folders the targets' `serve` commands
     `cd` into), held for the host when it touches them; the release gate runs it in full.
+20. A store or desktop app part is due only on a change of the app's own code. A change of Kit sync paths alone
+    (`.kit/pin`, `.kit/`, `kit/`) never makes it due: it waits for the next own change, which carries the Kit moves
+    and brings its release notes; a forced release of that part still ships it. The release plan decides with
+    `kit/core/rollout/app-change-cli.ts` (exit 10 = Kit-only: defer).
+    Why: nightly Kit syncs move `.kit/pin`; a plan that counted it as an app change left the app pending without
+    notes, and the next release of any part (a website-only bugfix) stopped at the notes preflight.
+    Check: with only a pin move since the live app, the plan prints the app part as deferred and exits 0.
+21. A rollout's Watch error check asks an unanswered query again for a bounded time (`errorsSince`: a 5xx/429, no
+    connection or a timeout, 7 tries 5 s apart) before it counts as unchecked; a script that fails closed on an
+    unchecked Watch decides only after that. A Watch that stays down is still unchecked.
+    Why: Watch restarts for a few seconds when its host installs a new Kit revision; a canary that read the 503 as
+    unhealthy rolled a healthy release back.
+    Check: `host/rollout/watch-retry.test.ts`.
+22. A release never goes live with an outdated secret. A hosted Worker's secrets go with the version
+    (`kit/core/rollout`): every Worker that holds secrets commits `worker-secrets.<worker>.json` (names and the commands
+    that print the values), and each release then compares the vault with what the live version holds and either sends
+    the changed value with the new config or stops and names the secret, never the value. The release log warns about a
+    Worker with secrets and no such file. "Put the missing
+    names" is not a sync. A product whose core feature needs a paid provider key also has a credential check
+    (`credentials` / `--credentials`): free at the provider, asked at the first stage, a refused key rolls back.
+    Why: a release moved an AI feature to another cloud project while the Worker kept the old project's key; the sync
+    added only missing names, health stayed green, and every request failed until someone replaced the key by hand.
+    Check: `host/rollout/worker-secrets.test.ts`; the deploy log shows `secrets go with this version` and `provider
+    credentials work`.

@@ -14,10 +14,10 @@ import {
   killMarked,
   releaseConfig,
   startProbe,
-  takeTierALock,
   tierBreaches,
   tierErrors,
   tierOf,
+  waitTierALock,
 } from "../../cli/src/release/tier.ts";
 import { kitCommandPath, productEnv, productKitCommand, releaseUrgency } from "../../gates/src/pin.ts";
 import { gateSecurity } from "../../gates/src/security/gate-check.ts";
@@ -30,6 +30,7 @@ import {
   leanProfileGap,
   readAnswer,
   readFollowup,
+  readIdea,
   readResolve,
   readResult,
   runAgent,
@@ -54,9 +55,11 @@ import {
 } from "./busy-retry.ts";
 import { addUsage, blankRun, finishRun, recoverRuns } from "./completion.ts";
 import { findJob } from "./config.ts";
+import { logRefused, tallyEffects } from "./effect-counts.ts";
 import { carryOut, checkRequests } from "./effects.ts";
 import { fleetHold, startedPath } from "./fleet/state.ts";
 import {
+  bookChecks,
   handOff,
   isHeld,
   kindTrust,
@@ -91,10 +94,11 @@ import {
   sweepLeftovers,
   type Work,
   type Worktree,
+  warmTree,
 } from "./git.ts";
-import { actorOf, queueResolve, queueTransition, watchClient } from "./issues.ts";
+import { type IdeaBudget, ideaBudget, noteIdea, opensOwnIdea } from "./ideas.ts";
+import { actorOf, issueDetails, queueResolve, queueTransition, watchClient } from "./issues.ts";
 import {
-  briefing,
   briefingOf,
   GATE_STATUS_CONTEXT,
   type GateOutcome,
@@ -121,7 +125,7 @@ import { runReleaseHooks } from "./release-hooks.ts";
 import { sweepReleased } from "./release-sweep.ts";
 import { flushReports, type Lane, reportSecurity, reportUrgent, type UrgentRun } from "./report.ts";
 import { diffHazards, IMAGE_FILE, REVIEW_MAX_BYTES, reviewInBox } from "./review.ts";
-import { type MergeDecision, pricingHold, reviewVerdict } from "./review-paths.ts";
+import { type MergeDecision, pricingHoldOf, reviewVerdict } from "./review-paths.ts";
 import { type BoxFactory, boxConfig, boxDriverCommand, makeBox, SandboxUnavailable } from "./sandbox/box.ts";
 import {
   boxesKind,
@@ -154,7 +158,7 @@ import {
 } from "./trigger.ts";
 import { trustedRun } from "./trust/briefing.ts";
 import { canaryValues, decideMerge, type Profile, profileOf } from "./trust/decide.ts";
-import { inside, treeEnv } from "./trust/env.ts";
+import { gateCompleteness, inside, treeEnv } from "./trust/env.ts";
 import {
   addWorktree as addWorktreeFiles,
   type GitSnapshot,
@@ -441,6 +445,20 @@ async function startJob(s: Settings, jobId: string, o: RunOptions, interrupt: Ab
     return { ...base, status: "skipped", outcome: "host_lacks_capability", exit: EXIT.skipped, detail };
   }
   if (o.dryRun) {
+    // a bug run's dry prompt carries the issue sections a real run reads (`--issue` + the briefed issues, read only)
+    const dryPrompt = async (tasks: Task[] | null) => {
+      const { text, ids } = await briefingOf(s, exec, s.repoDir, job.id);
+      const issueDetail =
+        job.kind === "bugfix"
+          ? await issueDetails(
+              watchClient(s, env),
+              [...(o.issue ? [o.issue] : []), ...ids],
+              trustedRun(runTrust(job).trust),
+              env,
+            )
+          : null;
+      return buildPrompt(s, job, { runId, briefing: text, deadline, tasks, issueDetail });
+    };
     // a follow-up dry run lists the open tasks a real run would take (read only: nothing is closed or re-run)
     let tasks: Task[] | null = null;
     if (job.kind === "followup") {
@@ -459,7 +477,7 @@ async function startJob(s: Settings, jobId: string, o: RunOptions, interrupt: Ab
             question: o.research?.input ? readFileSync(o.research.input, "utf8") : "{}",
             at: o.research?.at ?? "",
           })
-        : buildPrompt(s, job, { runId, briefing: await briefing(s, exec, s.repoDir, job.id), deadline, tasks });
+        : await dryPrompt(tasks);
     const call = { dir: s.repoDir, runId, job, prompt, maxTurns: job.maxTurns, timeoutS: job.timeoutMin * 60 };
     const command = agentCommand(s, call, { prompt: "<prompt-file>", usage: "<usage-file>" });
     const lean = leanProfileGap(s);
@@ -546,9 +564,15 @@ async function startJob(s: Settings, jobId: string, o: RunOptions, interrupt: Ab
  * How long a run waits for the product's release lock and how long it holds it once taken: a running release is
  * waited for as long as the run's own time allows (a Mac app release holds it for an hour).
  */
-function releaseLockMs(job: Job, deadline: number): [waitMs: number, holdMs: number] {
-  const deployS = typeof job.deploy === "object" && "run" in job.deploy ? (job.deploy.timeoutS ?? 1800) : 1800;
-  const holdMs = (job.deploy ? deployS + (job.verify?.timeoutS ?? 300) + 1200 : 900) * 1000;
+function releaseLockMs(s: Settings, job: Job, deadline: number): [waitMs: number, holdMs: number] {
+  // The holder may be any job of the product: judge it by the longest hold there is, never by this job's own (a job
+  // that only merges took a live release for hung after 15 min). A deploy may wait for the fleet's tier A lock first.
+  const holdS = (j: Job) => {
+    if (!j.deploy) return 900;
+    const deployS = typeof j.deploy === "object" && "run" in j.deploy ? (j.deploy.timeoutS ?? 1800) : 1800;
+    return deployS + (j.verify?.timeoutS ?? 300) + 1200 + releaseWaitS();
+  };
+  const holdMs = Math.max(...[job, ...s.jobs].map(holdS)) * 1000;
   const waitMs = process.env.KIT_AUTOPILOT_RELEASE_WAIT_S
     ? releaseWaitS() * 1000
     : Math.max(releaseWaitS() * 1000, Math.min(3 * 3600_000, deadline - Date.now() - 600_000));
@@ -616,6 +640,8 @@ async function prepare(
   let urgentIssue: string | null = null;
   /** The precheck's `KIT_INPUT_TRUST:` line: it may only lower the run's trust (`trust/table.ts`). */
   let inputTrust: Trust | null = null;
+  /** The precheck's `KIT_OWN_IDEA:` line: no request waits, the run may build an idea of its own (`ideas.ts`). */
+  let ownIdea = false;
   /** The precheck's `KIT_INPUT_ISSUES:` / `KIT_URGENT_ISSUE:` ids: issues an untrusted run may change (rule 17). */
   let given: string[] = [];
   // a resumed run finishes an earlier change: the precheck's input was used up by that run
@@ -638,6 +664,7 @@ async function prepare(
       flagged = flaggedInput(check.stdout);
       urgentIssue = urgentIssueOf(check.stdout);
       inputTrust = precheckTrust(check.stdout);
+      ownIdea = !!job.ownIdeasPerWeek && opensOwnIdea(check.stdout);
       given = [...inputIssues(check.stdout), ...(urgentIssue ? [urgentIssue] : [])];
       // hostile input opens no session (security.md rule 2): decided here, before the lease, so a busy machine never
       // turns it into a retry that no longer sees the flag (the precheck already moved the flagged input away)
@@ -669,7 +696,7 @@ async function prepare(
     const lease = acquireLease(s, hold);
     if (lease) {
       clearBusy(s, job.id); // this start runs the job: an earlier busy start of it needs no retry any more
-      return { lease, pending, flagged, urgentIssue, inputTrust, given };
+      return { lease, pending, flagged, urgentIssue, inputTrust, ownIdea, given };
     }
     if (!(leaseClock.now() < end))
       throw new Stop(
@@ -769,11 +796,11 @@ async function locked(
       ? rawExec(cmd, {
           ...o,
           // what a child would inherit (`realExec`), filtered; no forge login here: the runner posts the gate status,
-          // and a full verdict must still cover the change
+          // and a full verdict must still cover the change (not the push hook's fast pre-check: gateCompleteness)
           env: treeEnv(process.env, s.security.treeEnv, {
             ...o.env,
             KIT_GATE_STATUS: "0",
-            KIT_GATE_REQUIRE_COMPLETE: "1",
+            KIT_GATE_REQUIRE_COMPLETE: gateCompleteness(o.env),
             ...safeGitEnv({}),
           }),
           cleanEnv: true,
@@ -806,6 +833,15 @@ async function locked(
   let output = "";
   /** The work session's `.autopilot/effects.json` (security.md rule 21), read once right after it: null = none. */
   let requested: unknown = null;
+  /** Own-idea budget at the start (null = this run may build none) and the idea its session named (`ideas.ts`). */
+  let ideas: IdeaBudget | null = null;
+  let idea: string | null = null;
+  const ideaState = {
+    stateDir: s.stateDir,
+    product: s.product,
+    limit: job.ownIdeasPerWeek ?? 0,
+    timezone: s.report.timezone,
+  };
   let committed = false;
   /** The agent host lost the session (not the job's failure): claims go back like a quota stop. */
   let lost = false;
@@ -1203,17 +1239,20 @@ async function locked(
             ];
             if (bad.length)
               throw new Stop("failed", "deploy_failed", `tier A: ${bad.join("; ")}: nothing was released`);
-            const t = takeTierALock(s.stateDir, s.product, (pid) => {
+            const alive = (pid: number) => {
               try {
                 process.kill(pid, 0);
                 return true;
               } catch {
                 return false;
               }
-            });
+            };
+            // the change is merged by now: wait for the other product's release, never end merged but unreleased
+            const t = await waitTierALock(s.stateDir, s.product, alive, releaseWaitS() * 1000);
+            tierLock.release = t.release;
             if (!t.release)
               throw new Stop("failed", "deploy_failed", `another tier A change is going (${t.holder}) (transient)`);
-            tierLock.release = t.release;
+            holdIfPaused("the deploy");
             for (const [name, cmd] of [
               ["rollback check", rel.rollbackCheck ?? ""],
               ["backup", rel.backup ?? ""],
@@ -1611,6 +1650,10 @@ async function locked(
   try {
     if (c.resume) resumed = ledger.getRun(c.resume);
     const prep = await prepare(s, job, ledger, rec, { ...c, resume: !!resumed });
+    // The run being resumed merged its change and then failed to release it: what is left is the release of the base.
+    // (Rebased onto a base that holds it, the change read as `no_change` and closed the failure unreleased.)
+    const unreleased = !!resumed && (await mergedUnreleased(s, exec, job, resumed));
+    if (unreleased) prep.pending = `${resumed?.pr_url} is merged, its release failed`;
     lease = prep.lease;
     // Trust of what this run reads (standard `security.md`), decided here once, before any session: the lowest of its
     // input channels, the precheck's trust line, its flagged input and (follow-up) the runs its tasks come from. A
@@ -1628,6 +1671,8 @@ async function locked(
     // a resumed run of outsiders' input stays contained even if its job now asks to be a reader (its branch holds
     // session-written code that only a box may run)
     if (resumed && runProfile === "reader") runProfile = "contained";
+    // no session and no branch of its own: only the merged base's release command runs (security.md rules 4 and 9)
+    if (unreleased) runProfile = "operator";
     tainted = runProfile !== "operator";
     ledger.upsertRun(rec);
     // Input a guard flagged (or a precheck called hostile) opens no session at all, boxed or not (standard
@@ -1642,14 +1687,15 @@ async function locked(
     await sweepLeftovers(s, exec, (id) => ledger.isRunning(id)).catch(() => {});
     // the change lives on the branch of the run that pushed it: a resume of a failed resume looked only for the
     // resume's own branch, which never existed ("branch ... is gone"); earlier runs of the same PR come next
-    const branchRuns = resumed
-      ? [
-          ...new Set([
-            resumed.run_id,
-            ...(resumed.pr_url ? ledger.prRuns(s.product, job.id, resumed.pr_url, resumed.started_at) : []),
-          ]),
-        ]
-      : undefined;
+    const branchRuns =
+      resumed && !unreleased
+        ? [
+            ...new Set([
+              resumed.run_id,
+              ...(resumed.pr_url ? ledger.prRuns(s.product, job.id, resumed.pr_url, resumed.started_at) : []),
+            ]),
+          ]
+        : undefined;
     // an untrusted run: the git control files as they are before its worktree exists (standard `security.md` rule 11)
     if (tainted) {
       gitSnap = snapshotGit(s.repoDir);
@@ -1692,6 +1738,7 @@ async function locked(
         repoDir: s.repoDir,
         baseBranch: s.baseBranch,
         env,
+        warmCommand: s.warmCommand,
       });
     }
     startBase = boxing
@@ -1754,13 +1801,21 @@ async function locked(
           "the precheck says KIT_RELEASE_PENDING but the job has no deploy step",
         );
       rec.detail = `release of ${s.baseBranch}: ${prep.pending}`;
+      if (resumed) {
+        rec.pr_url = resumed.pr_url;
+        rec.issues = [...resumed.issues];
+      }
       const pre = await timed("preflight", () => releasePreflight(s, exec, tree.dir, job.id));
       if (!pre.ok) throw new Stop("failed", "preflight_failed", pre.reason);
       holdIfPaused("the deploy");
-      const unlock = await acquireReleaseLock(s, ...releaseLockMs(job, deadline));
+      const unlock = await acquireReleaseLock(s, ...releaseLockMs(s, job, deadline));
       if (!unlock)
         throw new Stop("failed", "deploy_failed", "another release of this product is still going (lock busy)");
       try {
+        holdIfPaused("the deploy");
+        // another release may have shipped the resumed change while this run waited for the lock
+        const live = resumed ? await shippedProof(s, exec, ledger, resumed, true) : null;
+        if (live) throw new Stop("ok", "no_change", `already released: ${live}`);
         // With the lock held nothing lands on the base: release its newest commit.
         await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd: tree.dir, timeoutS: 300 });
         const head = (await exec(["git", "rev-parse", `origin/${s.baseBranch}`], { cwd: tree.dir })).stdout.trim();
@@ -1853,11 +1908,18 @@ async function locked(
       // a request list must come from this session: a file the base committed (or an earlier run left) is not one
       if (Object.keys(job.effects).length) rmSync(join(tree.dir, ".autopilot", "effects.json"), { force: true });
       const prefetched = job.sandbox.prefetch ? await readPrefetch(job.sandbox.prefetch) : null;
+      // a bug run reads each issue's stack before the session: a boxed one has no network to ask Watch itself
+      const issueDetail =
+        job.kind === "bugfix"
+          ? await issueDetails(watch, [...claimed, ...prep.given, ...listed], trustedRun(rec.trust), env)
+          : null;
+      if (prep.ownIdea) ideas = ideaBudget(ideaState);
       await agent(
         tree.dir,
         buildPrompt(s, job, {
           runId,
           briefing: brief,
+          ideas,
           deadline,
           // a claimed issue's title is public-ingest text: a run of operator/internal trust gets its id only
           issue: issue && trustedRun(rec.trust) ? { ...issue, title: issue.id } : issue,
@@ -1866,10 +1928,22 @@ async function locked(
           contained: runProfile === "contained",
           prefetched,
           boxed: boxing,
+          issueDetail,
+          issuesGiven: claimed.size + prep.given.length > 0,
+          issueWithheld: job.kind === "bugfix" && trustedRun(rec.trust),
         }),
         job.maxTurns,
       );
       Object.assign(rec, readResult(tree.dir));
+      if (ideas) {
+        idea = readIdea(tree.dir);
+        // the budget is spent: this run may only finish an idea that was started before
+        if (idea && !ideas.left && idea !== ideas.unfinished?.id) {
+          const refused = idea;
+          idea = null;
+          throw new Stop("ok", "no_change", `own idea ${refused} not taken: this week's ${ideas.limit} are started`);
+        }
+      }
       // kept now: a later fix or rebase session (gate output only) cannot swap the list
       if (Object.keys(job.effects).length) requested = readEffects(tree.dir);
       // a boxed blog run's images: the runner makes them from the work session's brief, before the gate (blog.md 10)
@@ -1986,6 +2060,8 @@ async function locked(
     };
     /** A boxed run's gate: one gate phase on the branch's commit, in a fresh box (security.md rule 13). */
     let boxChanged: string[] = [];
+    /** where the last gate of the change ran (`local` box or a `buildq` job): the base-red check compares like with like */
+    let gateWhere: "local" | "buildq" = "local";
     // steps that run only outside the box (the base's config, never the session's): skipped in it, held when affected
     const hostSteps: Record<string, string> = s.security.hostSteps.length
       ? { KIT_GATE_HOST_STEPS: s.security.hostSteps.join(",") }
@@ -2018,6 +2094,7 @@ async function locked(
           timeoutS: o.timeoutS ?? KIT_COMMAND_TIMEOUT_S,
           commit: { what: "tracked", message: `autopilot(${job.id}): files the gate regenerated` },
         });
+        gateWhere = r.where ?? "local";
         gitNotes.push(...r.stderr.split("\n").filter((l) => l.startsWith("[sandbox] ")));
         return { code: r.code, stdout: r.stdout, stderr: r.stderr };
       };
@@ -2073,11 +2150,13 @@ async function locked(
     /** Steps of `failed` that also fail in a box on the base (one full gate per base commit, cached). */
     const baseFailsInBox = async (failed: string[]): Promise<string[]> => {
       const tip = await baseTip();
-      const file = join(s.stateDir, "sandbox", `${s.product}-${tip}.json`);
+      // one verdict per base commit and place (a build-queue host is not this one: its own cache entry)
+      const file = join(s.stateDir, "sandbox", `${s.product}-${tip}${gateWhere === "buildq" ? ".buildq" : ""}.json`);
       let red: string[] | null = null;
       try {
         red = JSON.parse(readFileSync(file, "utf8")).failed as string[];
       } catch {
+        let baseWhere: "local" | "buildq" = gateWhere;
         const run: Exec = async (cmd, o = {}) => {
           const r = await boxPhase({
             kind: "gate",
@@ -2088,11 +2167,17 @@ async function locked(
             env: { ...hostSteps, KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id },
             timeoutS: o.timeoutS ?? KIT_COMMAND_TIMEOUT_S,
           });
+          baseWhere = r.where ?? "local";
           gitNotes.push(...r.stderr.split("\n").filter((l) => l.startsWith("[sandbox] ")));
           return { code: r.code, stdout: r.stdout, stderr: r.stderr };
         };
         const g = await gate(s, run, tree.dir, "full", [], undefined, { timeoutS: gateBudgetS(job, deadline) });
         if (g.timedOut) return [];
+        // the base ran somewhere else than the change (the queue fell back): no like-for-like comparison, no cache
+        if (baseWhere !== gateWhere) {
+          gitNotes.push(`[sandbox] base check ran ${baseWhere}, the change ${gateWhere}: not compared`);
+          return [];
+        }
         red = g.ok ? [] : (g.failedSteps ?? []);
         mkdirSync(dirname(file), { recursive: true });
         writeAtomic(file, JSON.stringify({ failed: red }));
@@ -2140,7 +2225,7 @@ async function locked(
       // an unreadable diff counts as a dependency change (install again rather than gate on old dependencies)
       const deps = diff.code !== 0 || diff.stdout.split("\0").some((f) => DEPENDENCY_FILES.test(f));
       if (s.warmCommand && deps) {
-        const warm = await exec(shell(s.warmCommand), { cwd: tree.dir, env: productEnv({}), timeoutS: 1800 });
+        const warm = await warmTree(s, exec, tree.dir);
         if (warm.code !== 0)
           throw new Stop(
             "failed",
@@ -2184,6 +2269,12 @@ async function locked(
         resumed ? `the change of run ${resumed.run_id} is already on ${s.baseBranch}` : "",
       );
     committed = true;
+    /** The issues this change fixes are the run's own from here on (repeats are no-ops). */
+    const ownIssues = (w: Work) => {
+      rec.issues = [...new Set([...claimed, ...w.issues])];
+      noteDropped();
+      for (const id of rec.issues) if (!claimed.has(id)) queueTransition(ledger, s, rec, id, "claimed");
+    };
     /** A gate that ran out of budget keeps the change on its PR and parks the run for `autopilot retry`. */
     const gated = async <T>(fn: () => Promise<T>): Promise<T> => {
       try {
@@ -2210,7 +2301,11 @@ async function locked(
           );
           if (boxing) pushedHead = boxHead;
         }
+        // the PR is this issue's fix in progress: without the link the issue looks unowned and every wake writes the
+        // same fix again on one more PR
+        ownIssues(w);
         ledger.upsertRun(rec);
+        for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: rec.pr_url });
         if (e instanceof HeldInBox) {
           rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
           throw new Stop("ok", "pr_open", `held: decision deny merge: ${e.message}`.slice(0, 300));
@@ -2225,9 +2320,7 @@ async function locked(
         ),
       );
     }
-    rec.issues = [...new Set([...claimed, ...work.issues])];
-    noteDropped();
-    for (const id of rec.issues) if (!claimed.has(id)) queueTransition(ledger, s, rec, id, "claimed");
+    ownIssues(work);
     if (job.merge === "none") throw new Stop("ok", "no_merge");
 
     holdIfPaused("the pull request");
@@ -2274,11 +2367,12 @@ async function locked(
     ledger.upsertRun(rec);
     for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
     if (job.merge === "pr") {
-      const names = await exec(
-        ["git", "diff", "--name-only", "-z", "--no-renames", `refs/remotes/origin/${s.baseBranch}...${work.head}`],
-        { cwd: tree.dir },
-      );
-      const hold = pricingHold(names.stdout.split("\0").filter(Boolean), s.review.pricing, prUrl);
+      const range = `refs/remotes/origin/${s.baseBranch}...${work.head}`;
+      const names = await exec(["git", "diff", "--name-only", "-z", "--no-renames", range], { cwd: tree.dir });
+      if (names.code !== 0 || !names.stdout.endsWith("\0"))
+        throw new Stop("ok", "pr_open", "cannot list the change: read the PR for a price change");
+      const files = names.stdout.split("\0").filter(Boolean);
+      const hold = await pricingHoldOf(exec, tree.dir, range, files, s.review.pricing, prUrl);
       if (hold?.action) rec.action = scrub(hold.action);
       throw new Stop("ok", "pr_open");
     }
@@ -2422,7 +2516,7 @@ async function locked(
     // and held through deploy + verify; a job that only merges holds it for the merge. Pushes to the base branch from
     // anywhere else are refused by the kit pre-push hook while it is held (hook-release-freeze.ts).
     holdIfPaused("the merge");
-    const unlock = await acquireReleaseLock(s, ...releaseLockMs(job, deadline));
+    const unlock = await acquireReleaseLock(s, ...releaseLockMs(s, job, deadline));
     if (!unlock)
       throw new Stop(
         "failed",
@@ -2622,22 +2716,38 @@ async function locked(
   }
   // typed effects (security.md rule 21): after the agent lease is given back, only for a run that ended ok and was not
   // held; a canary anywhere in the list = nothing carried out and an attack report
-  if (requested !== null && !interrupt.aborted)
-    gitNotes.push(
-      ...(await timed("effects", async () => {
-        try {
-          return await effectsOf();
-        } catch (e) {
-          // a request that breaks the checks is refused, never carried out; the run still finishes
-          return [
-            `[effects] decision deny all: the requests could not be checked (${e instanceof Error ? e.name : "error"})`,
-          ];
-        }
-      })),
-    );
+  // the change itself is settled whatever its effects come to
+  const settled = rec.status === "ok" && !isHeld(rec.detail);
+  if (requested !== null && !interrupt.aborted) {
+    const lines = await timed("effects", async () => {
+      try {
+        return await effectsOf();
+      } catch (e) {
+        // a request that breaks the checks is refused, never carried out; the run still finishes
+        return [
+          `[effects] decision deny all: the requests could not be checked (${e instanceof Error ? e.name : "error"})`,
+        ];
+      }
+    });
+    gitNotes.push(...lines);
+    const did = tallyEffects(requested, job, lines);
+    // the session wrote its summary before anything went out: the runner's count goes in front of it
+    if (did.refused) rec.summary = `effects: ${did.text}. ${rec.summary}`.trim();
+    // nothing at all of an op it asked for: the run is not done (an urgent run's message is about its fix)
+    if (settled && did.none.length && !urgent) {
+      rec.detail =
+        `${rec.outcome}; ${did.text}: see the [effects] lines of the run file; fix the cause and let the job ask again, never send by hand${rec.detail ? `; ${rec.detail}` : ""}`.slice(
+          0,
+          500,
+        );
+      rec.status = "failed";
+      rec.outcome = "effects_refused";
+    }
+  }
   async function effectsOf(): Promise<string[]> {
     const canaries = canaryValues(s.security.canaryFiles);
     const checked = checkRequests(requested, job, { canaries: canaries.values, canaryMissing: canaries.missing });
+    logRefused(checked.refused, job, { stateDir: s.stateDir, product: s.product, runId });
     const lines = checked.refused.map((r) => `[effects] decision deny: ${r}`);
     if (checked.attack) {
       await reportSecurity(
@@ -2711,13 +2821,27 @@ async function locked(
   rec.ended_at = Date.now();
   // The resumed run's change is merged/released (or already on the base): this run settles it.
   // A resume whose change the decision layer held on its PR settles nothing: the change is not on the base.
-  if (resumed && rec.status === "ok" && !isHeld(rec.detail) && !ledger.getRun(`${resumed.run_id}.closed`))
+  if (resumed && settled && !ledger.getRun(`${resumed.run_id}.closed`))
     closeDecision(
       ledger,
       s,
       resumed.run_id,
       `resumed by run ${runId}: ${rec.outcome}${rec.detail ? ` (${rec.detail})` : ""}`,
     );
+  // the week's own ideas: one count per idea however many runs it takes (`ideas.ts`)
+  // (a count file that cannot be read never loses the run's record; the next precheck fails on it instead)
+  if (job.ownIdeasPerWeek)
+    try {
+      noteIdea(ideaState, {
+        runId,
+        earlier: resumed ? [resumed.run_id] : undefined,
+        own: !!ideas && rec.sessions > 0,
+        id: idea,
+        failed: rec.status !== "ok" && rec.outcome !== "base_red" && rec.outcome !== "gate_queue",
+      });
+    } catch (e) {
+      gitNotes.push(`[ideas] not counted: ${e instanceof Error ? e.message : e}`);
+    }
   // what the git guard put back (rule 11) goes into the run file
   const report = finishRun(ledger, s, rec, scrub([output, ...gitNotes].join("\n")), urgent);
   noteFirstRun(s, rec);
@@ -2730,6 +2854,17 @@ async function locked(
   }
   const exit = exitOf(rec.status, rec.outcome);
   return { runId, status: rec.status, outcome: rec.outcome, exit, detail: rec.detail, record: rec, delivery, report };
+}
+
+/** A run that failed at its deploy step although its PR is merged: the base holds the change, production does not. */
+async function mergedUnreleased(s: Settings, exec: Exec, job: Job, r: RunRecord): Promise<boolean> {
+  if (!job.deploy || job.kind === "followup" || r.outcome !== "deploy_failed" || !r.pr_url) return false;
+  const pr = await prOf(s, exec, r.pr_url);
+  if (pr?.state !== "merged" || !pr.mergeCommit) return false;
+  // the base this machine would release must hold the merge (a failed fetch leaves an older one)
+  await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd: s.repoDir, timeoutS: 300 });
+  const on = ["git", "merge-base", "--is-ancestor", pr.mergeCommit, `origin/${s.baseBranch}`];
+  return (await exec(on, { cwd: s.repoDir, timeoutS: 60 })).code === 0;
 }
 
 /** Why a `--resume` of run `id` by `job` is not possible, or "" when it is. */
@@ -2760,11 +2895,7 @@ async function redBase(s: Settings, exec: Exec, job: Job, runId: string, since: 
   const added = await exec(["git", "worktree", "add", "--quiet", "--detach", dir, tip], { cwd: s.repoDir });
   if (added.code !== 0) return null;
   try {
-    if (
-      s.warmCommand &&
-      (await exec(shell(s.warmCommand), { cwd: dir, env: productEnv({}), timeoutS: 1800 })).code !== 0
-    )
-      return null;
+    if (s.warmCommand && (await warmTree(s, exec, dir)).code !== 0) return null;
     // the base check runs the same gate as the run's own tree, so it gets the same owner: a runner-owned base
     // worktree failed the owner's local gate steps (unwritable tree) and called a green base red for hours
     if (
@@ -2823,9 +2954,9 @@ interface GateOps {
 /** A boxed run's change that waits on its PR without a gate verdict (a dependency change, steps the box cannot run). */
 class HeldInBox extends Error {}
 
-/** Files whose change needs an install (no network in a box). */
+/** Files whose change needs an install (no network in a box); `.kit/pin` moves the pinned `@kit/*` packages. */
 const DEPENDENCY_FILES =
-  /(^|\/)(package\.json|bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bunfig\.toml|\.npmrc|requirements[^/]*\.(txt|in)|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(\.lock)?|constraints[^/]*\.txt)$|(^|\/)requirements\/[^/]+\.(txt|in)$/;
+  /^\.kit\/pin$|(^|\/)(package\.json|bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bunfig\.toml|\.npmrc|requirements[^/]*\.(txt|in)|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(\.lock)?|constraints[^/]*\.txt)$|(^|\/)requirements\/[^/]+\.(txt|in)$/;
 
 /** Run the gate; on failure give a fresh agent session the failing part and try again, at most twice. */
 async function gateWithFixes(
@@ -3098,7 +3229,14 @@ export async function mergeDecision(
       };
   }
   // fully qualified: a tag or branch the session named `origin/<base>` would win over the remote ref
-  const range = `refs/remotes/origin/${s.baseBranch}...${head}`;
+  // and read once: a ref moving meanwhile cannot show each later read another change
+  const base = await exec(["git", "rev-parse", "--verify", `refs/remotes/origin/${s.baseBranch}^{commit}`], {
+    cwd: dir,
+  });
+  const baseSha = base.stdout.trim();
+  if (base.code !== 0 || !/^[0-9a-f]{40,64}$/.test(baseSha))
+    return { allow: false, reason: `cannot read ${s.baseBranch} to compare against`, attack: false };
+  const range = `${baseSha}...${head}`;
   const names = await exec(["git", "diff", "--name-only", "-z", "--no-renames", range], { cwd: dir });
   // --text: a `.gitattributes` `-diff` line must not hide a canary as "Binary files differ"
   const patch = await exec(["git", "diff", "--text", "--no-renames", "--no-ext-diff", "--no-textconv", range], {
@@ -3111,6 +3249,9 @@ export async function mergeDecision(
       attack: false,
     };
   const files = names.stdout.split("\0").filter(Boolean);
+  // a list cut short would hide a protected or pricing path
+  if (patch.stdout && !names.stdout.endsWith("\0"))
+    return { allow: false, reason: "cannot list the change (git diff answered short)", attack: false };
   const canaries = canaryValues(s.security.canaryFiles);
   const t = lowest(trust);
   const facts = {
@@ -3125,13 +3266,13 @@ export async function mergeDecision(
     canaryMissing: canaries.missing,
     flagged,
   };
-  const pricing = pricingHold(files, s.review.pricing, prUrl);
+  const pricing = await pricingHoldOf(exec, dir, range, files, s.review.pricing, prUrl);
   if (pricing || profile !== "contained") {
-    const base = decideMerge({ ...facts, secondCheck: profile === "operator" ? 0 : null });
-    if (!base.allow && base.attack) return base;
+    const verdict = decideMerge({ ...facts, secondCheck: profile === "operator" ? 0 : null });
+    if (!verdict.allow && verdict.attack) return verdict;
     if (pricing) return pricing;
     const hits = protectedHits(files, s.review.paths);
-    if (!base.allow || !hits.length) return base;
+    if (!verdict.allow || !hits.length) return verdict;
     if (s.security.secondCheck) {
       const code = await secondCheckCommand(s, exec, s.security.secondCheck, runId, t, patch.stdout);
       return reviewVerdict(hits, s.review.required, code);
@@ -3335,8 +3476,9 @@ async function followupPrep(
 
 /**
  * A failed task whose change is a PR: settled when history proves it shipped (merged, and released when its job
- * deploys); resumed (`run --resume`) when the change still waits on its open PR, and settled only if that resume
- * ends ok. False = neither applies: the caller re-runs the job as before.
+ * deploys); resumed (`run --resume`) when the change still waits on its open PR, or is merged and its release failed
+ * (a plain re-run of the job finds nothing to do and never releases it), and settled only if that resume ends ok.
+ * False = neither applies: the caller re-runs the job as before.
  */
 async function finishByPr(
   s: Settings,
@@ -3353,7 +3495,9 @@ async function finishByPr(
     settle(ledger, s, t, `${note}; verified: ${shipped}`);
     return true;
   }
-  if (!UNMERGED_FAILURES.has(t.run.outcome) || (await prOf(s, exec, t.run.pr_url))?.state !== "open") return false;
+  if (!UNMERGED_FAILURES.has(t.run.outcome)) return false;
+  if ((await prOf(s, exec, t.run.pr_url))?.state !== "open" && !(await mergedUnreleased(s, exec, job, t.run)))
+    return false;
   const budget = rerunBudgetS(s, job.id);
   if (!budget) return false;
   // held by a fleet pause or breaker: no resume now, the task stays open for a later follow-up run
@@ -3393,6 +3537,7 @@ async function followupSettle(
   if (!rec || result.status === "skipped") return;
   const fu = rec.followup ?? { done: null, rerun: [] };
   const ok = result.status === "ok";
+  if (ok) bookChecks(ledger, s, rec);
   const owner = askOf(rec) === "owner";
   const handed: string[] = [];
   /** failed tasks the session called done (or handed to a release job): closed only once `job` re-ran and passed */

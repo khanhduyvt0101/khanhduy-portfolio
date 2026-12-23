@@ -106,7 +106,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     builds and plans. Auto-merge native fixes without submitting a build. Store apps and direct-download macOS
     batch merged work and publish only through the scheduled `release` job (`kit-release`). `merge: "pr"` (the
     default of `custom` and `kit-update`) leaves the PR for a later step. Changes matching `autopilot.review.pricing`
-    always wait for the owner to review and merge (`needs: owner(money)`, rule 17). Other sensitive paths follow
+    wait for the owner to review and merge (`needs: owner(money)`, rule 17), unless the runner proves from the git
+    blobs that no price can have changed (`security.md` rule 4). Other sensitive paths follow
     the second-check policy in `security.md` rule 4.
     Use `merge: "controller"` when the product's release command must qualify the gated PR head before merging.
     Follow the controller handoff contract in `host/autopilot/README.md`; Kit does not merge in this mode.
@@ -156,7 +157,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     watch issues of the service projects (`watch` itself, cashbook, feedback, buildq) and the services' recent
     error logs, fixes them on its branch through the gate, and marks a buildq item fixed with the deployed
     version only after the deploy; watch issues move through `Fixes:` trailers. A `bugfix` run also reads the
-    product's own server logs, and resolves (result.json `resolve`) an issue it closes with evidence and no change. Product agents file gaps instead of working around them (`working-style.md` rule 2).
+    product's own server logs. Every run given Watch issues, of any kind, resolves (result.json `resolve`) an issue it
+    closes with evidence and no change; its precheck names them on a `KIT_INPUT_ISSUES:` line. Product agents file gaps instead of working around them (`working-style.md` rule 2).
     Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
     Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
 
@@ -190,7 +192,13 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     `precheck_failed`; a build queue that returns no gate JSON (exit 75/76/255) parks the change like `gate_queue`.
     A change parked on a red base is ONE `fix` task per red base commit for the follow-up job (fix the base, then
     resume), never 6 h of idle retries. The hub shows a failing job `fixing` (amber, no attention) while the failures
-    are under 2 h old and the product runs a follow-up job, or a self-heal fixer works on it (`HUB_HEAL_COMMAND`). The hub event says `ok` for a handed-off ask and
+    are under 2 h old and the product runs a follow-up job, or a self-heal fixer works on it (`HUB_HEAL_COMMAND`),
+    and only that long: once the follow-up let go of it (`<run>.unsettled`: tried once, or given to the digest) or the
+    fixer's hand-off is settled, it is attention at once and says so. An open issue whose proof only comes at a known
+    time gets a dated check, never fixer after fixer: the follow-up session names it in result.json `waits` (issue,
+    time at most 14 days ahead, what to check), the runner records it in Watch (`blocked` with `eta`), the hub shows
+    the job waiting with that time, and 2 h after it the issue is unfixed again. A leftover of the hub's own hand-off
+    (`hub-heal:<job>`) is never a `followup_stuck`: the item it is about is still on the hub. The hub event says `ok` for a handed-off ask and
     `skipped` for a handed-off failure, so `failing` appears only when the retry or fix did not help: the second
     failure in a row is never handed off. Asks recorded before self-handling (no `handoff`) are re-classified the
     same way on the follow-up job's first run. One rule everywhere (`asks.ts` `waitsForOwner`; runner result, hub
@@ -210,7 +218,10 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     `feature-precheck.ts`; `precheck: null` turns it off); the urgent precheck keeps only urgent issues that hit a
     real user (`--all-issues` for jobs that keep our own machines running). Reports from internal installs and the
     host's team installs (`KIT_TEAM_INSTALLS`) do not count. A feature job builds requests only, never ideas of its
-    own; a bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
+    own, unless the product's owner opted in: `ownIdeasPerWeek: N` on the job (default 0) lets a day without a waiting
+    request start ONE own idea while fewer than N were started this week (Monday to Sunday in `report.timezone`). An
+    idea counts once, when a session starts building it (result.json `idea`), however many runs it takes; requests
+    never count and are never capped; the runner keeps the count (`<state>/ideas/<product>.json`). A bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
     without a real user: a failed fix (it came back after a recorded fix: urgent at once), an issue open > 2 h with
     nobody on it (the host's `kit-sla` wakes the product's bugfix job for it then, not at its next daily slot), and a
     claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
@@ -220,7 +231,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     only with its note and counts a return after such a close as `reopened`, never as a failed fix. An issue that
     took 2 agent runs in 7 days gets no third: the daily digest lists it for the owner. The follow-up job re-runs
     (`retry`) any job, but gives an agent session only to failures and asks of signal jobs (kinds `bugfix`,
-    `support`, `release`); those of other jobs go to the digest.
+    `support`, `release`); those of other jobs go to the digest. A run whose PR is merged and whose release failed
+    is finished by a resume that releases the base (a plain re-run finds nothing to change), never closed unreleased.
     Why: owner rule: tokens go to finding users; 89 % of maintenance tokens were spent on own ideas, log sweeps and
     autopilots working on each other's asks, and one issue with 3 affected users took 33 runs. Owner target (later):
     no issue open > 24 h; server and job errors without a user sat open for days, and closes without a fix
@@ -230,7 +242,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
 19. A host with many products schedules by fleet lanes, not one scheduler job per product job: six lanes (`care`,
     `release`, `growth`, `custom`, `digest`, `platform`) queue the entries whose own cron fired (zero tokens), ONE
     `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support/platform-lane
-    work, one writing run per product), and a separate `reap` settles runs, opens breakers per (product, job, failure
+    work, one writing run per product; a waiting item gains a rank per 30 min or third of its TTL, and once aged to
+    rank 2 it needs only the reserved leases free, so low work starts before its TTL and one lease stays for urgent),
+    and a separate `reap` settles runs, opens breakers per (product, job, failure
     class; infra never counts, a release on its first `deploy_failed`) and checks per-product freshness. Ownership is per (product,
     lane): `legacy` | `shadow` | `fleet` (`<state>/fleet/owners.json`), re-checked at claim time; kit.config
     `autopilot.fleet` opts out. An agent host that shuts down under a session (exit 130) is `interrupted`: retried,
@@ -239,7 +253,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     unit, trigger pid or job lock holds a lease and the product's writer slot. The status reaches the Hub as one
     `autopilot.fleet` Watch event (on change, else every 15 min) with the scheduler's real job count.
     Breakers hold at least 1.5 job periods from the last failure (a daily job skips one slot, the next is the
-    trial); `autopilot retry` and the follow-up job's re-runs obey the same pause flags and breakers. Freshness
+    trial) and close on a newer ok run or once the failure is settled (`autopilot close`, `record --settles`, which
+    also settle the job's earlier failed attempts on the same PR or issues); `autopilot retry` and the follow-up
+    job's re-runs obey the same pause flags and breakers. Freshness
     also names each entry whose due slot neither started (`<state>/started/<p>.<job>`, touched at run start) nor
     was queued or decided ("expected step did not run"), so a job that silently stops shows after its own monitor
     is purged. A run opened for a named urgent issue claims only that one (`exact`). A lane a fleet product gains

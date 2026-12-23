@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { KitConfig } from "../../../config/src/index.ts";
 import { readText, tryReadJson } from "../fsx.ts";
 import type { Manifest } from "../manifest.ts";
+import { findFixedSecurityTxt, fixedSecurityTxtMessage, readSmallText } from "../security-txt-lint.ts";
 import { type Deviation, repoDeviations } from "./adopt-checks.ts";
 import type { Finding } from "./doctor.ts";
 import { parseJsonc } from "./doctor-checks.ts";
@@ -47,7 +48,7 @@ function packageDirs(manifest: Manifest): { pack: string; dir: string }[] {
   );
 }
 
-/** app-security.md: tier floor, data map, cooldown, trusted list, compose hardening. */
+/** app-security.md: tier floor, data map, cooldown, trusted list, security.txt Expires, compose hardening. */
 export function checkSecurity(
   root: string,
   manifest: Manifest,
@@ -95,6 +96,14 @@ export function checkSecurity(
         "package.json",
       );
   }
+  const sectxt = findFixedSecurityTxt(files, (f) => readSmallText(join(root, f)));
+  if (sectxt.length)
+    findings.push({
+      id: "security-txt-fixed-expires",
+      severity: "error",
+      path: sectxt[0]?.path ?? "",
+      message: fixedSecurityTxtMessage(sectxt) ?? "",
+    });
   for (const file of files.filter((f) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(f))) {
     const text = readText(join(root, file)) ?? "";
     const gaps = [

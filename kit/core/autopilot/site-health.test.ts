@@ -13,6 +13,7 @@ import {
   jsonLdProblems,
   pageFacts,
   pageQuality,
+  polite,
   robotsAllows,
   robotsRules,
   sitemapProblems,
@@ -293,9 +294,9 @@ test("page quality: title and description lengths, one h1, no skipped level, siz
     "meta: description has 5 characters (50-155)",
     "headings: 2 <h1> elements (one per page)",
     'headings: <h4> "D & E" follows <h2> (skips a level)',
-    "images: 1 <img> without alt (e.g. /a.webp)",
-    "images: 1 alt texts over 125 characters (move the detail into a caption; e.g. /b.webp)",
-    "images: 1 <img> without width and height (layout shift; e.g. /a.webp)",
+    "images: 1 <img> without alt (/a.webp)",
+    "images: 1 alt texts over 125 characters (move the detail into a caption; /b.webp 126)",
+    "images: 1 <img> without width and height (layout shift; /a.webp)",
   ]);
   expect(pageQuality(await facts("<p>x</p>")).map((q) => q.detail)).toEqual([
     "no <title>",
@@ -308,6 +309,24 @@ test("page quality: title and description lengths, one h1, no skipped level, siz
   expect(pageQuality(sixty).map((q) => q.detail)).not.toContain(expect.stringContaining("title has"));
   const over = await facts(`<head><title>${"é".repeat(59)}&rsquo;🙂</title></head>`);
   expect(pageQuality(over).map((q) => q.detail)).toContainEqual(expect.stringContaining("title has 61 characters"));
+});
+
+test("page quality covers every sitemap URL and names every long alt, also on a sampled day", async () => {
+  // a fix of the sampled pages (or of the one image named) alone used to come back as "regressed" the next day
+  const long = (n: string) => `<img src="/${n}.webp" alt="${"a".repeat(130)}" width="1" height="1">`;
+  const site = fakeSite({
+    "/sitemap.xml": sitemap(["/", "/a", "/b"]),
+    "/": page("/", canon),
+    "/a": page("/a", "", long("x") + long("y")),
+    "/b": page("/b", `<link rel="canonical" href="${SITE}/other">`, long("z")),
+  });
+  const r = await checkSite(new URL(SITE), { ...site, sample: 1, day: 0 });
+  expect(r.checked).toBe(1);
+  expect(r.quality).toBe(3);
+  expect(r.problems.map((p) => `${p.kind} ${new URL(p.url).pathname}: ${p.detail}`).sort()).toEqual([
+    "images /a: 2 alt texts over 125 characters (move the detail into a caption; /x.webp 130, /y.webp 130)",
+    "images /b: 1 alt texts over 125 characters (move the detail into a caption; /z.webp 130)",
+  ]);
 });
 
 test("page quality on the live crawl: duplicate titles, lastmod, .md twin canonical; advisory, never a failed exit", async () => {
@@ -357,4 +376,39 @@ test("React Router sites: an in-site click's data URL must answer, or the click 
   expect(dataUrls(`${SITE}/docs/x?q=1`)).toEqual([`${SITE}/docs/x.data?q=1`]);
   expect(dataUrls(`${SITE}/fr/`)).toEqual([`${SITE}/fr/_.data`, `${SITE}/fr.data`]);
   expect(dataUrls(`${SITE}/`)).toEqual([`${SITE}/_.data`, `${SITE}/_root.data`]);
+});
+
+test("the crawl never loads the site: at most 2 pages at once, and a 503 pauses all of it before one more ask", async () => {
+  const paths = ["/", ...Array.from({ length: 12 }, (_, i) => `/p${i}`)];
+  const site = fakeSite({
+    "/sitemap.xml": sitemap(paths),
+    ...Object.fromEntries(paths.map((p) => [p, page(p, canon)])),
+  });
+  let now = 0;
+  let most = 0;
+  const slow: Fetch = async (url) => {
+    most = Math.max(most, ++now);
+    await Bun.sleep(1);
+    now--;
+    return site.fetch(url);
+  };
+  await checkSite(new URL(SITE), { ...site, fetch: slow });
+  expect(most).toBe(2);
+
+  const slept: number[] = [];
+  const asked: string[] = [];
+  let busy = true;
+  const get = polite(
+    async (url) => {
+      asked.push(url);
+      return { status: busy ? 503 : 200, location: null, xRobots: "", html: "", retryAfter: "7" };
+    },
+    async (ms) => {
+      slept.push(ms);
+      busy = false;
+    },
+  );
+  expect((await Promise.all([get("a"), get("b")])).map((r) => r.status)).toEqual([200, 200]);
+  expect(slept).toEqual([7000]);
+  expect(asked).toEqual(["a", "b", "a", "b"]);
 });
