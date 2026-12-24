@@ -512,6 +512,18 @@ export const keywordsProvider: Provider = {
     const need = k.itemsNeeded(perWeek);
     const status = queue ? k.queueStatus(queue) : undefined;
     const fresh = status ? status.todo - status.stale.length : 0;
+    // `blog.weekly`: two new items that pass the keyword rule always wait, plus refreshes for the next two weeks
+    const weekly = env.config.autopilot?.blog?.weekly;
+    const open = weekly && queue ? k.newItems(queue, weekly.maxDifficulty) : null;
+    const rule = weekly && {
+      max_difficulty: weekly.maxDifficulty,
+      min_volume: k.NEW_RULE.volume,
+      or_min_gsc_impressions: k.NEW_RULE.impressions,
+      new_passing: open?.passing.map((i) => i.id) ?? [],
+      new_refused: open?.refused ?? [],
+      add_new: Math.max(0, 2 - (open?.passing.length ?? 0)),
+      add_refresh: Math.max(0, 2 * (weekly.refresh ?? 0) - (status?.todo_refresh ?? 0)),
+    };
     const data = k.dataBrief({ product: env.manifest.product.id });
     let search: unknown = "no watch read access";
     try {
@@ -532,8 +544,10 @@ export const keywordsProvider: Provider = {
         : errors.length && errors[0]?.endsWith("does not exist")
           ? "no queue yet: create it"
           : { invalid: errors.slice(0, 10) },
-      blog: { jobs: runs, items_per_week: perWeek, need_todo: need, fresh_todo: fresh, add: Math.max(0, need - fresh) },
-      new_per_week: s.newPerWeek ?? 1,
+      blog: rule
+        ? { jobs: runs, new_item_rule: rule, add: rule.add_new + rule.add_refresh }
+        : { jobs: runs, items_per_week: perWeek, need_todo: need, fresh_todo: fresh, add: Math.max(0, need - fresh) },
+      new_per_week: weekly?.new ?? s.newPerWeek ?? 1,
       langs: s.langs?.length ? s.langs : ["en"],
       markets: s.markets ?? {},
       seeds: s.seeds ?? env.config.growth?.research?.queries ?? [],

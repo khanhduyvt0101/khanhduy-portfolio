@@ -7,14 +7,14 @@ and adds value; mass pages without added value are scaled-content spam.
 ## 1. Pick the task (data first)
 
 Order per run, one task:
-1. **Keyword queue** `docs/seo/keywords.json` (the weekly keywords job fills it): the highest-`priority` item with
-   `status: "todo"`, `action: "refresh"` items before `"new"`. A refresh item names its `target_url`. When the post or
-   refresh ships, set the item's `status: "used"`, `used_by: "<slug>"`, `used_at: "<ISO date>"` in the same commit;
-   an item you reject (duplicate intent, no information gain) gets `status: "skipped"` and a `reason`.
-2. **No file or no `todo` item:** the briefing's `search` section: index check (published 28+ days, no
+1. **The week's new post** (`blog.md` rule 3): the task in "This run" lists its queue items, best first; else the first of
+   `keywords.ts next` in `docs/seo/keywords.json` (the weekly keywords job fills it). When the post or refresh ships,
+   set the item's `status: "used"`, `used_by: "<slug>"`, `used_at: "<ISO date>"` in the same commit; an item you reject
+   (duplicate intent, no information gain) gets `status: "skipped"` and a `skip_reason`. No item: never guess one.
+2. **A refresh, after the floor is met:** the top `refresh` item (it names its `target_url`), else the briefing's `search` section: index check (published 28+ days, no
    impressions), low CTR (many impressions, CTR well below the site), queries at position 8-30 with no page that
    answers them. Write `keyword queue empty` in the run summary so the keywords job is handed the gap.
-3. **Refresh beats new.** A query that one of our pages already gets impressions for = improve that page.
+3. **One page per query.** A query that one of our pages already gets impressions for = improve that page.
    Refresh when clicks fell 30%+ over 90 days, position 5-15 with CTR under the site median (rewrite title,
    description and intro), new queries the post does not answer (add a section or FAQ), or facts, prices, screens
    changed. Update in place; never a new slug for the same intent.
@@ -32,7 +32,7 @@ Blocking checks before a new post:
   share 3+ URLs are one intent (one page); 0-1 shared URLs are separate pages.
 - **Information gain:** one sentence, in the front matter: "what this post adds that the top 5 results don't"
   (our data, our screenshots, a tested workflow, a template or tool). Cannot write it: no post.
-- **Budget:** at most ~4 new posts per site per month. Clusters: 1-3 pillar pages (what the product solves), 6-12
+- Clusters: 1-3 pillar pages (what the product solves), 6-12
   spoke posts each answering one sub-question; hub before spokes; spokes link up to the hub and to 1-2 siblings.
 - Mix: mostly searchable how-to and problem posts, about a third original data or experience, a few experiments.
 - Sensitive topics (health, money, grief, academic integrity): sources for every claim, a credentialed reviewer
@@ -131,9 +131,8 @@ says there is none. The contract a host's command offers (run `<cmd> --help` for
 | `<cmd> approve POST_DIR ID --notes TEXT` | after you looked at the image yourself |
 | `<cmd> check POST_DIR --publish` | the image part of the pre-publish gate |
 
-Exit 75 = the generator's plan quota is nearly used (or unknown): stop generating, publish with real images and the
-hero left for a later run only if the post still meets rule 6, else keep the post for the next run; never retry in
-a loop. `POST_DIR` is one folder per post beside the content (for example `content/blog/<slug>/`) holding
+Exit 75 = the generator's plan quota is nearly used (or unknown): stop generating and leave the queue item `todo`: a new
+post never ships without its generated hero, the next slot tries again; never retry in a loop. `POST_DIR` is one folder per post beside the content (for example `content/blog/<slug>/`) holding
 `images.json` and `raw/`; web files go to the site's public folder for the post (`--out-dir` on the first call).
 Look at every generated image before `approve`: subject right, palette on brand, no letters, no artefacts, nothing
 misleading. Wrong: `edit` once or twice, then `regen`.

@@ -54,21 +54,22 @@ test("blog prompt: a blog run names the image command or the no-command fallback
   expect(boxed).not.toContain("acme-images");
 });
 
-test("blog template: keyword queue first with fallback, refresh before new, images through the host command", () => {
+test("blog template: the week's new post first, topic from the queue, images through the host command", () => {
   const prompt = readFileSync(join(here, "prompts", "blog.md"), "utf8");
   expect(prompt.length).toBeLessThan(6 * 1024);
   for (const part of [
     "docs/seo/keywords.json",
-    '`action: "refresh"` items before `"new"`',
+    "**blog task**",
+    "never guess a keyword",
+    "without it the runner stops the post",
     '`status: "used"`, `used_by: "<slug>"`',
     "keyword queue empty",
     "position 8-30",
-    "refresh before new",
     "never generated",
     "Exit 75",
     "check POST_DIR --publish",
   ])
     expect(prompt).toContain(part);
   expect(prompt).toMatch(/this never fails\s+the run/);
-  expect(prompt).toMatch(/at most about 4 new posts per site per\s+month/);
+  expect(prompt).not.toMatch(/refresh before new|new posts per site per\s+month/);
 });

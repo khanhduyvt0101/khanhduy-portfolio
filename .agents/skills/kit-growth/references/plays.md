@@ -20,7 +20,7 @@ redirect routes). Owner decision: block none.
 Shapes: `/vs/<competitor>` (one competitor), `/<competitor>-alternative` (people leaving it), "Best <category> for
 <persona>" (a persona the product really serves; one page per persona with its own facts, never a template run).
 Pick a competitor that `docs/market.md` tracks and that people search for (Search Console queries with its name,
-keyword data, community threads). One new page per growth run at most; refresh before new.
+keyword data, community threads). One new page per growth run at most.
 
 Guardrails (all blocking, the builder checks them before publishing):
 - 5+ facts about the competitor (price, limits, platforms, a feature, a policy), each linked to its live public

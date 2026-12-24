@@ -40,6 +40,12 @@ export interface QueueItem {
   added_at?: string;
   pillar_url?: string | null;
   skip_reason?: string;
+  /** New items (`growth.md` rule 17): market and date of the numbers, and the product feature that answers the query. */
+  market?: string;
+  data_at?: string;
+  feature?: string;
+  /** Set only when nothing passed the rule: which part this item fails. Its numbers are still real. */
+  below_threshold?: string | null;
 }
 
 export interface Queue {
@@ -234,18 +240,74 @@ export function readQueue(file: string): { queue?: Queue; errors: string[] } {
   return errors.length ? { errors } : { queue: data as Queue, errors };
 }
 
-/** Order the blog job takes items in: refresh before new, then priority, then file order. */
-export function nextItems(q: Queue): QueueItem[] {
-  return q.items
-    .map((it, i) => ({ it, i }))
-    .filter(({ it }) => it.status === "todo")
-    .sort(
-      (a, b) =>
-        (a.it.action === b.it.action ? 0 : a.it.action === "refresh" ? -1 : 1) ||
-        b.it.priority - a.it.priority ||
-        a.i - b.i,
-    )
-    .map(({ it }) => it);
+/** The keyword rule of a new post (`growth.md` rule 17); the difficulty cap is the product's `blog.weekly.maxDifficulty`. */
+export const NEW_RULE = { volume: 10, impressions: 20, fallbackImpressions: 5, dataDays: 31 } as const;
+
+/** Why a `new` item may not be written as a normal new post, or null when every rule the file can show holds. */
+export function newItemFails(it: QueueItem, maxDifficulty: number, now = Date.now()): string | null {
+  const volume = it.volume ?? 0;
+  const impressions = it.gsc_impressions ?? 0;
+  if (volume < NEW_RULE.volume && impressions < NEW_RULE.impressions)
+    return `no evidence: volume ${it.volume} under ${NEW_RULE.volume} and ${it.gsc_impressions} search impressions under ${NEW_RULE.impressions}`;
+  if (it.difficulty === null) return "difficulty unknown";
+  if (it.difficulty > maxDifficulty) return `difficulty ${it.difficulty} over ${maxDifficulty}`;
+  if (it.intent !== "informational" && it.intent !== "commercial") return `intent ${it.intent}`;
+  if (it.target_url) return `${it.target_url} already serves it: a refresh`;
+  if (!text(it.feature)) return "no `feature`: which real product feature answers the query";
+  if (!freshData(it, now)) return `numbers not from the last ${NEW_RULE.dataDays} days`;
+  return null;
+}
+
+const freshData = (it: QueueItem, now: number): boolean => {
+  const age = now - Date.parse(it.data_at ?? "");
+  return age <= NEW_RULE.dataDays * DAY && age > -2 * DAY;
+};
+
+/** An item that fails the rule is still usable when it says so and has a real number, a feature and no page of ours. */
+const belowOk = (it: QueueItem, now: number) =>
+  text(it.below_threshold) &&
+  ((it.volume ?? 0) > 0 || (it.gsc_impressions ?? 0) >= NEW_RULE.fallbackImpressions) &&
+  text(it.feature) &&
+  freshData(it, now) &&
+  !it.target_url;
+
+/** Open `new` items in the order they are written: own search evidence first, then volume / (difficulty + 10). */
+export function newItems(
+  q: Queue,
+  maxDifficulty: number,
+  now = Date.now(),
+): { passing: QueueItem[]; below: QueueItem[]; refused: { id: string; why: string }[] } {
+  const passing: QueueItem[] = [];
+  const below: QueueItem[] = [];
+  const refused: { id: string; why: string }[] = [];
+  for (const it of q.items) {
+    if (it.status !== "todo" || it.action !== "new") continue;
+    const why = newItemFails(it, maxDifficulty, now);
+    if (!why) passing.push(it);
+    else if (belowOk(it, now)) below.push(it);
+    else refused.push({ id: it.id, why });
+  }
+  return { passing: passing.sort(byEvidence()), below: below.sort(byEvidence(NEW_RULE.fallbackImpressions)), refused };
+}
+
+const byEvidence =
+  (impressions: number = NEW_RULE.impressions) =>
+  (a: QueueItem, b: QueueItem) => {
+    const own = (i: QueueItem) => ((i.gsc_impressions ?? 0) >= impressions ? 1 : 0);
+    const score = (i: QueueItem) => (i.volume ?? 0) / ((i.difficulty ?? 100) + 10);
+    return own(b) - own(a) || score(b) - score(a);
+  };
+
+/**
+ * Order the blog job takes items in: new before refresh; new by evidence, refresh by priority. With the product's
+ * difficulty cap only new items the keyword rule allows are listed, `below_threshold` ones only when none passes.
+ */
+export function nextItems(q: Queue, maxDifficulty?: number, now = Date.now()): QueueItem[] {
+  const todo = q.items.filter((it) => it.status === "todo");
+  const refresh = todo.filter((it) => it.action === "refresh").sort((a, b) => b.priority - a.priority);
+  if (maxDifficulty === undefined) return [...todo.filter((it) => it.action === "new").sort(byEvidence()), ...refresh];
+  const n = newItems(q, maxDifficulty, now);
+  return [...(n.passing.length ? n.passing : n.below), ...refresh];
 }
 
 /** Marks item `id` used by `by` (a run id or PR) and returns the new queue; throws when it is not a todo item. */

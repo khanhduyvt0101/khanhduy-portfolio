@@ -37,6 +37,7 @@ import {
 } from "./agent.ts";
 import { askOf, environmentalText } from "./asks.ts";
 import { checkBriefs, makeImages, readBriefs } from "./blog-images.ts";
+import { missingHero, notLiveAfter, readTask } from "./blog-week.ts";
 import {
   clearBusy,
   clearInfra,
@@ -657,7 +658,8 @@ async function prepare(
     if (check.code === 0 || check.code === 1) clearInfra(s, job.id); // the precheck could tell: no infra episode
     if (check.code === 1) {
       clearBusy(s, job.id); // nothing to do now: a busy start waiting for its retry has nothing to do either
-      throw new Stop("skipped", "nothing_to_do", "precheck exit 1");
+      const why = /^KIT_NOTHING_WHY:[ \t]*(\S.*)$/m.exec(check.stdout)?.[1];
+      throw new Stop("skipped", "nothing_to_do", `precheck exit 1${why ? `: ${why.slice(0, 300)}` : ""}`);
     }
     if (check.code === 0) {
       pending = releasePending(check.stdout);
@@ -1537,6 +1539,16 @@ async function locked(
         env,
       ))
         if (h.code !== 0) console.error(`release hook ${h.hook} exit ${h.code}: ${h.detail}`);
+    // The week's post is proven on the live site, never by the merge (blog.md rule 3). The release itself is closed:
+    // a post that does not count fails this run and stays the next blog slot's work, it holds no other release.
+    const task = job.kind === "blog" && s.blogWeekly ? readTask(s, resumed?.run_id ?? runId) : null;
+    if (task && task.kind !== "refresh") {
+      // the merged images.json, then the repository back to its owner (this fetch may run as another user)
+      await exec(["git", "fetch", "--quiet", "origin", s.baseBranch], { cwd: s.repoDir, timeoutS: 300 });
+      await tree.handOver();
+      const why = await notLiveAfter(s, task, { exec, env });
+      if (why) throw new Stop("failed", "verify_failed", why.slice(0, 400));
+    }
     throw new Stop("ok", "released");
   };
   /**
@@ -2262,6 +2274,20 @@ async function locked(
       return ahead ? "rebased" : "applied";
     };
     let work = await collect();
+    // a new post never ships without its generated hero (blog.md rule 6): the queue item stays `todo` for the next slot
+    const blogTask = job.kind === "blog" && s.blogWeekly ? readTask(s, resumed?.run_id ?? runId) : null;
+    if (work.commits && (blogTask?.kind === "new" || blogTask?.kind === "extra")) {
+      const no = await missingHero(s, exec, {
+        dir: boxing ? s.repoDir : tree.dir,
+        base: `refs/remotes/origin/${s.baseBranch}`,
+        head: work.head,
+        boxed: boxing,
+      });
+      if (no?.quota)
+        throw new Stop("skipped", "image_quota", `${no.why}: generator quota used up; the next slot retries`);
+      const said = gitNotes.filter((l) => l.startsWith("[images]")).join("; ");
+      if (no) throw new Stop("failed", "no_hero", `${no.why}${said ? `; ${said}` : ""}`.slice(0, 400));
+    }
     if (work.commits === 0)
       throw new Stop(
         "ok",

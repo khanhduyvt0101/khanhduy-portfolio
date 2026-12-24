@@ -164,8 +164,8 @@ export interface KitConfig {
   /**
    * The weekly `keywords` job (`kit/core/autopilot/prompts/keywords.md`, `growth.md` rule 17): `langs` the
    * product's market languages, main first (default `["en"]`); `markets` the search market (ISO country) per
-   * language; `seeds` topics the product answers; `newPerWeek` new posts a week (default 1, about 4 a month, the rest
-   * refreshes); `perWeek` blog items a week when no `blog` job's schedule says it; `file` the queue (default
+   * language; `seeds` topics the product answers; `newPerWeek` new posts a week (default 1; `autopilot.blog.weekly`
+   * replaces it); `perWeek` blog items a week when no `blog` job's schedule says it; `file` the queue (default
    * `docs/seo/keywords.json`).
    */
   keywords?: {

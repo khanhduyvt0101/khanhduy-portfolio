@@ -2,12 +2,12 @@
 
 Fill the blog's keyword queue for the next 7 days from real data, then stop. Rules: `kit/core/docs/standards/growth.md`
 (rules 3, 4, 9, 17). Change only the queue file (briefing `keywords.file`, default `docs/seo/keywords.json`, incl. its `tools`); no
-page, no site code. The `blog` job takes the highest-priority `todo` item (refresh first) and marks it `used`.
+page, no site code. The `blog` job writes the best `new` item every week first, then refreshes, and marks them `used`.
 
 ## Inputs (all in the briefing; one `kit context --job <this job> --json` call if it is cut)
 
-- `keywords`: queue state, `blog.add` (items to add: the blog runs of the next 7 days plus half again, minus the
-  fresh todo items), `new_per_week`, `langs` and `markets`, `seeds`, `competitors`, `data` (the paid keyword data
+- `keywords`: queue state, `blog.add` (items to add), `blog.new_item_rule` (the product's limits, `add_new`,
+  `add_refresh`, items that fail), `new_per_week`, `langs` and `markets`, `seeds`, `competitors`, `data` (the paid keyword data
   source and its weekly budget), and `search`: queries at position 8-30, queries already in the top 7, rising
   queries, pages by impressions, low-CTR pages, sitemap pages without impressions.
 - `growth`: people per first-touch channel (which channels and topics bring users who sign up or pay).
@@ -19,7 +19,7 @@ page, no site code. The `blog` job takes the highest-priority `todo` item (refre
 
 1. Tidy. Run `bun kit/core/autopilot/scripts/keywords.ts check`. Keep every `used` item as it is (history). Each
    `todo` item older than 28 days or whose page or intent is now served: `status: "skipped"` with a `skip_reason`.
-2. Refresh candidates first (cheap and proven): a query at position 8-30 that a page already ranks for -> refresh
+2. Refresh candidates (`add_refresh`; none needed = skip this step): a query at position 8-30 that a page already ranks for -> refresh
    that page (`target_url`); a page with impressions and a CTR well under the site's -> refresh its title, description
    and first paragraph; a page 28+ days old without impressions -> improve, merge or remove it (the blog's index
    check). One open refresh item per page.
@@ -40,17 +40,21 @@ page, no site code. The `blog` job takes the highest-priority `todo` item (refre
    `core`). A candidate that fails it is `skipped` with a `skip_reason`. Never estimate volume or CPC.
 5. Honesty (blocking): keep only topics the product can answer with its own facts, screens, data or a tested
    procedure. Name what it adds that the top results lack in `reason`; no reason, no item.
-6. Choose `blog.add` items (none when it is 0): refresh first; new items at most `new_per_week` per week (about 4 a
-   month) at normal priority; when there are too few honest refresh candidates, add more new items at a lower
-   priority (the blog job keeps the monthly cap). Group items in clusters of one pillar topic each; name the pillar page
-   (`pillar_url`, or null and a first item that creates it: pillar before spokes).
-7. Priority 0-100: customer impact 40, product fit 30, search potential 20 (impressions, volume, position, rising),
-   effort 10. Volume and difficulty only from the paid data source, else null; never estimate them.
+6. New items first: at least 2 open ones must pass the rule (`growth.md` rule 17): volume 10+ a month in the target
+   country and language or 20+ own impressions in 28 days; difficulty at most `max_difficulty`; informational or
+   commercial, no other brand's name; one sentence `feature`: which real product feature answers it. Nothing passes:
+   widen in this order: own queries with 5+ impressions and no page; difficulty up to 15 over the cap; other markets
+   the product serves; one more seed round from competitors' ranked keywords within the budget; last the best
+   candidate with real numbers. What still fails the rule gets `below_threshold: "<rule it fails>"`.
+   Then `add_refresh` refreshes. Clusters: one pillar topic each (`pillar_url`, or null: pillar before spokes).
+7. Priority 0-100 (orders refreshes): customer impact 40, product fit 30, search potential 20, effort 10. Volume and
+   difficulty only from the paid data source, else null; never estimate them (a null volume is no evidence).
 8. Write the file: `week` = next ISO week (`YYYY-Www`), `generated_at` now, every item with `id` (`<week>-<n>`),
    `keyword`, `lang`, `intent` (informational|commercial|transactional|navigational), `action` (new|refresh),
    `target_url` (null for new), `cluster`, `volume`, `difficulty`, `gsc_impressions`, `gsc_position`, `priority`,
    `reason`, `sources` (e.g. `gsc:query`, `gsc:page`, `feedback:<id>`, `suggest`, `data:volume`, `serp:<domain>`),
-   `status: "todo"`, `used_by: null`, `used_at: null`, `added_at` now. Run `keywords.ts check` until it passes.
+   `status: "todo"`, `used_by: null`, `used_at: null`, `added_at` now; new items also `market`, `data_at` (date of the
+   numbers), `feature`. Run `keywords.ts check --need 2` until it passes.
 9. Commit as `seo: keywords <week>`.
 
 ## Reply

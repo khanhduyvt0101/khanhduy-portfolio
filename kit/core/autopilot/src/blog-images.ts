@@ -68,8 +68,9 @@ export function readBriefs(dir: string): unknown {
 const PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LANG = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
-/** A scene is plain words: letters, digits, spaces and light punctuation (no URL, quote, slash, code or markup). */
-const SCENE = /^[\p{L}\p{M}\p{N} ,.;:'()!?%&-]{20,300}$/u;
+/** A scene is plain words: letters, digits, spaces and light punctuation (no URL, quote, slash, code or markup). The
+ * prompt asks for 300 characters; twice that still passes, since a refused brief costs the post its hero. */
+const SCENE = /^[\p{L}\p{M}\p{N} ,.;:'()!?%&-]{20,600}$/u;
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const NAMED_POS = new Set(["top-left", "top", "top-right", "center", "bottom-left", "bottom", "bottom-right"]);
 
@@ -183,7 +184,7 @@ export function checkBriefs(
         r.scene.trim().length < 20 ||
         /https?|www\./i.test(r.scene)
       )
-        return "scene is not 20-300 plain words";
+        return "scene is not 20-600 characters of plain words";
       if (!LANG.test(lang)) return "lang is not a language code";
       if (
         !langs ||

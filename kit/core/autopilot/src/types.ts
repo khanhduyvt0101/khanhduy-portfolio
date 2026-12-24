@@ -2,6 +2,7 @@
 
 import type {
   AutopilotConfig,
+  BlogWeekly,
   EffectSpec,
   JobConfig,
   ReportConfig,
@@ -117,6 +118,8 @@ export interface Settings {
    * (`KIT_BLOG_IMAGE_BINDS`, env or host file). */
   blogImageDirs: string[];
   blogImageBinds: string;
+  /** The weekly post numbers (`AutopilotConfig.blog.weekly`), or null when the product sets none. */
+  blogWeekly: Required<BlogWeekly> | null;
   /** Decision layer (standard `security.md`): canary files (config + host `KIT_CANARY_FILES`) and the second check. */
   security: {
     canaryFiles: string[];
