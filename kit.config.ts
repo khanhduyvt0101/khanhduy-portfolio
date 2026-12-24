@@ -1,8 +1,8 @@
 import { defineConfig } from "./kit/core/config/src/index.ts";
 
 // What is installed lives in .kit/manifest.json. This file holds choices and overrides only.
-// The web pack tests no website flow and its deploy plan step lives in the deleted server package
-// (.kit/customizations.md): the website's tests and deploy dry run are declared here.
+// The website's tests are declared here for their wider inputs (.kit/customizations.md); the deploy dry run is the web
+// pack's own `web:deploy:plan` step.
 const websiteInputs = [
   "packages/website/**",
   "packages/util/**",
@@ -24,16 +24,6 @@ export default defineConfig({
         inputs: ["kit.config.ts", "tsconfig.json", "kit/core/config/**"],
       },
       websiteTest,
-    ],
-    deploy: [
-      {
-        id: "website:deploy-plan",
-        run: "bun scripts/deploy.ts production --dry-run",
-        cwd: "packages/website",
-        inputs: websiteInputs,
-        timeoutSec: 300,
-        after: ["web:website:build"],
-      },
     ],
   },
   // services: { watch: { url: "https://hub.khanhduy.com", tokenEnv: "WATCH_READ_TOKEN" } },
