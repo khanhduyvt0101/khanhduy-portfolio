@@ -566,13 +566,25 @@ function realSys(): Sys {
   };
 }
 
-if (import.meta.main) {
+/** Service wrappers can add a read-only diagnostic after a successful install or check, never during render. */
+export async function installerMain(
+  argv: string[],
+  diagnose?: (o: Options, l: Layout, bun: string) => void,
+): Promise<number> {
   try {
-    const cli = parseCli(process.argv.slice(2), process.env);
+    const cli = parseCli(argv, process.env);
     const sys = realSys();
-    process.exit(await serviceInstaller(cli.verb, { ...cli, sys }, { purge: cli.purge }));
+    const options = { ...cli, sys };
+    const code = await serviceInstaller(cli.verb, options, { purge: cli.purge });
+    if (diagnose && code === SERVICE_EXIT.ok && !cli.render && (cli.verb === "install" || cli.verb === "check")) {
+      const current = layout(options, loadSpec(cli.specFile));
+      diagnose(options, current, bunPath(options, current).path);
+    }
+    return code;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(error instanceof UsageError ? SERVICE_EXIT.usage : 1);
+    return error instanceof UsageError ? SERVICE_EXIT.usage : 1;
   }
 }
+
+if (import.meta.main) process.exit(await installerMain(process.argv.slice(2)));

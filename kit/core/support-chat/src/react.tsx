@@ -19,7 +19,7 @@
 import { createElement, useEffect, useMemo, useRef } from "react";
 import { earlyOptions, earlyScript, nonceAttr } from "./early.ts";
 import { mountSupportChatLazy } from "./lazy.ts";
-import type { MountOptions, SupportChatController } from "./loader.ts";
+import type { MountOptions } from "./loader.ts";
 
 export { openSupportChat } from "./lazy.ts";
 
@@ -36,7 +36,7 @@ export interface SupportChatProps extends MountOptions {
 }
 
 export function SupportChat({ userId, nonce, early = "inline", ...options }: SupportChatProps) {
-  const chat = useRef<SupportChatController | null>(null);
+  const chat = useRef<ReturnType<typeof mountSupportChatLazy> | null>(null);
   const first = useRef(true);
   const on = !!(options.endpoint || (options.baseURL && options.inboxID));
   // Computed once: React never re-renders inner HTML it did not change, and hydration keeps the server's (browsers
@@ -51,9 +51,7 @@ export function SupportChat({ userId, nonce, early = "inline", ...options }: Sup
   // Mount once per endpoint; options are read at mount. The SDK is fetched after load + idle.
   useEffect(() => {
     const lazy = mountSupportChatLazy(options);
-    void lazy.controller.then((c) => {
-      chat.current = c;
-    });
+    chat.current = lazy;
     return () => {
       lazy.cancel();
       chat.current = null;

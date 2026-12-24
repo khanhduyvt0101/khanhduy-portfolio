@@ -277,6 +277,28 @@ test("rollout: with an asset bridge the newest upload is the version that ends a
   expect(uploaded).toBe(false);
 });
 
+test("rollout: an unreadable live version before warming a bridge does not move traffic", async () => {
+  const { splits, options } = fakeHost(() => true);
+  let reads = 0;
+  const result = await rollout({
+    ...options,
+    driver: {
+      ...options.driver,
+      current: () => {
+        if (++reads === 1) return "v1";
+        throw new Error("live version changed after preparation");
+      },
+    },
+    compatiblePrevious: {
+      upload: () => "bridge",
+      verify: async () => ({ ok: true, detail: "" }),
+    },
+  });
+  expect(result).toMatchObject({ outcome: "failed", reached: [] });
+  expect(result.detail).toContain("live version changed after preparation");
+  expect(splits).toEqual([]);
+});
+
 test("rollout: healthy canary goes 10% -> 100% on the fake deploy API", async () => {
   const { splits, options } = fakeHost(() => true);
   const result = await rollout(options);

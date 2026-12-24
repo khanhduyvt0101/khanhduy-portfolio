@@ -351,6 +351,7 @@
         "id": "website:bundle",
         "run": "bun run bundle:check",
         "cwd": "{website}",
+        "after": ["website:build"],
         "inputs": [
           "{website}/**",
           "{util}/**",
@@ -400,7 +401,7 @@
           "!{client}/dist/**"
         ],
         "timeoutSec": 300,
-        "after": ["server:build", "website:build"]
+        "after": ["server:build", "website:build", "website:bundle"]
       },
       {
         "id": "deploy:plan",
@@ -418,7 +419,7 @@
           "!**/worker-env.d.ts"
         ],
         "timeoutSec": 300,
-        "after": ["website:build"]
+        "after": ["website:build", "website:bundle"]
       }
     ]
   },

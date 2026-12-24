@@ -1,7 +1,7 @@
 // Error pipeline shared by every runtime: scopes, breadcrumbs, ignoreErrors/denyUrls/allowUrls (sentry-javascript
 // eventFilters defaults, MIT), dedupe of consecutive identical errors (sentry dedupe.ts semantics), sampleRate,
 // a token bucket against error storms, beforeSend, then the batching transport.
-import { applyDebugIds, exceptionFrom, type ExceptionValue, type Mechanism } from "./event.js"
+import { applyDebugIds, exceptionFrom, nameFetchHost, type ExceptionValue, type Mechanism } from "./event.js"
 import { LOG_LEVELS, logApi, monitorConfig, formatArgs, type LogApi, type LogLevel, type LogOptions, type MonitorOptions, type MonitorSchedule } from "./logs.js"
 import type { Frame, StackParser } from "./stack.js"
 import { Transport, type Item, type Sender, type TransportOptions } from "./transport.js"
@@ -311,6 +311,7 @@ export class Client {
     const finish = (out: ErrorEvent | null | undefined) => {
       if (!out) { this.transport.drop("before_send"); return }
       const n = normalize(out, 12, false) as ErrorEvent
+      try { nameFetchHost(hint.originalException, n.exception?.values) } catch { /* */ }
       for (const k of ["extra", "contexts", "request"] as const) if (isObj(out[k])) n[k] = normalize(out[k], 4) as Dict
       if (atts.length && !n.attachments) n.attachments = encodeAttachments(atts)
       if (!n.fingerprint) delete n.fingerprint

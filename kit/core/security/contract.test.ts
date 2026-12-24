@@ -90,6 +90,15 @@ test("fixed windows, independent buckets and FIFO eviction", async () => {
   expect(clientKey(req, "x-real-ip")).toBe("192.0.2.1");
 });
 
+test("client keys identify IPv6 networks and IPv4 hosts", () => {
+  const key = (ip: string) => clientKey(new Request(origin, { headers: { "cf-connecting-ip": ip } }));
+  expect(key("2001:DB8:0:AB:1234::1")).toBe("2001:db8:0:ab::/64");
+  expect(key("2001:db8::1")).toBe("2001:db8:0:0::/64");
+  expect(key("::ffff:192.0.2.1")).toBe("192.0.2.1");
+  expect(key("192.0.2.1")).toBe("192.0.2.1");
+  expect(key("2001:db8:invalid")).toBe("unknown");
+});
+
 test("challenge verification checks the hostname, action and deadline", async () => {
   const opts = {
     secret: "example",

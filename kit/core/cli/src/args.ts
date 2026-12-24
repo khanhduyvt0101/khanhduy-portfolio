@@ -58,7 +58,7 @@ export const COMMANDS: CommandSpec[] = [
     summary: "Install a platform pack; or copy the core modules into an adopted repo (base + what its packs require)",
     options: [
       opt("--path", "Override package paths: key=dir[,key=dir]"),
-      opt("--packages", "Only these package keys of the pack (plus the keys they need); default all"),
+      opt("--packages", "Only these package keys (plus dependencies); required to add to an installed pack"),
       opt("--bundle-id", "Exact production bundle id of an app already in a store, case kept (Apple packs)"),
     ],
   },

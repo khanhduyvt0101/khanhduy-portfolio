@@ -213,7 +213,9 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
   let config: ChatConfig | null = null;
   let jwt: string | null = null;
   let loading: Promise<boolean> | null = null;
+  let preread = options.preread;
   let firstRead: Promise<{ config: ChatConfig | null; reset: boolean } | null> | null = null;
+  let identityRevision = 0;
   let destroyed = false;
   let script: HTMLScriptElement | null = null;
   /** The desk's frame said it finished loading (its `WIDGET_LOADED` message). */
@@ -252,7 +254,7 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
 
   /** The first config read (after the page loaded), shared by the launcher check, the preconnect and the load. */
   function earlyConfig() {
-    firstRead ??= (options.preread ? Promise.resolve(options.preread) : readConfig()).then(
+    firstRead ??= (preread ? Promise.resolve(preread) : readConfig()).then(
       (read) => {
         if (read.config) {
           const origin = new URL(read.config.baseURL).origin;
@@ -302,12 +304,18 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
     if (loading) return loading;
     loading = (async () => {
       try {
-        const read = (await earlyConfig()) ?? (await readConfig());
-        config = read.config;
-        if (!config || destroyed) return false;
-        if (read.reset) forgetRecent(); // a signed-out browser: the previous person's messages go
-        await resume(config);
-        if (destroyed) return false;
+        for (;;) {
+          const revision = identityRevision;
+          const read = (await earlyConfig()) ?? (await readConfig());
+          if (destroyed) return false;
+          if (revision !== identityRevision) continue;
+          config = read.config;
+          if (!config) return false;
+          if (read.reset) forgetRecent(); // a signed-out browser: the previous person's messages go
+          await resume(config);
+          if (destroyed) return false;
+          if (revision === identityRevision) break;
+        }
         jwt = config.userJWT;
         window.LibredeskSettings = {
           baseURL: config.baseURL,
@@ -596,10 +604,14 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
   }
 
   async function refresh(): Promise<void> {
-    if (!loading) return; // not loaded yet: the next load reads the current user anyway
+    // The launcher or lazy stub may already have read the preceding session's config.
+    const revision = ++identityRevision;
+    preread = undefined;
+    firstRead = null;
+    if (!loading) return;
     if (!(await loading)) return;
     const read = await readConfig().catch(() => null);
-    if (!read?.config) return;
+    if (!read?.config || destroyed || revision !== identityRevision) return;
     const w = deskWidget();
     if (!w) return;
     const next = read.config.userJWT;
@@ -610,6 +622,7 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
       forgetRecent();
     }
     jwt = next;
+    config = read.config;
   }
 
   const onClick = (event: MouseEvent) => {

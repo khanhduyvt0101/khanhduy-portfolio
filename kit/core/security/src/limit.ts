@@ -49,7 +49,28 @@ export async function limit(binding: RateLimitBinding | undefined, key: string, 
   }
 }
 
-/** Read only the header overwritten by the trusted proxy. */
+/** Read only the header overwritten by the trusted proxy. IPv6 requests share a budget per /64. */
 export function clientKey(request: Request, trustedHeader = "cf-connecting-ip") {
-  return request.headers.get(trustedHeader) || "unknown";
+  const ip = request.headers.get(trustedHeader);
+  if (!ip) return "unknown";
+  if (!ip.includes(":")) return ip;
+  // Let the platform validate and canonicalize the literal without depending on Node APIs in Workers.
+  if (!/^[\da-f:.]+$/i.test(ip)) return "unknown";
+  const url = URL.parse(`http://[${ip}]/`);
+  if (!url) return "unknown";
+  const [head, tail] = url.hostname.slice(1, -1).split("::");
+  const leading = head ? head.split(":") : [];
+  const trailing = tail ? tail.split(":") : [];
+  const parts =
+    tail === undefined ? leading : [...leading, ...Array(8 - leading.length - trailing.length).fill("0"), ...trailing];
+  if (parts.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return parts
+      .slice(6)
+      .flatMap((word: string) => {
+        const n = Number.parseInt(word, 16);
+        return [n >> 8, n & 255];
+      })
+      .join(".");
+  }
+  return `${parts.slice(0, 4).join(":")}::/64`;
 }
