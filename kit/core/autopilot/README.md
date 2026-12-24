@@ -53,10 +53,14 @@ autopilot: {
   scans (gitleaks, osv-scanner, host `KIT_HOST_SECURITY_CHECK`), writes a redacted report for the digest and opens an
   agent only for same major.minor fixes of vulnerable dependencies; a secret matching a live one is one urgent message.
 - `keywords` kind (weekly, `prompts/keywords.md`, `growth.md` rule 17): fills the blog's queue `docs/seo/keywords.json`
-  for the next 7 days of blog runs plus half again (`src/keywords.ts`; settings `keywords: { langs, markets, seeds,
+  with two new items that pass the keyword rule always open (`src/keywords.ts`; settings `keywords: { langs, markets, seeds,
   newPerWeek, perWeek, file }`); `scripts/keywords.ts` checks the file (both jobs), takes and marks items, and keeps the
   weekly paid-data tally: the host's data command (`KIT_KEYWORD_DATA`) or a host data tool with notes
   (`KIT_KEYWORD_DATA_GUIDE`), cap `KIT_KEYWORD_DATA_CAP_USD` (default 1 USD).
+- Weekly blog floor (`src/blog-week.ts`, `blog.md` rule 3; settings `autopilot.blog.weekly: { new, extra, refresh,
+  maxDifficulty, paths, site, sitemap }`): counts this ISO week's new posts on the live site. It is the precheck of
+  `blog` (names the run's task) and `keywords` jobs, the check after a blog release, and `sla --fleet <host runner
+  config>` prints the Sunday items for `kit-sla` (`KIT_SLA_SOURCES` entry `cmd:bun .../blog-week.ts sla --fleet ...`).
 - Second-opinion advisor (`src/advisor.ts`, standard `product-decisions.md` rule 8): the host names a command
   (`KIT_ADVISOR_CMD`) and the JSONL log it appends one row per call to (`KIT_ADVISOR_LOG`: at, product, job, cost_usd,
   verdict). Feature and growth prompts (and jobs with `advisor: true`) name it with the product's use in the last 7

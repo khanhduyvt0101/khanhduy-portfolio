@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isThinRepo } from "../../gates/src/pin.ts";
 import { advisorCalls, advisorSummary } from "./advisor.ts";
+import { blogTaskLines, readTask } from "./blog-week.ts";
 import { lastEffects } from "./effect-counts.ts";
 import { effectsPromptLines } from "./effects.ts";
 import { type Task, taskLines } from "./followup.ts";
@@ -116,10 +117,11 @@ function blogImageLine(s: Settings, boxed = false): string {
           `- blog images: made by the RUNNER after you finish (\`blog.md\` rule 10); the image command is not in your box.`,
           `  Put a brief in \`.autopilot/result.json\` \`images\`: [{post, out, lang, langs, id, kind, scene, alt, caption?, overlays?}]:`,
           `  post/out = repo folders under ${s.blogImageDirs.map((d) => `\`${d}\``).join(" or ")} (POST_DIR with images.json, web files),`,
-          "  kind `hero` or `illustration` only (draw diagrams in code), scene = 20-300 plain words (no URL, quote or slash),",
+          "  kind `hero` or `illustration` only (draw diagrams in code), scene = plain words, 20-300 CHARACTERS (no URL, quote or slash),",
           "  alt = {lang: 10-125 chars} for every page language, overlays = text/arrow/box only; at most 6. Reference the",
           "  images the way the site does (front matter or markers by id); never edit a post's images.json or raw/ yourself.",
-          "  An image the runner cannot make is left out: the gate tells a fix round to drop its reference.",
+          "  An image the runner cannot make is left out: the gate tells a fix round to drop its reference; a new post",
+          "  without its hero is not published at all, so check the hero's scene and alt lengths before you finish.",
         ].join("\n")
       : "- blog images: none in a boxed run on this host: real outputs drawn in code and the site's OG image only";
   return cmd
@@ -200,6 +202,7 @@ export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
       `- after you finish the runner runs gate \`${job.gate}\`, then merge policy \`${job.merge}\`${job.deploy ? ", then deploy and verify" : ""}`,
       `- write \`.autopilot/result.json\` in language \`${s.report.language}\``,
       job.kind === "blog" ? blogImageLine(s, !!p.boxed) : "",
+      job.kind === "blog" && s.blogWeekly ? blogTaskLines(readTask(s, p.runId)) : "",
       job.kind === "security"
         ? `- this run's scan (redacted, written by the precheck): ${join(securityDir(s.stateDir, s.product), "report.md")}`
         : "",

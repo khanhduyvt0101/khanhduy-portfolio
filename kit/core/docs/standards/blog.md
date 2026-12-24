@@ -4,25 +4,36 @@ Applies to the `blog` job (prompt `blog.md`) and to any agent that writes, refre
 blog post. It narrows `growth.md` rules 2-4 for posts. The procedure, templates and the pre-publish checklist are
 in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` rule 12.
 
-1. Topics come from data, refresh before new. Each run takes the highest-priority `todo` item of the keyword queue
-   `docs/seo/keywords.json` (filled weekly by the keywords job; `refresh` items before `new`), and marks it `used`
-   with the post slug and date when the post or refresh ships. With no queue file or no `todo` item it falls back
-   to the briefing's search numbers (queries at position 8-30, low-CTR and unindexed pages) and writes
-   `keyword queue empty` in the run summary, so the keywords job is handed the gap. A query that a page already
-   ranks for gets that page improved, never a second page.
-   Why: small sites win with a few strong posts; new posts written while older ones sat at position 8-30 earned
-   nothing, and two pages on one intent split the clicks.
-   Check: the run summary names the queue item (or `keyword queue empty`) and the number that chose the task.
+1. The week's new post first, its topic from data. A run does one task. While this week's floor of new posts is not live
+   (rule 3) that task is a new post; refreshes and extra posts come after it. The topic is the best `new` item of the
+   keyword queue `docs/seo/keywords.json` that passes the keyword rule (`growth.md` rule 17); the item is marked `used`
+   with the post slug and date when the post ships. No usable item: the keywords job starts at once and the next slot
+   writes; a keyword is never guessed. A refresh takes a `refresh` item, else the briefing's search numbers (queries
+   at position 8-30, low-CTR and unindexed pages). A query that a page already ranks for gets that page improved,
+   never a second page.
+   Why: "refresh before new" let sites go weeks without a new post while every slot was spent on old pages; a topic
+   without real search numbers earned nothing.
+   Check: the run summary names the queue item and the number that chose it.
 
 2. Cannibalisation blocks a new post. Before writing, check the target query and 3 variants against the search
    numbers per page and the blog index (titles, slugs). Another URL with impressions for that intent: update it
    instead; two URLs for one intent: merge into the stronger one and redirect the other.
    Check: the evidence (query, URL, position) is in the run summary.
 
-3. At most about 4 new posts per site per month. A post must add something the top results lack (own data, real
+3. A floor every week, counted on the live site. `autopilot.blog.weekly` in `kit.config.ts` sets `new` (the floor per ISO
+   week, UTC), `extra` (only with a keyword that passes), `refresh` and `maxDifficulty`; a person changes the numbers.
+   A post counts when its URL is in the live sitemap under the blog path and was not there before, it answers 200
+   without a redirect, is its own canonical, has no noindex, its `BlogPosting` is dated in this week, and its hero is
+   reachable and an approved generated image. A merge or a `used` item does not count; a translation is no new post; a
+   site that cannot be read is unknown, never met. Schedule one slot early in the week and catch-up slots (about
+   Thursday and Saturday): the precheck ends them at no cost once the floor is met. A merged post that is not live is
+   released again by the next slot, one that is live but does not count is repaired, a failed gate or a used-up image
+   quota leaves the item for the next slot. A product still below on Sunday is one `kit-sla` item.
+   A post must add something the top results lack (own data, real
    screenshots, a tested procedure, a template or a tool); write that sentence in the front matter first. No
    word-count targets, no near-duplicate templates, no posts made only for a query variant.
-   Why: scaled thin content is a spam signal for the whole domain.
+   Why: scaled thin content is a spam signal for the whole domain; merged posts that never went live read as done.
+   Check: `bun kit/core/autopilot/src/blog-week.ts report`.
 
 4. Answer first. The first 40-80 words answer the query directly; headings are the reader's sub-questions, each
    section opens with a sentence that stands alone; a visible FAQ of 3-6 real questions at the end. Every number
@@ -67,7 +78,8 @@ in the skill `kit-growth`, `references/blog.md`. Search numbers: `tracking.md` r
    `palette.json`, `style.md`, `style-ref.png`), keeps the raw generator file with its hash, writes the crops and
    web files, and keeps one manifest per post (`images.json`: id, kind, source, prompt, refs, raw path and hash,
    outputs, alt per language, caption, version, status, history). It refuses to generate when the generator's
-   plan quota is nearly used up (exit 75: queue the image, a later run retries; never paid credits). No command
+   plan quota is nearly used up (exit 75: queue the image, a later run retries; never paid credits). With a weekly floor (rule 3)
+   the generated hero is part of a new post: the runner stops one without it before the gate. No command
    configured: real screenshots, real outputs and the code-drawn OG image only, and the run does not fail.
    Why: the owner wants every post illustrated and every image editable later from what is in the repo.
 

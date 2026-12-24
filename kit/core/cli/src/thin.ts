@@ -180,7 +180,8 @@ export function kitAliases(root: string): string[] {
           : /"baseUrl"\s*:\s*"[^"]*kit/.test(text) ||
               // `extends` of the Kit base config is fine; any other path target reaching kit/ is not (`./kit/*` covers
               // kit/core through its wildcard)
-              (text.includes('"paths"') &&
+              // a list under "paths" is some other config: tsconfig `paths` is always a map
+              (/"paths"\s*:(?!\s*\[)/.test(text) &&
                 /["'/.]kit(\/|\*|["'])/.test(text.replace(/"extends"\s*:\s*("[^"]*"|\[[^\]]*\])/g, "")));
       })
   );
@@ -271,9 +272,12 @@ function productFiles(root: string): string[] {
       !f.startsWith("kit/") &&
       !f.startsWith(".kit/") &&
       !f.includes("node_modules/") &&
+      // change notes (`notes/<id>.json`) are prose like markdown
       // content exclusions apply to regular files; a symlink is always judged by its target
       (isLink(join(root, f)) ||
-        !/\.(md|mdx|lock|lockb)$|(^|\/)(bun\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(f)) &&
+        !/(^|\/)notes\/[^/]+\.json$|\.(md|mdx|lock|lockb)$|(^|\/)(bun\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(
+          f,
+        )) &&
       // present (a symlink counts even when its target is not)
       // a submodule (gitlink) is a directory: its own repo, not a product file
       (isLink(join(root, f)) || (existsSync(join(root, f)) && !statSync(join(root, f)).isDirectory())),

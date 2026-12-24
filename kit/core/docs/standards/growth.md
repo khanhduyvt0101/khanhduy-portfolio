@@ -140,19 +140,28 @@ The kit ships no posting robot, no social client and no client for any data vend
 17. Blog topics come from a researched queue, refreshed weekly. A weekly `keywords` job keeps the product's
     `docs/seo/keywords.json` (week, generated_at, items with keyword, language, intent, action new or refresh, target
     page, cluster, volume, difficulty, search impressions and position, priority, reason, sources, status todo, used
-    or skipped). It holds at least the next 7 days of blog runs plus half again; refresh items for pages that already
-    rank (position 8-30, low CTR, no impressions after 28 days) come first; new posts stay around 4 a month per site.
+    or skipped). At least 2 `new` items that pass the keyword rule are always open (the job is skipped while they are),
+    plus refresh items for pages that already rank (position 8-30, low CTR, no impressions after 28 days).
+    Keyword rule of a new post, with numbers of the last month from the data source or Search Console: volume 10+ a
+    month in the target country and language, or 20+ own impressions in 28 days (null volume and no impressions =
+    never picked); difficulty at most the product's `blog.weekly.maxDifficulty`; informational or commercial intent,
+    no other brand's navigational query; 3+ of the top 10 results are articles, guides or forum threads (read only for
+    the item about to be written); one sentence naming the product feature that answers it; no page of ours serves it.
+    Order: own Search Console evidence first, then volume / (difficulty + 10). Nothing passes: own queries with 5+
+    impressions and no page, then 15 more difficulty, then other markets the product serves, then one more seed round
+    from competitors' ranked keywords inside the weekly cap, then the best candidate with real numbers; an item that
+    fails the rule carries `below_threshold` with the failed part and is used only while nothing passes.
     A keyword whose intent a page already serves becomes a refresh of that page, never a second page. Every item
     names what the product adds and its data sources; volume and difficulty come only from a data source, else null.
-    The `blog` job takes the highest-priority todo item, refresh first, and marks it used. Both jobs run the Kit's
-    file check (schema, no duplicate). Paid keyword data comes only from the source the host configures (a data
+    The `blog` job writes the week's new post first (`blog.md` rule 3) and marks its item used. Both jobs run the Kit's
+    file check (schema, no duplicate, keyword rule). Paid keyword data comes only from the source the host configures (a data
     command, or a data tool for the agent with host notes), behind the spend guard (rule 9), with a weekly cap per
     product and a cache; without one the job uses search numbers and autocomplete. A boxed run reaches the vendor only
     as a relayed service (`sandbox.services`, security.md rule 22) whose runner books the cost; the Kit's briefing
     carries the vendor-neutral rules (`rules`), the host notes only the company's vendor, tool and books.
     Why: blogs stalled when a hand-made keyword list ran out, and posts written from guesses split one query over
     several pages while pages that already ranked on page two were never improved.
-    Check: `bun kit/core/autopilot/scripts/keywords.ts check` passes and `status` shows enough todo items.
+    Check: `bun kit/core/autopilot/scripts/keywords.ts check` passes (`--need 2`: two new items can be written).
 
 18. Marketing judgement gets a second opinion where it changes the result (`product-decisions.md` rule 8). The
     weekly growth review and a product's own marketing jobs that decide positioning, a launch, copy or a creative

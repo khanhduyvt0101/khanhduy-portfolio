@@ -13,11 +13,12 @@ Help people find the product through channels measured to the sale, and stop the
 1. **Measure.** First touch (UTM, referrer) kept to sign-up and purchase (skill `kit-attribution`); search numbers
    collected into watch by a script (`data-ownership.md`). Without it no channel can be judged.
 2. **Search.** Search console and webmaster tools verified, sitemap submitted, `llms.txt` published; the `blog`
-   job on 2-3 runs a week. It picks one task per run: the keyword queue `docs/seo/keywords.json` first (refresh
-   before new), else the search numbers (prompt `blog.md`). Topics, structure, markup, 3-6 images per post through
+   job with `autopilot.blog.weekly` (`new`, `extra`, `refresh`, `maxDifficulty`) and 3+ slots a week. One task per run:
+   the week's new post from the keyword queue `docs/seo/keywords.json` first, then a refresh (standard `blog.md`
+   rule 3; `blog-week.ts report` counts what is live). Topics, structure, markup, 3-6 images per post through
    the host's image command (editable and regenerable by later runs), pre-publish checklist: `references/blog.md`
    (standard `blog.md`).
-   A weekly `keywords` job keeps that queue full for the next week, refresh first (`growth.md` rule 17); set
+   A weekly `keywords` job keeps two new items that pass the keyword rule open (`growth.md` rule 17); set
    `keywords: { langs, markets, seeds }` in `kit.config.ts`. Paid keyword data in a boxed run: a relayed
    `sandbox.services` entry (the runner adds the login and books the cost); the host's `KIT_KEYWORD_DATA_GUIDE` notes
    name only the company's vendor, tool and books (the Kit adds the boxed rules itself).

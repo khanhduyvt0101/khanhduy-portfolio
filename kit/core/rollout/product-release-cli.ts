@@ -235,7 +235,8 @@ async function buildqArtifact(
     const job = (JSON.parse(readFileSync(result, "utf8")) as { job?: string }).job;
     if (!job) throw new Error("build-run wrote no job id");
     const got = join(tmp, "got");
-    if (await run(`build-run get ${q(job)} ${q(got)}`, "artifact:buildq")) throw new Error(`build-run get ${job} failed`);
+    if (await run(`build-run get ${q(job)} ${q(got)}`, "artifact:buildq"))
+      throw new Error(`build-run get ${job} failed`);
     if (c.artifact.kind === "image") {
       const iid = existsSync(join(got, "iid")) ? readFileSync(join(got, "iid"), "utf8").trim() : "";
       if (!/^sha256:[0-9a-f]{64}$/.test(iid) || !existsSync(join(got, "image.tar.zst")))
@@ -416,13 +417,13 @@ async function buildArtifact(
   if (a.kind === "image") {
     const label = "org.opencontainers.image.revision";
     const tag = `${a.name}:${commit}`;
-    let image = sh(
+    const [cachedImage, revision] = sh(
       `docker image inspect --format '{{.Id}} {{index .Config.Labels "${label}"}}' ${q(tag)} 2>/dev/null`,
-    ).out;
-    if (image.split(" ")[1] === commit) image = image.split(" ")[0] as string;
-    else if (a.buildq && (image = (await buildqArtifact(c, commit, vars, "")) ?? "")) {
-      // built on the build queue and loaded (id checked)
-    } else {
+    ).out.split(" ");
+    const reused = revision === commit;
+    let image = reused ? (cachedImage ?? "") : "";
+    if (!reused && a.buildq) image = (await buildqArtifact(c, commit, vars, "")) ?? "";
+    if (!reused && !image) {
       if (a.platform) {
         const daemon = sh("docker info --format '{{.OSType}}/{{.Architecture}}'")
           .out.replace("x86_64", "amd64")

@@ -375,7 +375,32 @@ export interface AutopilotConfig {
    */
   /** `imageDirs`: repo-relative folder prefixes under which a BOXED blog run's image brief may name its post and web
    * folders; the runner makes those images after the session (`blog.md` rule 10). None = no generated images there. */
-  blog?: { imageCommand?: string; imageDirs?: string[] };
+  blog?: {
+    imageCommand?: string;
+    imageDirs?: string[];
+    /** Posts per ISO week (`blog.md` rule 3); set = `blog` and `keywords` jobs get the zero-token week precheck. */
+    weekly?: BlogWeekly;
+  };
+}
+
+/** The weekly numbers of a product's blog (UTC ISO weeks), counted on the live site only (`blog-week.ts`). */
+export interface BlogWeekly {
+  /** New posts every week, the floor (default 1). */
+  new?: number;
+  /** More new posts, written only when a keyword passes every rule (default 0). */
+  extra?: number;
+  /** Refreshed posts a week, after the floor is met (default 0). */
+  refresh?: number;
+  /** Highest keyword difficulty (0-100) of a new post. */
+  maxDifficulty: number;
+  /** URL path prefixes of the posts in the site's primary language (default `["/blog/"]`; a translation is no new post). */
+  paths?: string[];
+  /** Canonical origin (default `growth.site`, else `https://<manifest domain>`). */
+  site?: string;
+  /** Sitemap path or URL (default `/sitemap.xml`; an index is followed). */
+  sitemap?: string;
+  /** Absolute host folder with one `<post>/images.json` per post, for a blog kept in a database (default: only the repo). */
+  imagesDir?: string;
 }
 
 export interface TriggerConfig {

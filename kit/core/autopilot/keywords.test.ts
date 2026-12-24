@@ -60,7 +60,8 @@ test("keywords job: weekly on Sunday, merges its data, never deploys; prompt und
   expect(prompt.length).toBeLessThan(6 * 1024);
   for (const part of [
     "docs/seo/keywords.json",
-    "refresh first",
+    "New items first",
+    "below_threshold",
     "position 8-30",
     "Cannibalisation (blocking)",
     "Honesty (blocking)",
@@ -126,13 +127,13 @@ test("queue check: a valid file passes; schema problems and duplicates are named
   expect(twice.join()).toContain("already has open refresh item r1");
 });
 
-test("blog side: refresh first, then priority; use marks the item with run and date", () => {
+test("blog side: new first by evidence, then refresh by priority; use marks the item with run and date", () => {
   const q = queue([
     item({ id: "n-high", keyword: "n1", priority: 95 }),
     item({ id: "r-low", keyword: "r1", action: "refresh", target_url: "/blog/r1", priority: 10 }),
     item({ id: "r-high", keyword: "r2", action: "refresh", target_url: "/blog/r2", priority: 70 }),
   ]);
-  expect(nextItems(q).map((i) => i.id)).toEqual(["r-high", "r-low", "n-high"]);
+  expect(nextItems(q).map((i) => i.id)).toEqual(["n-high", "r-high", "r-low"]);
   const after = useItem(q, "r-high", "run-7", new Date(NOW));
   expect(after.items.find((i) => i.id === "r-high")).toMatchObject({
     status: "used",

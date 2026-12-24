@@ -2,7 +2,9 @@
 /**
  * The keyword queue of the `keywords` and `blog` jobs (standard `growth.md` rule 17, prompt `keywords.md`).
  *
- *   bun kit/core/autopilot/scripts/keywords.ts check  [--file docs/seo/keywords.json]   schema + duplicates; exit 1 on a problem
+ *   bun kit/core/autopilot/scripts/keywords.ts check  [--file docs/seo/keywords.json] [--need 2]   schema + duplicates, and
+ *                                                       with `blog.weekly` the keyword rule of new items; exit 1 on a problem
+ *                                                       (`--need N`: also when fewer than N new items can be written)
  *   bun kit/core/autopilot/scripts/keywords.ts status [--file ...]                      counts: todo refresh/new, stale, used;
  *                                                       `next_tool`: the free tool candidate to build next (`tools`)
  *   bun kit/core/autopilot/scripts/keywords.ts next   [--file ...] [--n 1]              the todo items the blog job takes next
@@ -18,11 +20,13 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { loadSettings } from "../src/config.ts";
 import {
   addSpend,
   DATA_OPS,
   type DataOp,
   keywordData,
+  newItems,
   nextItems,
   nextTool,
   QUEUE_FILE,
@@ -71,10 +75,28 @@ const usage = () => {
 const root = repoRoot();
 const file = resolve(root, flag("file") ?? QUEUE_FILE);
 const product = productId(root);
+/** The product's difficulty cap for new posts, or undefined without `autopilot.blog.weekly`. */
+const cap = async (): Promise<number | undefined> =>
+  existsSync(join(root, "kit.config.ts")) ? (await loadSettings(root)).blogWeekly?.maxDifficulty : undefined;
 
 if (cmd === "check") {
+  const need = Number(flag("need", "0")) || 0;
   const { queue, errors } = readQueue(file);
-  print({ file, ok: !errors.length, items: queue?.items.length ?? 0, errors: errors.slice(0, 50) });
+  const max = await cap();
+  const open = queue && max !== undefined ? newItems(queue, max) : null;
+  if (open) {
+    for (const r of open.refused)
+      errors.push(`${r.id}: ${r.why} (skip it, or \`below_threshold\` when nothing passes)`);
+    const usable = open.passing.length + open.below.length;
+    if (usable < need) errors.push(`${usable} new item(s) can be written, needs ${need}`);
+  }
+  print({
+    file,
+    ok: !errors.length,
+    items: queue?.items.length ?? 0,
+    ...(open ? { max_difficulty: max, new_passing: open.passing.length, new_below_threshold: open.below.length } : {}),
+    errors: errors.slice(0, 50),
+  });
   process.exit(errors.length ? 1 : 0);
 } else if (cmd === "status") {
   const { queue, errors } = readQueue(file);
@@ -90,7 +112,7 @@ if (cmd === "check") {
     print({ file, ok: false, errors: errors.slice(0, 20) });
     process.exit(1);
   }
-  print(nextItems(queue).slice(0, n));
+  print(nextItems(queue, await cap()).slice(0, n));
 } else if (cmd === "use") {
   const by = flag("by");
   const id = args[0];

@@ -32,6 +32,7 @@ type Raw = {
     feedback?: { url?: string };
   };
   context?: { providers?: { id?: string }[] };
+  growth?: { site?: string };
 };
 
 /** Per-kind defaults: effort and limits follow the job; the model stays the agent host's default unless set. */
@@ -152,6 +153,50 @@ function signalGate(job: Job, raw: JobConfig | JobKind, repoDir: string): Job {
   // pinned run: the file is looked up in the pinned revision (the pipeline maps the command there too)
   if (own || job.precheck !== null || !file || !existsSync(resolve(repoDir, kitPath(file)))) return job;
   return { ...job, precheck: `bun ${file}` };
+}
+
+/** `blog.weekly` set: `blog` and `keywords` jobs without a precheck of their own ask `blog-week.ts` first. */
+const WEEK_PRECHECK = "kit/core/autopilot/src/blog-week.ts";
+
+function weekGate(job: Job, raw: JobConfig | JobKind, repoDir: string): Job {
+  const own = typeof raw === "object" && "precheck" in raw;
+  if (own || (job.kind !== "blog" && job.kind !== "keywords") || !existsSync(resolve(repoDir, kitPath(WEEK_PRECHECK))))
+    return job;
+  return { ...job, precheck: `bun ${WEEK_PRECHECK} ${job.kind}` };
+}
+
+/** `autopilot.blog.weekly`, checked and with its defaults; a malformed value is a config error. */
+export function blogWeekly(raw: Raw, repoDir: string): Settings["blogWeekly"] {
+  const w = raw.autopilot?.blog?.weekly;
+  if (!w) return null;
+  const bad = (what: string): never => {
+    throw new Error(`autopilot blog.weekly: ${what}`);
+  };
+  const count = (v: number | undefined, d: number, name: string) =>
+    v === undefined ? d : Number.isInteger(v) && v >= 0 && v <= 7 ? v : bad(`${name} is a whole number 0-7`);
+  if (!(typeof w.maxDifficulty === "number" && w.maxDifficulty >= 0 && w.maxDifficulty <= 100))
+    bad("maxDifficulty is a number 0-100");
+  let site = w.site ?? raw.growth?.site ?? "";
+  if (!site) {
+    try {
+      const m = JSON.parse(readFileSync(join(repoDir, ".kit", "manifest.json"), "utf8"));
+      if (m.product?.domain) site = `https://${m.product.domain}`;
+    } catch {}
+  }
+  if (!/^https?:\/\/[^/\s]+\/?$/.test(site)) bad("site must be an origin such as https://example.com");
+  const paths = w.paths ?? ["/blog/"];
+  if (!paths.length || !paths.every((p) => /^\/\S*\/$/.test(p))) bad("paths are URL path prefixes such as /blog/");
+  site = site.replace(/\/$/, "");
+  return {
+    new: count(w.new, 1, "new"),
+    extra: count(w.extra, 0, "extra"),
+    refresh: count(w.refresh, 0, "refresh"),
+    maxDifficulty: w.maxDifficulty,
+    paths,
+    site,
+    sitemap: new URL(w.sitemap ?? "/sitemap.xml", `${site}/`).href,
+    imagesDir: w.imagesDir ?? "",
+  };
 }
 
 /** Id of the built-in support intake job (added to a product that reads user feedback, `support.md` rule 3). */
@@ -428,7 +473,11 @@ export function resolveSettings(
   const product = productId(repoDir, a.product);
   if (!ID.test(product)) throw new Error(`autopilot: product id must match [a-z0-9-]: ${product}`);
   const toolsets = a.agent?.toolsets ?? LEAN_TOOLSETS;
-  const jobs = (a.jobs ?? []).map((j) => signalGate(spreadDefault(resolveJob(j, toolsets), j, product), j, repoDir));
+  const weekly = blogWeekly(raw, repoDir);
+  const jobs = (a.jobs ?? []).map((j) => {
+    const job = signalGate(spreadDefault(resolveJob(j, toolsets), j, product), j, repoDir);
+    return weekly ? weekGate(job, j, repoDir) : job;
+  });
   const stateDir = resolve(
     a.stateDir ?? env.KIT_AUTOPILOT_STATE ?? join(homedir(), ".local", "state", "kit-autopilot"),
   );
@@ -541,6 +590,7 @@ export function resolveSettings(
     blogImageCommand: blogImageCommand(a.blog?.imageCommand, env),
     blogImageDirs: (a.blog?.imageDirs ?? []).filter((d) => typeof d === "string" && d.trim()).map((d) => d.trim()),
     blogImageBinds: hostSetting("KIT_BLOG_IMAGE_BINDS", env) ?? "",
+    blogWeekly: weekly,
     security: {
       canaryFiles: [
         ...(a.security?.canaryFiles ?? []),
