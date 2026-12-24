@@ -173,6 +173,14 @@ export const NOISE_LINE =
   "- third-party noise (not thrown by product code: a known scanner/extension/webview signature such as `Object Not Found Matching Id:N, MethodName:...` from Outlook/Defender SafeLinks, the only in-app frames are the Watch SDK's own global handlers, and the session shows no human: 0 clicks/inputs/scrolls, entry from an email link, gone within seconds): close it via `resolve` with note `third-party noise: <signature>; evidence: <UA, replay counts, entry URL>`; when the Kit watch SDK default ignore list (`kit/core/watch/js/src/core/client.ts` DEFAULT_IGNORE) does not drop it yet, name the Kit change in the report (never edit kit/core in the product). Never for a message our own code can throw";
 
 /**
+ * A browser request that got no answer. Runs read the app's own filter, called the issue "a client network error" and
+ * left it open, run after run until the age limit, while the filter never matched the message the issue shows. Every
+ * bugfix run gets this line, also under a product's own bugfix prompt.
+ */
+export const NETWORK_LINE =
+  "- a browser request without an answer (`Failed to fetch`, `Load failed`, `NetworkError ...`): never end on \"client network, left open\". First feed the issue's exact message to the app's own network-error filter in a test (one that expects `Load failed` misses `Load failed (api.example.com)`) and compare the error's time with the replay's end (page left within ~2 s = a cancelled request the filter should have dropped): a filter that misses is the bug, fix it. The filter holds, other calls to that host in the session were answered and `## Correlated errors` shows no server error: close it via `resolve` with note `client connection drop: <evidence>`. Several users or a server error at the same moment = an outage, never closed this way";
+
+/**
  * A sandboxed bug run cannot read Watch or the logs, and once ended "no fix" after guessing from the code that an
  * earlier commit already covered a regressed page error. Its issue section carries the failing request and the
  * correlated errors (Watch agent bundle): it reproduces on those, or names the commit. Every bugfix run gets this line,
@@ -215,6 +223,7 @@ export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
       p.issue ? `- claimed for you: ${p.issue.id} ${p.issue.title.replace(/\s+/g, " ")}`.trimEnd() : "",
       job.kind === "bugfix" || p.issuesGiven ? RESOLVE_LINE : "",
       job.kind === "bugfix" ? NOISE_LINE : "",
+      job.kind === "bugfix" ? NETWORK_LINE : "",
       job.kind === "bugfix" ? REPRO_LINE : "",
       job.kind === "bugfix" ? HARD_REPRO_LINE : "",
       p.issueWithheld ? ISSUE_WITHHELD_LINE : "",

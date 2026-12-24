@@ -195,6 +195,8 @@ test("server: a page visit with ?kt= restores missing cookies and redirects to t
   const junk = carryResponse(new Request("https://demo.example/a?kt=%3Cx%3E&b=1"), { ownDomain: "demo.example" });
   expect(junk?.headers.get("location")).toBe("/a?b=1");
   expect(junk?.headers.getSetCookie()).toEqual([]);
+  const root = new Request("https://demo.example///?kt=&lang=en");
+  expect(carryResponse(root, { ownDomain: "demo.example" })?.headers.get("location")).toBe("/?lang=en");
   // no kt, or a POST: not this route
   expect(carryResponse(new Request("https://demo.example/account"), { ownDomain: "demo.example" })).toBeNull();
   expect(carryResponse(new Request(url, { method: "POST" }), { ownDomain: "demo.example" })).toBeNull();

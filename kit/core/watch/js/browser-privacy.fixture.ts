@@ -1,14 +1,16 @@
 /**
  * Runs the browser SDK through the kit entry in a fake page (one scenario per process, so the SDK's module-level DOM
  * check sees the fake window) and prints what it stored and sent. Used by `browser-privacy.test.ts`.
- * Scenario (env `SCENARIO`): `plain`, `gpc`, `gpc-prior-optin`, `dnt`, `stored-optout`, `optout-at-runtime`.
+ * Scenario (env `SCENARIO`): `plain`, `gpc`, `gpc-prior-optin`, `dnt`, `stored-optout`, `optout-at-runtime`, `failed-fetch`.
  */
 export {};
 
 const scenario = process.env.SCENARIO ?? "plain";
 const storageWrites: string[] = [];
 const cookieWrites: string[] = [];
-const sent: { type: string; name?: string; distinct_id?: unknown }[] = [];
+type SentItem = { type: string; name?: string; distinct_id?: unknown; exception?: { values: { value: string }[] } };
+const sent: (Omit<SentItem, "exception"> & { value?: string })[] = [];
+const beforeSend: string[] = [];
 
 function fakeStorage(label: string, initial: Record<string, string> = {}): Storage {
   const data = new Map(Object.entries(initial));
@@ -86,11 +88,17 @@ g.innerHeight = 768;
 g.screen = { width: 1024, height: 768 };
 g.addEventListener = listeners.addEventListener.bind(listeners);
 g.removeEventListener = listeners.removeEventListener.bind(listeners);
-g.fetch = async (_url: string, init?: { body?: unknown }) => {
+g.fetch = async (url: string, init?: { body?: unknown }) => {
+  if (url.startsWith("https://api.")) throw new TypeError("Load failed");
   try {
     const body = typeof init?.body === "string" ? init.body : new TextDecoder().decode(init?.body as Uint8Array);
-    for (const it of (JSON.parse(body) as { items: { type: string; name?: string; distinct_id?: unknown }[] }).items)
-      sent.push({ type: it.type, name: it.name, distinct_id: it.distinct_id });
+    for (const it of (JSON.parse(body) as { items: SentItem[] }).items)
+      sent.push({
+        type: it.type,
+        name: it.name,
+        distinct_id: it.distinct_id,
+        value: it.exception?.values.at(-1)?.value,
+      });
   } catch {
     // gzip or another body: not needed here (CompressionStream is removed below)
   }
@@ -108,14 +116,27 @@ kit.initKit({
   environment: "production",
   productionOrigins: [pageOrigin],
   replay: { profile: "open" },
-  sdk: { webVitals: false, heatmaps: false, autocapture: false },
+  sdk: {
+    webVitals: false,
+    heatmaps: false,
+    autocapture: false,
+    beforeSend: (event) => {
+      beforeSend.push(event.exception?.values.at(-1)?.value ?? "");
+      return event;
+    },
+  },
 });
 const idBefore = watch.get_distinct_id();
 if (scenario === "optout-at-runtime" || scenario === "gpc-then-optout") kit.setTrackingAllowed(false);
 const idChanged = watch.get_distinct_id() !== idBefore;
 const before = { storage: storageWrites.length, cookies: cookieWrites.length };
 kit.track("export_finished", { format: "pdf" });
-kit.captureHandled(new Error("boom"), { where: "fixture" });
+let thrown: string | undefined;
+if (scenario === "failed-fetch") {
+  const error = await fetch("https://api.kitdemo.test/rpc/start").catch((e: unknown) => e);
+  thrown = (error as Error).message;
+  kit.captureHandled(error, { where: "fixture" });
+} else kit.captureHandled(new Error("boom"), { where: "fixture" });
 await Bun.sleep(30);
 await watch.flush(500);
 const w = watch as unknown as { replay?: unknown };
@@ -125,6 +146,8 @@ console.log(
     cookieWrites,
     afterStart: { storage: storageWrites.slice(before.storage), cookies: cookieWrites.slice(before.cookies) },
     sent,
+    beforeSend,
+    thrown,
     replayStarted: w.replay !== undefined,
     idChanged,
     allowed: kit.isTrackingAllowed(),

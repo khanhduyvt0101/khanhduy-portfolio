@@ -3,6 +3,7 @@
 // instrument/globalError.ts, globalUnhandledRejection.ts, console.ts, fetch.ts, browser-utils xhr/history/dom.ts,
 // htmlTreeAsString.ts. Every hook chains the previous one and swallows its own failures.
 import type { Breadcrumb, Level } from "../core/client.js"
+import { noteFetchHost } from "../core/event.js"
 import { scrubUrl, type Dict } from "../core/util.js"
 
 type W = Window & typeof globalThis & Dict
@@ -87,7 +88,7 @@ export function fetchCrumbs(add: (b: Breadcrumb) => void, skip: (url: string) =>
           add({ category: "fetch", type: "http", level: "error", data: { method, url: scrubUrl(url), duration_ms: Date.now() - start } })
           if (err instanceof TypeError && NET_ERR.test(err.message)) {
             if (!err.stack || !/\n/.test(err.stack)) err.stack = virtual.stack
-            try { err.message = `${err.message} (${new URL(url, w.location.href).host})` } catch { /* */ }
+            noteFetchHost(err, new URL(url, w.location.href).host)
           }
         })
         throw err

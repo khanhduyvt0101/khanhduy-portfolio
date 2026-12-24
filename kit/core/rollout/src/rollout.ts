@@ -255,6 +255,17 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
   log(`> ${name}: upload version`);
   const next = await driver.upload();
   const reached: number[] = [];
+  if (bridge !== undefined) {
+    if (bridge === previous || bridge === next)
+      return { outcome: "failed", reached, detail: "bridge must be a distinct version" };
+    // Nothing has moved; a failed reread must not roll another deployment back to the stale incumbent.
+    try {
+      if ((await driver.current()) !== previous)
+        return { outcome: "failed", reached, detail: "live version changed during preparation" };
+    } catch (error) {
+      return { outcome: "failed", reached, detail: `could not recheck the live version: ${String(error)}` };
+    }
+  }
   // Every traffic move goes through `move`: a stop waits for the one in flight, and no move starts after a stop.
   let inflight: Promise<unknown> = Promise.resolve();
   let stopping: string | undefined;
@@ -294,10 +305,6 @@ async function rolloutOnce(options: RolloutOptions, clock: { started?: number })
   });
   try {
     if (options.compatiblePrevious && bridge !== undefined) {
-      if (bridge === previous || bridge === next)
-        return { outcome: "failed", reached, detail: "bridge must be a distinct version" };
-      if ((await driver.current()) !== previous)
-        return { outcome: "failed", reached, detail: "live version changed during preparation" };
       log(`> ${name}: warm immutable assets on incumbent bridge ${bridge}`);
       const bridged = refusal(await move([{ id: bridge, percentage: 100 }], `asset bridge ${release}`));
       if (bridged !== undefined) return back(`asset bridge deployment refused${bridged}`);

@@ -109,11 +109,13 @@ function removeEarly() {
  */
 export function mountSupportChatLazy(options: MountOptions): {
   controller: Promise<SupportChatController | null>;
+  refresh(): Promise<void>;
   cancel(): void;
 } {
   let gone = false;
   let mounted: SupportChatController | null = null;
   let started = false;
+  let prereadValid = true;
   let resolve!: (c: SupportChatController | null) => void;
   const controller = new Promise<SupportChatController | null>((r) => {
     resolve = r;
@@ -130,7 +132,9 @@ export function mountSupportChatLazy(options: MountOptions): {
           if (!gone) removeEarly();
           return resolve(null);
         }
-        mounted = sdk.init(sdk.preread ? { ...options, preread: sdk.preread } : options);
+        const { preread: initialRead, ...mountOptions } = options;
+        const preread = prereadValid ? (sdk.preread ?? initialRead) : undefined;
+        mounted = sdk.init(preread ? { ...mountOptions, preread } : mountOptions);
         resolve(mounted);
       },
       (error: unknown) => {
@@ -150,6 +154,11 @@ export function mountSupportChatLazy(options: MountOptions): {
   if ((window as Window & { __kitSupportChatOpen?: boolean }).__kitSupportChatOpen) start();
   return {
     controller,
+    async refresh() {
+      // Discard the bootstrap response if the session changed while the hosted script was being loaded.
+      prereadValid = false;
+      await mounted?.refresh();
+    },
     cancel() {
       gone = true;
       stop();

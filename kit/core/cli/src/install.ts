@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { copyFile, hashFile, isEmptyDir, tryReadJson, writeJson, writeText } from "./fsx.ts";
 import { type Kit, layerTemplate, loadPack, type Pack, type PackShape, packLayers } from "./kitsource.ts";
 import { isLinked, packsDir, templatesDir } from "./lanes.ts";
@@ -58,7 +58,7 @@ export interface PackInstall {
   modulesAdded: string[];
 }
 
-/** Installs a pack template into its package directories plus the core modules it requires. */
+/** Installs a pack, or adds explicitly selected packages to an installed pack without reshaping existing packages. */
 export function installPack(
   kit: Kit,
   id: string,
@@ -69,8 +69,11 @@ export function installPack(
   only?: string[],
 ): PackInstall {
   const pack = loadPack(kit, id);
-  if (manifest.platforms[id])
-    throw new KitError(`platform "${id}" is already installed`, 1, { paths: manifest.platforms[id]?.paths });
+  const existing = manifest.platforms[id]?.paths;
+  if (existing && !only)
+    throw new KitError(`platform "${id}" is already installed; use --packages to add missing packages`, 1, {
+      paths: existing,
+    });
   const unknown = Object.keys(overrides).filter((key) => !pack.packages[key]);
   if (unknown.length)
     throw new KitError(`pack "${id}" has no package "${unknown[0]}"`, 1, { packages: Object.keys(pack.packages) });
@@ -90,10 +93,28 @@ export function installPack(
 
   const tokens = tokensFor(manifest.product);
   const keys = selectPackages(pack, only);
-  const paths: Record<string, string> = {};
+  const added: Record<string, string> = {};
   for (const [key, spec] of Object.entries(pack.packages))
-    if (keys.includes(key)) paths[key] = overrides[key] ?? spec.default;
-  const taken = Object.values(paths).filter((path) => !isEmptyDir(join(root, path)));
+    if (keys.includes(key) && !existing?.[key]) added[key] = overrides[key] ?? spec.default;
+  const paths = { ...existing, ...added };
+  if (existing) {
+    if (!Object.keys(added).length)
+      throw new KitError(`platform "${id}" already has the selected packages`, 1, { paths: existing });
+    for (const key of Object.keys(overrides))
+      if (!added[key]) throw new KitError(`--path ${key} can only set the path of a newly added package`, 1);
+    const newPaths = Object.values(added).map((path) => join(root, path));
+    const installedPaths = Object.values(manifest.platforms).flatMap(({ paths }) =>
+      Object.values(paths).map((path) => join(root, path)),
+    );
+    for (const [i, path] of newPaths.entries())
+      if (
+        [...installedPaths, ...newPaths.slice(0, i)].some(
+          (other) => path === other || path.startsWith(`${other}${sep}`) || other.startsWith(`${path}${sep}`),
+        )
+      )
+        throw new KitError(`new package path ${path} overlaps another package`, 1);
+  }
+  const taken = Object.values(added).filter((path) => !isEmptyDir(join(root, path)));
   if (taken.length)
     throw new KitError(`${taken.join(", ")} already exists; adopt it instead of installing over it`, 1, { taken }, [
       `kit adopt platform ${id} --json`,
@@ -104,7 +125,15 @@ export function installPack(
   // A package left out (`--packages`) may change the others: the pack's shape for it (`without`) lays its own files
   // in first, then copies, drops and edits template files (`changes.json`).
   const shapes = packShapes(kit, pack, paths);
-  for (const [key, path] of Object.entries(paths)) {
+  if (existing) {
+    const removed = packShapes(kit, pack, existing).filter(
+      (before) => !shapes.some((after) => before.dir === after.dir),
+    );
+    for (const key of Object.keys(existing))
+      if (removed.some((shape) => shape.changes[key] || existsSync(join(shape.dir, key))))
+        throw new KitError(`adding packages to "${id}" would change the installed package template for "${key}"`, 1);
+  }
+  for (const [key, path] of Object.entries(added)) {
     const own = shapes.flatMap((shape) =>
       existsSync(join(shape.dir, key))
         ? copyTemplate(join(shape.dir, key), join(root, path), tokens, dryRun).written

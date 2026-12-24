@@ -880,7 +880,9 @@ export function carryResponse(request: Request, opts: AttributionHandlerOptions)
   if (!url.searchParams.has(TOUCH_PARAM)) return null;
   const touches = touchesFromUrl(url);
   url.searchParams.delete(TOUCH_PARAM);
-  const headers = new Headers({ ...NO_STORE, location: `${url.pathname}${url.search}${url.hash}` });
+  // Keep the redirect origin-relative even when the path begins with repeated separators.
+  const path = url.pathname.replace(/^\/{2,}/, "/");
+  const headers = new Headers({ ...NO_STORE, location: `${path}${url.search}${url.hash}` });
   if (mayTrack(request, opts) && !BOT_UA.test(request.headers.get("user-agent") ?? "")) {
     const cookies = restoreTouchCookies(request.headers.get("cookie"), touches, {
       host: requestHost(request, url),

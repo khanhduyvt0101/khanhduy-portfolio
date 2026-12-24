@@ -50,7 +50,7 @@ import {
   retryBusy,
   runJob,
 } from "./src/pipeline.ts";
-import { buildPrompt, NOISE_LINE, REPRO_LINE, RESOLVE_LINE } from "./src/prompt.ts";
+import { buildPrompt, NETWORK_LINE, NOISE_LINE, REPRO_LINE, RESOLVE_LINE } from "./src/prompt.ts";
 import {
   classify,
   compose,
@@ -1986,6 +1986,8 @@ describe("pipeline", () => {
     expect(prompt).toContain(RESOLVE_LINE);
     // third-party noise (a SafeLinks link scanner) is closed via resolve, not left open as "no fix"
     expect(prompt).toContain(NOISE_LINE);
+    // a dropped browser request is checked against the app's own filter, then fixed or closed, never left open
+    expect(prompt).toContain(NETWORK_LINE);
     // "already fixed" only with a repro on the bundle's failing request or the fixing commit (a boxed run guessed)
     expect(prompt).toContain(REPRO_LINE);
     expect(REPRO_LINE).toContain("## Failing request");

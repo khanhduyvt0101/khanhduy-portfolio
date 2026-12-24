@@ -37,6 +37,22 @@ function one(err: Error, parser: StackParser): ExceptionValue {
 
 export type Built = { values: ExceptionValue[]; extra?: Dict; synthetic?: boolean }
 
+// Host of a fetch that got no response ("Load failed", "Failed to fetch"). Kept beside the error, never written into
+// its message: the page's own code (and its beforeSend / ignoreErrors) compares the browser's exact text.
+const fetchHosts = new WeakMap<object, string>()
+export const noteFetchHost = (err: object, host: string) => { fetchHosts.set(err, host) }
+
+/** Adds the host to the reported text of a failed fetch ("Load failed (api.example.com)"); the error itself stays as thrown. */
+export function nameFetchHost(err: unknown, values: ExceptionValue[] | undefined) {
+  let cur = err
+  for (let i = 0; i < 6 && isObj(cur); i++) {
+    const host = fetchHosts.get(cur)
+    const message = (cur as { message?: unknown }).message
+    if (host) for (const v of values ?? []) if (v.value === message) v.value = `${message} (${host})`
+    cur = (cur as { cause?: unknown }).cause
+  }
+}
+
 // Turn anything thrown into exception values. `syntheticStack` (an Error created at the capture call) gives
 // primitives and plain objects a stack.
 export function exceptionFrom(input: unknown, parser: StackParser, mechanism: Mechanism, syntheticStack?: Error): Built {

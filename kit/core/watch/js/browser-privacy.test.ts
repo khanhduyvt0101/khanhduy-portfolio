@@ -13,7 +13,9 @@ type Run = {
   storageWrites: string[];
   cookieWrites: string[];
   afterStart: { storage: string[]; cookies: string[] };
-  sent: { type: string; name?: string }[];
+  sent: { type: string; name?: string; value?: string }[];
+  beforeSend: string[];
+  thrown?: string;
   replayStarted: boolean;
   idChanged: boolean;
   allowed: boolean;
@@ -66,6 +68,15 @@ test("under GPC the opt-out switch writes nothing either", () => {
   const r = run("gpc-then-optout");
   expect(r.storageWrites).toEqual([]);
   expect(r.cookieWrites).toEqual([]);
+});
+
+// Apps tell a dropped connection from a bug by the browser's exact message (/^Load failed$/): the SDK once wrote the host
+// into the thrown error, so those filters never matched and every request cut by leaving the page became an issue.
+test("a failed fetch: the app and beforeSend see the browser's own message, the report names the host", () => {
+  const r = run("failed-fetch");
+  expect(r.thrown).toBe("Load failed");
+  expect(r.beforeSend).toEqual(["Load failed"]);
+  expect(r.sent.filter((s) => s.type === "error").map((s) => s.value)).toEqual(["Load failed (api.kitdemo.test)"]);
 });
 
 test("replay profiles: open is the default (sensitive fields only), mask-all masks everything, block markers survive", () => {

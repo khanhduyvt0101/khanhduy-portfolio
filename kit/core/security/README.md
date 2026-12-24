@@ -54,7 +54,8 @@ export function siteHeaders(nonce: string, deskUrl: string): Record<string, stri
 - Read a budget with `BUCKETS.costly.limit`.
 - Create one process-wide limiter with `memoryLimiter({ bucket: "write" })`.
 - Create all three with `const buckets = memoryLimiters({ maxKeys: 10000 })`.
-- Identify callers with `clientKey(request, "x-real-ip")`. Trust only a header the edge overwrites.
+- Identify callers with `clientKey(request, "x-real-ip")`. Trust only a header the edge overwrites. IPv6 is grouped
+  by /64; IPv4 and IPv4-mapped IPv6 are keyed by IPv4 address.
 - Admit a request with `await limit(buckets.costly, key, { required: true })`.
 
 Edge bindings are approximate per location. Memory counters are per process and evict old keys.
