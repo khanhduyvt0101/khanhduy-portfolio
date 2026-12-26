@@ -11,7 +11,7 @@ import { agedOpen, fileBreach } from "./src/issue-age.ts";
 import { Ledger } from "./src/ledger.ts";
 import { urgentIssueOf } from "./src/pipeline.ts";
 import { digest } from "./src/report.ts";
-import { agedIssues, applyCap, fromRealUser, type SignalReport } from "./src/signal.ts";
+import { agedIssues, applyCap, attempts, claimable, fromRealUser, type SignalReport } from "./src/signal.ts";
 import type { RunRecord } from "./src/types.ts";
 import { urgentPrecheck } from "./src/urgent-precheck.ts";
 
@@ -90,6 +90,56 @@ describe("real-signal gates", () => {
     expect(down.code).toBe(0);
     expect(applyCap(stateDir, "demo", [{ id: "DEMO-9", title: "", users: 1, state: null }]).open).toHaveLength(1);
     ledger.close();
+  });
+
+  test("an issue a run was given counts as an attempt; an open PR of an earlier run holds it (default precheck too)", async () => {
+    const stateDir = tmp("kit-claim-");
+    const ledger = Ledger.open(stateDir);
+    const pr = "https://git.example/acme/demo/pull/3";
+    const at = Date.now() - 3600_000;
+    ledger.upsertRun(rec({ inputs: ["DEMO-9", "DEMO-5"], pr_url: pr, outcome: "pr_open", started_at: at }));
+    // this PR fixes DEMO-6 only: DEMO-4 was read too, but the PR is not its
+    ledger.upsertRun(rec({ issues: ["DEMO-6"], inputs: ["DEMO-6", "DEMO-4"], pr_url: `${pr}1`, started_at: at }));
+    expect(["DEMO-9", "DEMO-6", "DEMO-4", "DEMO-1"].map((i) => attempts(stateDir, "demo", i, 0))).toEqual([1, 1, 1, 0]);
+    const split = await claimable(stateDir, "demo", ["DEMO-9", "DEMO-4", "DEMO-6", "DEMO-1"], async () => true);
+    expect([split.open, split.held.map((h) => h.id)]).toEqual([
+      ["DEMO-4", "DEMO-1"],
+      ["DEMO-9", "DEMO-6"],
+    ]);
+    const s = resolveSettings(
+      { autopilot: { product: "demo", stateDir, jobs: ["bugfix"] } },
+      tmp("kit-claimrepo-"),
+      {},
+    );
+    const watched = { ...s, watch: { ...s.watch, url: "http://watch.test", project: "demo" } };
+    const ask = (isOpen: boolean, reports: SignalReport[] = []) =>
+      bugfixPrecheck(
+        watched,
+        { WATCH_TOKEN: "t", FEEDBACK_APP_ID: "demo" },
+        {
+          fetcher: fakeWatch([], [[9, "boom", 1]]),
+          reports: async () => ({ reports, classify: () => null }),
+          isOpen: async () => isOpen,
+        },
+      );
+    const held = await ask(true);
+    expect([held.code, held.line]).toEqual([1, expect.stringContaining(`DEMO-9 waits on its open PR ${pr}`)]);
+    // a user's report behind it still gets its run
+    const report = { id: "report-aa", kind: "bug", status: "new", created_at: at };
+    expect((await ask(true, [report])).code).toBe(0);
+    expect((await ask(false)).line).toContain("KIT_INPUT_ISSUES: DEMO-9");
+    ledger.close();
+  });
+
+  test("a ledger of an older runner (no inputs column) still counts attempts", () => {
+    const stateDir = tmp("kit-oldledger-");
+    const db = new Database(join(stateDir, "ledger.db"));
+    db.exec(
+      "create table runs (run_id text, product text, started_at integer, sessions integer, issues text, pr_url text)",
+    );
+    db.exec(`insert into runs values ('A', 'demo', ${Date.now()}, 1, '["DEMO-9"]', null)`);
+    db.close();
+    expect(attempts(stateDir, "demo", "DEMO-9", 0)).toBe(1);
   });
 
   test("owed issues: a failed fix is urgent without a real user; an issue open > 2 h with nobody on it starts bugfix", async () => {
@@ -252,6 +302,51 @@ describe("real-signal gates", () => {
     expect(run?.action).toContain("DEMO-4");
     expect(fileBreach(ledger, s, { ...c, code: 0, issues: [] }, now)).toBeNull();
     ledger.close();
+  });
+
+  test("a booked check holds the daily handoff and scheduled bugfix only until its grace ends", async () => {
+    const repo = tmp("kit-age-wait-");
+    const s0 = resolveSettings({ autopilot: { product: "demo", stateDir: join(repo, "state") } }, repo, {});
+    const s = { ...s0, watch: { ...s0.watch, url: "http://watch.test", project: "demo" } };
+    const env = { WATCH_TOKEN: "t" };
+    const [now, hour] = [1_800_000_000_000, 3600_000];
+    const item = {
+      project: "demo",
+      short_id: "DEMO-4",
+      title: "x",
+      work_state: "blocked",
+      owner: "demo-bugfix@h",
+      open_for_s: 90000,
+    };
+    using db = new Database(":memory:");
+    db.run(
+      "create table issues (id integer, title text, status text, work_state text, work_owner text, work text, users_seen integer, opened_at integer, first_seen integer)",
+    );
+    db.run("create table errors (issue_id integer, distinct_id text, ts integer)");
+    db.run("create table events (distinct_id text, ts integer, non_user text)");
+    db.run("insert into errors values (4, 'user', ?)", [now - 6 * hour]);
+    db.run("insert into events values ('user', ?, null)", [now - 6 * hour]);
+    db.run("insert into issues values (4, 'x', 'unresolved', 'blocked', ?, ?, 1, 0, 0)", [
+      item.owner,
+      JSON.stringify({ updated_at: now - 5 * hour, eta: now + hour }),
+    ]);
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      if (url.includes("/v1/fixes")) return Response.json({ open_over_24h_issues: [item] });
+      return Response.json({ rows: db.query(JSON.parse(String(init?.body)).query).values() });
+    }) as typeof fetch;
+    for (const [at, expectCode] of [
+      [now, 0],
+      [now + 2 * hour, 0],
+      [now + 4 * hour, 1],
+    ] as const) {
+      expect((await agedOpen(s, env, fetcher, at)).code).toBe(expectCode);
+      expect((await bugfixPrecheck(s, env, { fetcher, now: at, reports: async () => null })).code).toBe(
+        expectCode === 0 ? 1 : 0,
+      );
+    }
+    const unavailable = (async (url: string, init?: RequestInit) =>
+      url.endsWith("/v1/sql") ? new Response(null, { status: 503 }) : fetcher(url, init)) as typeof fetch;
+    expect((await agedOpen(s, env, unavailable, now)).code).toBe(1);
   });
 
   test("a bugfix or feature job gets its real-signal precheck only when the vendored file exists", () => {

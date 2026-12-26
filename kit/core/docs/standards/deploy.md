@@ -23,6 +23,11 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
    build, upload and switch checks) and MUST NOT re-run merge tests or a device matrix. Live proof in rule 14
    is triggered by the release or cut-over, not a repeat of the merge suite. For mobile qualification before
    handoff, use the one-run default in `testing.md` rule 10, not a separate staging rehearsal.
+   No routine drill or rehearsal of a release, a rollout halt, a rollback or a cut-over: the gates before it and the
+   real release with its health check and rollback (rule 1) are the proof. Do one only for a named risk that neither
+   tests nor the real release can check. It then has an end time, it never holds a release, a rollout or a queue
+   (nothing stays at a partial rollout for it), and it is dropped when it cannot run by then. Backup restore checks
+   stay: they run on a copy and hold nothing.
    A release script runs `gate:deploy` alone, never `gate:full` before it (the deploy gate holds every full step and
    reuses its passes), and never inside the host's heavy slot (the gate offloads itself: on a host with a build queue
    its steps with declared `outputs` and the full steps it has not proven run in one job whose outputs come back
@@ -32,7 +37,8 @@ merge freeze, exit codes, idempotent steps): `release-contract.md`.
    running them again.
    Why: re-running tests at deploy repeats work the merge gate already proved and can double deploy time; the
    full+deploy pair ran the tests twice on a cache miss, and a wrapped gate queued minutes while holding the release
-   lock.
+   lock. A halt drill that waited for a store page kept an app update at a partial rollout for a week and blocked the
+   fix behind it.
    Check: `bun run kit gate deploy` after a green `gate:full` reports those steps as `hit`;
    `bun run kit gate deploy --plan --json` lists no deploy-only test step; `rg -n 'gate.?full' <release scripts>`
    is empty.

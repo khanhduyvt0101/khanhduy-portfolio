@@ -9,7 +9,8 @@ to take those fixes. Everything else in the report reaches the owner's digest fr
 the precheck; never act on it.
 
 1. Read the report. Work only on `[vuln patch ...]`, `[image fix ...]` and `[image rebuild ...]` lines (with the
-   package lines under them); ignore every other line (secrets, majors, minors without `patch minor`, host drift,
+   package lines under them; a package marked `held: major` belongs to another run: leave it and do not
+   name it); ignore every other line (secrets, majors, minors without `patch minor`, host drift,
    missing tools, image lines without `fix` or `rebuild`): no code,
    config, docs, history or key change for them, no rotation, no message.
 2. For each patch line, move that package to the fixed version (or a later one in the same major.minor) with the

@@ -1,4 +1,5 @@
 import { gateClass, kitCommandPath } from "../../gates/src/pin.ts";
+import { briefedReports, type GivenReport } from "./feedback-settle.ts";
 import { briefingText, trustedRun } from "./trust/briefing.ts";
 import { briefingIssueIds } from "./trust/issue-scope.ts";
 import type { Exec, Settings } from "./types.ts";
@@ -70,10 +71,14 @@ export async function kit(
   return { code: r.code === 0 ? 1 : r.code, status: "error", reason, data: {}, raw, noJson: true, exit: r.code };
 }
 
+/** Room for up to 7 kB of user reports (`context-feedback.ts`) next to the other sections. */
+const BRIEFING_CHARS = 16_000;
+
 /**
  * Deterministic briefing for the job (0 tokens to produce). A missing briefing never stops the run. `trust` = the
  * run's trust: a run of operator/internal trust gets outsiders' text (feedback, error titles) as counts only
- * (`trust/briefing.ts`, standard `security.md` rule 14). `ids`: the Watch issues it listed (rule 17).
+ * (`trust/briefing.ts`, standard `security.md` rule 14). `ids`: the Watch issues it listed, `reports`: the user reports
+ * it gave in full (rule 17; none for a trusted run: it never saw their text).
  */
 export async function briefingOf(
   s: Settings,
@@ -81,7 +86,7 @@ export async function briefingOf(
   cwd: string,
   job: string,
   trust?: string,
-): Promise<{ text: string; ids: string[] }> {
+): Promise<{ text: string; ids: string[]; reports: GivenReport[] }> {
   const r = await kit(s, exec, cwd, `context --job ${job}`, 120);
   // the reason is the CLI's output tail: never text for an operator/internal run
   if (r.code !== 0)
@@ -90,11 +95,15 @@ export async function briefingOf(
         ? `(briefing unavailable: exit ${r.code})`
         : `(briefing unavailable: ${r.reason || `exit ${r.code}`})`,
       ids: [],
+      reports: [],
     };
   const text = briefingText(r.data, trust);
   return {
-    text: text.length > 12_000 ? `${text.slice(0, 12_000)}\n(briefing cut at 12 kB)` : text,
+    text: text.length > BRIEFING_CHARS ? `${text.slice(0, BRIEFING_CHARS)}\n(briefing cut at 16 kB)` : text,
     ids: briefingIssueIds(r.data),
+    reports: trustedRun(trust)
+      ? []
+      : briefedReports(r.data).filter((x) => text.slice(0, BRIEFING_CHARS).includes(x.id)),
   };
 }
 

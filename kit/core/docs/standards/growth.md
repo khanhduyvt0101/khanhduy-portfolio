@@ -228,7 +228,8 @@ The kit ships no posting robot, no social client and no client for any data vend
     Google's mail: the web pack's deploy runs `kit/core/autopilot/scripts/site-health.ts` on the live site after
     the smoke test, and the daily search collector (`tracking.md` rule 12) runs it on a rotating sample plus
     Search Console's sitemap errors and URL Inspection, filing each kind of problem as one watch issue for the
-    bugfix job. Besides crawl problems it reports page quality and in-site navigation as advisory kinds (a WARN line,
+    bugfix job. A submitted sitemap on another host of the domain property that DNS no longer knows is only a log
+    line: when a subdomain is taken down, delete its sitemap in Search Console in the same step. Besides crawl problems it reports page quality and in-site navigation as advisory kinds (a WARN line,
     never a failed deploy, still an issue): `meta` (title at most 60 characters, description 50-155, unique titles),
     `headings` (one H1, no skipped level), `images` (alt on every image, width and height on content images),
     `lastmod`, `twin-canonical` and `client-nav` (a React Router page whose `.data` URL fails). After a fix ships, the agent resubmits the sitemap (`search.ts submit`) and, for a Page indexing

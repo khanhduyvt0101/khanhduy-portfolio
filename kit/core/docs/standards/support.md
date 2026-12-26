@@ -37,6 +37,7 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
    not a bug within a day; its zero-token precheck closes our own test reports and unsolicited sales mail first.
    The bug job owns bugs only; a question it looked at stays `triaged` for the support job. A real user's report
    open longer than 48 h is a line in the owner's daily digest.
+   A user's mail on a closed report opens it again as `new`: it is a new turn, not history.
    Why: items left untriaged rot; separate copies of one bug are fixed twice or not at all. Questions and sales
    mail sat open for days because only bugs and features had a job.
 
@@ -196,7 +197,9 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
     idea decided: build, plan or decline), `in_progress` 12 h. At 75 % of a budget kit-sla wakes the product's job
     that owns the status (`new`/`needs_info`: support, or for an internal report its bug/idea job; triaged bug:
     bugfix, triaged idea: feature); past it, the
-    escalation ladder. Copies of one report (a product's own notification mail routed back to its support mailbox,
+    escalation ladder. A woken bugfix or feature run gets the reports it owns in full, with what the reporter's app
+    did before, from the built-in `feedback` briefing section, and settles them in `result.json` `feedback`
+    (`security.md` rule 17); a product adds no `context.providers` command for them. Copies of one report (a product's own notification mail routed back to its support mailbox,
     the same text twice) and sales mail close by themselves in the support precheck.
     Why: reports sat 4 days in `needs_info`, `new` and `triaged` with nobody waking the job that owned them; an
     empty report with a silent voice note waited for an answer that could never come.

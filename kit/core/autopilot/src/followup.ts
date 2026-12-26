@@ -507,6 +507,12 @@ export async function prOf(
   return r?.code === 0 && pr?.state ? { state: pr.state, mergeCommit: pr.mergeCommit ?? null } : null;
 }
 
+/** Whether the forge says a PR is still open (false when it cannot tell). */
+export const prIsOpen =
+  (s: Settings, exec: Exec) =>
+  async (url: string): Promise<boolean> =>
+    (await prOf(s, exec, url))?.state === "open";
+
 /**
  * Commits this product released since `sinceMs`, from its `released` runs in the ledger: the commit the run event
  * carried, else a sha its summary names (`released R231 at 13ff93c9d752`, recorded by a product release tool).

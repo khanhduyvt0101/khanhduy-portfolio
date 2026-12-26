@@ -8,8 +8,10 @@
  *                      also lowers the leases an item needs before its TTL: `agedRank`, `leasesNeeded`),
  *                      host leases (2 kept for urgent/support), one writing run per product, breakers, pause flags,
  *                      then starts the entry's bounded shim (same transient unit as the product's own scheduler job).
- * - `reap`             running items whose unit is gone are done, stale items expire, breakers are recomputed from the
- *                      ledger, `status.json` is written and per-product freshness check-ins go to Watch.
+ *                      While work is held for capacity it looks again every 2 s until the tick's budget ends.
+ * - `reap`             running items whose unit is gone are done (dispatch settles them sooner), stale items expire,
+ *                      breakers are recomputed from the ledger, `status.json` is written and per-product freshness
+ *                      check-ins go to Watch.
  *
  * Every tick checks in to its Watch monitor (`kit-lane-<lane>`, `kit-dispatch`, `kit-reaper`) and never fails the
  * scheduler job for one product's problem: a product's error is a status line, the next tick tries again.
@@ -17,7 +19,7 @@
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { hostSetting } from "../keywords.ts";
 import { writeAtomic } from "../util.ts";
@@ -32,9 +34,9 @@ import {
   hostHold,
   type Item,
   JOB_SPEC,
+  LANE_INTERVAL_MS,
   LANES,
   type Lane,
-  laneIntervalMs,
   laneJob,
   type Manifest,
   type Mode,
@@ -65,6 +67,8 @@ export type Deps = {
   /** One Watch batch of check-ins (fire and forget). */
   checkIn: (items: CheckIn[]) => Promise<boolean>;
   log: (line: string) => void;
+  /** Wait between two dispatch passes of one tick; without it a tick is one pass. */
+  sleep?: (ms: number) => Promise<void>;
   /** The `kit-ap-*` unit a lease holder's pid runs in (default: its cgroup, `unitOfPid`). */
   leaseUnit?: (pid: number) => string | null;
   /** Host scheduler file + Watch project per product, for the Hub's `autopilot.fleet` event (cli.ts fills it). */
@@ -74,25 +78,31 @@ export type Deps = {
 };
 export type CheckIn = { slug: string; ok: boolean; message: string; schedule: string; marginMin: number };
 
+/**
+ * Units of a `systemctl list-units --plain` answer that still run: every state but the two that say the unit ended, so
+ * a state this list does not know keeps its lease.
+ */
+export const activeUnits = (out: string): string[] =>
+  out
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter(([u, , active]) => u?.startsWith("kit-ap-") && active !== "inactive" && active !== "failed")
+    .map(([u]) => (u as string).replace(/\.service$/, ""));
+
 export function realDeps(env: Record<string, string | undefined> = process.env): Deps {
   return {
     now: () => Date.now(),
     env,
     units: () => {
-      const r = spawnSync(
-        "systemctl",
-        ["list-units", "kit-ap-*", "--state=active,activating,deactivating,reloading", "--no-legend", "--plain"],
-        { encoding: "utf8", timeout: 20_000 },
-      );
+      const r = spawnSync("systemctl", ["list-units", "kit-ap-*", "--no-legend", "--plain"], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
       // an unanswered list is not "nothing runs": reap would settle live runs and dispatch would over-start (both
       // catch this and hold for the tick)
       if (r.error || r.status !== 0)
         throw new Error(`systemctl list-units failed: ${r.error?.message ?? `exit ${r.status}`}`);
-      return (r.stdout ?? "")
-        .split("\n")
-        .map((l) => l.trim().split(/\s+/)[0] ?? "")
-        .filter((u) => u.startsWith("kit-ap-"))
-        .map((u) => u.replace(/\.service$/, ""));
+      return activeUnits(r.stdout ?? "");
     },
     start: (shim) => {
       const r = spawnSync("bash", [shim], {
@@ -104,6 +114,7 @@ export function realDeps(env: Record<string, string | undefined> = process.env):
     },
     checkIn: (items) => sendCheckIns(items, env),
     log: (line) => console.log(line),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     event: (props, hash) => sendFleetEvent(props, hash, env),
   };
 }
@@ -311,7 +322,7 @@ function evalProduct(
   const last = db
     .query<{ at: number }, [string, string]>("select at from evals where lane = ? and product = ?")
     .get(lane, product);
-  const from = last ? Math.max(last.at, now - 24 * 3600_000) : now - laneIntervalMs(lane);
+  const from = last ? Math.max(last.at, now - 24 * 3600_000) : now - LANE_INTERVAL_MS;
   const mine = entries.filter((e) => e.lane === lane);
   const retries = lane === "care" || lane === "platform" ? dueRetries(stateDir, product, now) : [];
   for (const e of mine) {
@@ -454,158 +465,66 @@ export function leasesNeeded(
   return agedRank(it, now) <= 2 ? Math.max(1, reserved) : reserved + 1;
 }
 
+/** Pause between two passes of one tick: most starts are prechecks that find nothing and end within about a second. */
+const PASS_GAP_MS = 2_000;
+
+/**
+ * One dispatcher at a time: an exclusive SQLite lock on `<state>/fleet/dispatch.lock`, null while another process holds
+ * it. The kernel drops it with the holder's process, so a killed tick never leaves a stale lock to judge.
+ */
+function dispatchLock(stateDir: string): (() => void) | null {
+  mkdirSync(fleetDir(stateDir), { recursive: true });
+  const db = new Database(join(fleetDir(stateDir), "dispatch.lock"), { create: true });
+  try {
+    db.exec("pragma busy_timeout = 0");
+    db.exec("begin exclusive");
+    return () => db.close();
+  } catch (e) {
+    db.close();
+    if ((e as { code?: string }).code === "SQLITE_BUSY") return null;
+    throw e;
+  }
+}
+
+/**
+ * One dispatcher tick. Each pass starts what the free leases admit. A start counts as a lease until its unit ends, and
+ * most units end within seconds with nothing to do, so one pass per tick left the slots idle until the next tick and
+ * low-rank work waited hours behind quick skips. So while items are held for capacity (leases, start cap, product
+ * busy) the tick looks again every `PASS_GAP_MS` until its budget ends. Every pass reads the control files, breakers,
+ * pause flags, units, leases and queue anew: the admission rules are those of a new tick.
+ *
+ * A start keeps its lease until its unit is known to have ended: the shim answers 0 only once systemd runs the unit
+ * (`Type=exec`), so a list read after that without the unit means it ended. A list that fails ends the tick with
+ * nothing more started. One dispatcher at a time: a second one (a hand start beside the scheduled tick) does nothing.
+ */
 export async function dispatch(
   stateDir: string,
   deps: Deps,
   o: { dryRun?: boolean; maxStarts?: number } = {},
 ): Promise<DispatchResult> {
+  if (o.dryRun) return dispatchTick(stateDir, deps, o);
+  const unlock = dispatchLock(stateDir);
+  if (!unlock) return { started: [], held: ["another dispatcher is running"], dropped: [], errors: [] };
+  try {
+    return await dispatchTick(stateDir, deps, o);
+  } finally {
+    unlock();
+  }
+}
+
+async function dispatchTick(
+  stateDir: string,
+  deps: Deps,
+  o: { dryRun?: boolean; maxStarts?: number },
+): Promise<DispatchResult> {
   const t0 = deps.now();
+  const deadline = t0 + JOB_SPEC["kit-dispatch"].budgetMs;
   const res: DispatchResult = { started: [], held: [], dropped: [], errors: [] };
   const db = openQueue(stateDir);
   try {
-    const control = readControl(stateDir);
-    if (!control.ok) {
-      // never drop work because a control file could not be read: hold everything until it can
-      res.errors.push(`fleet manifest/owners unreadable, holding the queue: ${control.why}`);
-      return res;
-    }
-    const { manifest, owners } = control;
-    const breakers = readBreakers(stateDir);
-    const cap = Math.max(1, Math.floor(Number(hostSetting("KIT_MAX_AGENT_RUNS", deps.env) ?? 6)) || 6);
-    const maxStarts = o.maxStarts ?? Math.max(1, Number(hostSetting("KIT_FLEET_MAX_STARTS", deps.env) ?? 6) || 6);
-    // leases kept for urgent/support work; a small host keeps fewer (a cap of 2 never holds bugfix forever)
-    const reserved = cap >= 4 ? 2 : cap >= 2 ? 1 : 0;
-    const units = new Set(deps.units());
-    // a run takes its lease only after its sync and precheck (up to ~3 min): recent starts whose unit is still active
-    // count as holding one. A unit that already ended holds nothing (a precheck skip ends in seconds; counting it for
-    // the whole 5 min let a burst of quick skips hold every lease and starve the queue). A unit whose runner already
-    // took its lease is counted by that lease only (it counted twice until its 5 min were over).
-    const held = liveLeases(stateDir, t0, deps.leaseUnit);
-    const inFlight = db
-      .query<{ unit: string | null }, [number]>(
-        "select unit from items where state = 'running' and started_at > ? and kind not in ('digest', 'search')",
-      )
-      .all(t0 - 5 * MIN)
-      .filter((r) => r.unit !== null && units.has(r.unit) && !held.units.has(r.unit)).length;
-    // runs started outside the dispatcher (urgent listener, review watchers, a person, the products' own scheduler
-    // jobs) hold a lease too before their runner writes one: the larger of the two views counts
-    const outside = externalRuns(stateDir, manifest, units, t0);
-    let leases = Math.min(cap, Math.max(held.n + inFlight, outside.agents));
-    const queued = db
-      .query<Item, [number]>("select * from items where state = 'queued' and not_before <= ? order by slot")
-      .all(t0);
-    // aged rank (agedRank), then the item's own priority, then the product that started least recently
-    const lastByProduct = new Map<string, number>();
-    for (const r of db
-      .query<{ product: string; at: number }, []>(
-        "select product, max(started_at) as at from items where started_at is not null group by product",
-      )
-      .all())
-      lastByProduct.set(r.product, r.at);
-    queued.sort(
-      (a, b) =>
-        agedRank(a, t0) - agedRank(b, t0) ||
-        a.priority - b.priority ||
-        (lastByProduct.get(a.product) ?? 0) - (lastByProduct.get(b.product) ?? 0) ||
-        a.slot - b.slot,
-    );
-    const writing = new Set<string>(outside.writing);
-    const end = (it: Item, state: Item["state"], reason: string) => {
-      if (!o.dryRun)
-        db.query("update items set state = ?, reason = ?, ended_at = ? where key = ?").run(state, reason, t0, it.key);
-      res.dropped.push(`${it.key} ${state}: ${reason}`);
-    };
-    for (const it of queued) {
-      if (deps.now() - t0 > JOB_SPEC["kit-dispatch"].budgetMs) break;
-      if (it.expires_at <= t0) {
-        const why = heldBy(stateDir, breakers, it, t0);
-        if (why) end(it, "dropped", `held past its TTL: ${why}`);
-        else end(it, "expired", "waited past its TTL");
-        continue;
-      }
-      const pm = manifest?.products[it.product];
-      const entry = pm?.entries.find((e) => e.job === it.job);
-      // claim-time checks: ownership, the entry still exists, pause flags, breakers
-      if (!pm || !entry) {
-        end(it, "dropped", "no longer in the manifest");
-        continue;
-      }
-      if (entry.paused) {
-        end(it, "dropped", "entry paused in the manifest");
-        continue;
-      }
-      if (modeOf(owners, it.product, it.lane, pm) !== "fleet") {
-        end(it, "dropped", "lane is no longer fleet-owned");
-        continue;
-      }
-      const flag = pausedFlag(stateDir, it.product, it.lane, it.job);
-      if (flag) {
-        res.held.push(`${it.key} paused (${flag})`);
-        continue;
-      }
-      const open = openBreakers(breakers, it.product, it.job, t0);
-      if (open.length) {
-        res.held.push(`${it.key} breaker ${open.map((b) => b.class).join(",")}`);
-        continue;
-      }
-      const unit = `kit-ap-${entry.id}`;
-      if (units.has(unit)) {
-        // the job is still running from an earlier slot: same as the scheduler shim (it would exit 0 at once)
-        end(it, "done", "already running");
-        continue;
-      }
-      if (res.started.length >= maxStarts) {
-        res.held.push(`${it.key} start cap`);
-        continue;
-      }
-      const light = LIGHT_KINDS.has(entry.kind);
-      if (!light) {
-        const free = cap - leases;
-        const need = leasesNeeded(it, t0, reserved);
-        if (free < need) {
-          res.held.push(`${it.key} leases ${leases}/${cap} (rank ${agedRank(it, t0)}, needs ${need} free)`);
-          continue;
-        }
-        if (WRITER_KINDS.has(entry.kind) && writing.has(it.product) && it.priority > 0) {
-          res.held.push(`${it.key} product busy`);
-          continue;
-        }
-      }
-      if (o.dryRun) {
-        // counted like a real start, so a dry run shows what one tick would really admit
-        res.started.push(`${it.key} (dry run)`);
-        if (!light) leases++;
-        if (WRITER_KINDS.has(entry.kind)) writing.add(it.product);
-        continue;
-      }
-      // claim: one dispatcher wins the item even if two ticks overlap
-      const claim = db
-        .query(
-          "update items set state = 'running', unit = ?, started_at = ?, attempt = attempt + 1 where key = ? and state = 'queued'",
-        )
-        .run(unit, deps.now(), it.key);
-      if (!claim.changes) continue;
-      const r = deps.start(entry.shim);
-      if (r.code !== 0) {
-        // a failed start is retried (3 attempts, 5 min apart) before the slot is given up
-        const again = it.attempt + 1 < 3;
-        db.query(
-          `update items set state = ?, outcome = 'start_failed', reason = ?, not_before = ?, unit = null,
-            started_at = null, ended_at = ? where key = ?`,
-        ).run(
-          again ? "queued" : "done",
-          `shim exit ${r.code}: ${r.out}`.slice(0, 300),
-          deps.now() + 5 * MIN,
-          again ? null : deps.now(),
-          it.key,
-        );
-        res.errors.push(`${it.key}: shim exit ${r.code}${again ? " (retried in 5 min)" : " (given up)"}`);
-        continue;
-      }
-      res.started.push(it.key);
-      units.add(unit);
-      if (!light) leases++; // counted pessimistically until the run's own lease shows up
-      if (WRITER_KINDS.has(entry.kind)) writing.add(it.product);
+    while (dispatchPass(db, stateDir, deps, o, deadline, res) > 0) {
+      if (o.dryRun || !deps.sleep || deps.now() + PASS_GAP_MS >= deadline) break;
+      await deps.sleep(PASS_GAP_MS);
     }
     return res;
   } catch (e) {
@@ -630,6 +549,171 @@ export async function dispatch(
         ])
         .catch(() => false);
   }
+}
+
+/** Admits what fits right now; returns how many items stay queued only because capacity is taken. */
+function dispatchPass(
+  db: Database,
+  stateDir: string,
+  deps: Deps,
+  o: { dryRun?: boolean; maxStarts?: number },
+  deadline: number,
+  res: DispatchResult,
+): number {
+  const t0 = deps.now();
+  const before = res.started.length;
+  let waiting = 0;
+  res.held = []; // what the last pass still holds
+  const control = readControl(stateDir);
+  if (!control.ok) {
+    // never drop work because a control file could not be read: hold everything until it can
+    res.errors.push(`fleet manifest/owners unreadable, holding the queue: ${control.why}`);
+    return 0;
+  }
+  const { manifest, owners } = control;
+  const breakers = readBreakers(stateDir);
+  const cap = Math.max(1, Math.floor(Number(hostSetting("KIT_MAX_AGENT_RUNS", deps.env) ?? 6)) || 6);
+  const maxStarts = o.maxStarts ?? Math.max(1, Number(hostSetting("KIT_FLEET_MAX_STARTS", deps.env) ?? 6) || 6);
+  // leases kept for urgent/support work; a small host keeps fewer (a cap of 2 never holds bugfix forever)
+  const reserved = cap >= 4 ? 2 : cap >= 2 ? 1 : 0;
+  const units = new Set(deps.units());
+  // runs that ended since the last look free their slot now and get a true end time (the reaper comes every 15 min)
+  if (!o.dryRun) settleEnded(db, stateDir, units, t0, 0);
+  // a run takes its lease only after its sync and precheck (up to ~3 min): recent starts whose unit is still active
+  // count as holding one. A unit that already ended holds nothing (a precheck skip ends in seconds; counting it for
+  // the whole 5 min let a burst of quick skips hold every lease and starve the queue). A unit whose runner already
+  // took its lease is counted by that lease only (it counted twice until its 5 min were over).
+  const held = liveLeases(stateDir, t0, deps.leaseUnit);
+  const inFlight = db
+    .query<{ unit: string | null }, [number]>(
+      "select unit from items where state = 'running' and started_at > ? and kind not in ('digest', 'search')",
+    )
+    .all(t0 - 5 * MIN)
+    .filter((r) => r.unit !== null && units.has(r.unit) && !held.units.has(r.unit)).length;
+  // runs started outside the dispatcher (urgent listener, review watchers, a person, the products' own scheduler
+  // jobs) hold a lease too before their runner writes one: the larger of the two views counts
+  const outside = externalRuns(stateDir, manifest, units, t0);
+  let leases = Math.min(cap, Math.max(held.n + inFlight, outside.agents));
+  const queued = db
+    .query<Item, [number]>("select * from items where state = 'queued' and not_before <= ? order by slot")
+    .all(t0);
+  // aged rank (agedRank), then the item's own priority, then the product that started least recently
+  const lastByProduct = new Map<string, number>();
+  for (const r of db
+    .query<{ product: string; at: number }, []>(
+      "select product, max(started_at) as at from items where started_at is not null group by product",
+    )
+    .all())
+    lastByProduct.set(r.product, r.at);
+  queued.sort(
+    (a, b) =>
+      agedRank(a, t0) - agedRank(b, t0) ||
+      a.priority - b.priority ||
+      (lastByProduct.get(a.product) ?? 0) - (lastByProduct.get(b.product) ?? 0) ||
+      a.slot - b.slot,
+  );
+  const writing = new Set<string>(outside.writing);
+  const end = (it: Item, state: Item["state"], reason: string) => {
+    if (!o.dryRun)
+      db.query("update items set state = ?, reason = ?, ended_at = ? where key = ?").run(state, reason, t0, it.key);
+    res.dropped.push(`${it.key} ${state}: ${reason}`);
+  };
+  for (const it of queued) {
+    if (deps.now() > deadline) break;
+    if (it.expires_at <= t0) {
+      const why = heldBy(stateDir, breakers, it, t0);
+      if (why) end(it, "dropped", `held past its TTL: ${why}`);
+      else end(it, "expired", "waited past its TTL");
+      continue;
+    }
+    const pm = manifest?.products[it.product];
+    const entry = pm?.entries.find((e) => e.job === it.job);
+    // claim-time checks: ownership, the entry still exists, pause flags, breakers
+    if (!pm || !entry) {
+      end(it, "dropped", "no longer in the manifest");
+      continue;
+    }
+    if (entry.paused) {
+      end(it, "dropped", "entry paused in the manifest");
+      continue;
+    }
+    if (modeOf(owners, it.product, it.lane, pm) !== "fleet") {
+      end(it, "dropped", "lane is no longer fleet-owned");
+      continue;
+    }
+    const flag = pausedFlag(stateDir, it.product, it.lane, it.job);
+    if (flag) {
+      res.held.push(`${it.key} paused (${flag})`);
+      continue;
+    }
+    const open = openBreakers(breakers, it.product, it.job, t0);
+    if (open.length) {
+      res.held.push(`${it.key} breaker ${open.map((b) => b.class).join(",")}`);
+      continue;
+    }
+    const unit = `kit-ap-${entry.id}`;
+    if (units.has(unit)) {
+      // the job is still running from an earlier slot: same as the scheduler shim (it would exit 0 at once)
+      end(it, "done", "already running");
+      continue;
+    }
+    if (res.started.length - before >= maxStarts) {
+      res.held.push(`${it.key} start cap`);
+      waiting++;
+      continue;
+    }
+    const light = LIGHT_KINDS.has(entry.kind);
+    if (!light) {
+      const free = cap - leases;
+      const need = leasesNeeded(it, t0, reserved);
+      if (free < need) {
+        res.held.push(`${it.key} leases ${leases}/${cap} (rank ${agedRank(it, t0)}, needs ${need} free)`);
+        waiting++;
+        continue;
+      }
+      if (WRITER_KINDS.has(entry.kind) && writing.has(it.product) && it.priority > 0) {
+        res.held.push(`${it.key} product busy`);
+        waiting++;
+        continue;
+      }
+    }
+    if (o.dryRun) {
+      // counted like a real start, so a dry run shows what one tick would really admit
+      res.started.push(`${it.key} (dry run)`);
+      if (!light) leases++;
+      if (WRITER_KINDS.has(entry.kind)) writing.add(it.product);
+      continue;
+    }
+    // claim: one dispatcher wins the item even if two ticks overlap
+    const claim = db
+      .query(
+        "update items set state = 'running', unit = ?, started_at = ?, attempt = attempt + 1 where key = ? and state = 'queued'",
+      )
+      .run(unit, deps.now(), it.key);
+    if (!claim.changes) continue;
+    const r = deps.start(entry.shim);
+    if (r.code !== 0) {
+      // a failed start is retried (3 attempts, 5 min apart) before the slot is given up
+      const again = it.attempt + 1 < 3;
+      db.query(
+        `update items set state = ?, outcome = 'start_failed', reason = ?, not_before = ?, unit = null,
+          started_at = null, ended_at = ? where key = ?`,
+      ).run(
+        again ? "queued" : "done",
+        `shim exit ${r.code}: ${r.out}`.slice(0, 300),
+        deps.now() + 5 * MIN,
+        again ? null : deps.now(),
+        it.key,
+      );
+      res.errors.push(`${it.key}: shim exit ${r.code}${again ? " (retried in 5 min)" : " (given up)"}`);
+      continue;
+    }
+    res.started.push(it.key);
+    units.add(unit);
+    if (!light) leases++; // counted pessimistically until the run's own lease shows up
+    if (WRITER_KINDS.has(entry.kind)) writing.add(it.product);
+  }
+  return waiting;
 }
 
 /** Pid in a `<pid> ...` file, when that process is alive. */
@@ -792,6 +876,24 @@ export function computeBreakers(
   return out;
 }
 
+/** Running items whose unit is gone become done, with the runner's outcome and end time when it left them. */
+function settleEnded(db: Database, stateDir: string, units: Set<string>, now: number, graceMs: number): string[] {
+  const ended: string[] = [];
+  for (const it of db.query<Item, []>("select * from items where state = 'running'").all()) {
+    const started = it.started_at ?? 0;
+    if ((it.unit && units.has(it.unit)) || started > now - graceMs) continue;
+    // a result older than this start belongs to the job's previous run
+    const read = readLast(stateDir, it.product, it.job);
+    const last = read && read.at >= started ? read : null;
+    const r = db
+      .query("update items set state = 'done', outcome = ?, ended_at = ? where key = ? and state = 'running'")
+      .run(last?.outcome ?? "ended", last ? Math.min(Math.round(last.at), now) : now, it.key);
+    // the dispatcher and the reaper both settle: only the one that did reports it
+    if (r.changes) ended.push(`${it.key} ${last?.outcome ?? "ended"}`);
+  }
+  return ended;
+}
+
 export type ReapResult = { ended: string[]; expired: string[]; breakers: string[]; fresh: Record<string, string> };
 
 export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
@@ -802,15 +904,8 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
   const checks: CheckIn[] = [];
   try {
     const units = new Set(deps.units());
-    for (const it of db.query<Item, []>("select * from items where state = 'running'").all()) {
-      if (it.unit && units.has(it.unit)) continue;
-      // grace: a unit started this minute may not be listed yet
-      if ((it.started_at ?? 0) > t0 - 2 * MIN) continue;
-      const last = readLast(stateDir, it.product, it.job);
-      const outcome = last && last.at >= (it.started_at ?? 0) - MIN ? last.outcome : "ended";
-      db.query("update items set state = 'done', outcome = ?, ended_at = ? where key = ?").run(outcome, t0, it.key);
-      res.ended.push(`${it.key} ${outcome}`);
-    }
+    // grace: a unit started this minute may not be listed yet
+    res.ended = settleEnded(db, stateDir, units, t0, 2 * MIN);
     const stale = db.query<Item, [number]>("select * from items where state = 'queued' and expires_at <= ?").all(t0);
     const before = readBreakers(stateDir);
     for (const it of stale) {
@@ -851,7 +946,7 @@ export async function reap(stateDir: string, deps: Deps): Promise<ReapResult> {
             "select at, ok, note from evals where lane = ? and product = ?",
           )
           .get(l, product);
-        const limit = Math.max(30 * MIN, laneIntervalMs(l) + 15 * MIN);
+        const limit = Math.max(30 * MIN, LANE_INTERVAL_MS + 15 * MIN);
         if (!ev) bad.push(`${l}: never evaluated`);
         else if (!ev.ok) bad.push(`${l}: ${ev.note}`);
         else if (t0 - ev.at > limit && !held)
@@ -922,7 +1017,7 @@ export function missedEntries(
     if (!lanes.includes(e.lane) || e.paused || e.job === "retry" || !e.cron?.trim()) continue;
     if (pausedFlag(stateDir, product, e.lane, e.job) || openBreakers(breakers, product, e.job, now).length) continue;
     let slot: number | undefined;
-    const due = now - laneIntervalMs(e.lane) - 20 * MIN;
+    const due = now - LANE_INTERVAL_MS - 20 * MIN;
     try {
       const c = parseCron(e.cron);
       slot = firings(c, due - period(c, due) - MIN, due).at(-1);

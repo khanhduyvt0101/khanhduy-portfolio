@@ -13,7 +13,7 @@ import { configHash, type Deps, dispatch, manifestState, realDeps, reap, runLane
 import { isLane, makeEntry } from "./lanes.ts";
 import {
   fleetDir,
-  laneIntervalMs,
+  LANE_INTERVAL_MS,
   type Manifest,
   modeOf,
   openQueue,
@@ -243,7 +243,7 @@ export function shadowDiff(
           .query<{ at: number }, [string, string]>("select at from evals where lane = ? and product = ?")
           .get(e.lane, product)?.at;
         // the lane's first tick looked back one lane interval: compare from there
-        const back = laneIntervalMs(e.lane);
+        const back = LANE_INTERVAL_MS;
         const job = byName.get(`kit-ap-${e.id}`);
         // decisions made since the shadow started (its first tick looks back one interval, so a slot may be older
         // than `since`: filtering on the slot made such a slot "missed" although the legacy side counts it)

@@ -73,6 +73,7 @@ package's own test command) is always valid; the gate only caches and orders the
       a named device-specific risk; neither is a routine release step.
     - Count the required `gate:full` smoke when it covers those cases. Reuse successful evidence for the
       exact candidate tree across merge and release; don't rerun it for deploy or add a staging rehearsal.
+      A rehearsal needs a named risk and an end time (`deploy.md` rule 2).
       This does not replace required gates, type/unit/offline/security checks, signing or provider verification,
       or post-publication proof (`deploy.md` rule 14).
 

@@ -23,8 +23,8 @@
  *
  * Also applied by the job: same-major minor bumps for High/Critical advisories (held 72 h after the fixed version
  * was first offered, one package per run in every lockfile and version it sits in, 2 sessions per target in total,
- * never code changes); majors stay a digest
- * line. Host items the host-security module already put back (`fixed`, e.g. drift heal) become one "auto-fixed"
+ * never code changes); a major is one digest line on its first day and then a `kit-sla`
+ * item an agent run works (it never opens a session here, in a lockfile or in an image). Host items the host-security module already put back (`fixed`, e.g. drift heal) become one "auto-fixed"
  * digest line; urgent host items carry their own step.
  *
  * Exit 0 = a patch-level or image fix waits (agent session), 1 = nothing for an agent (findings go to the digest), 2 = cannot
@@ -473,7 +473,7 @@ export async function securityPrecheck(
   const fixes = [
     ...found.filter(
       (f) =>
-        (f.image || (f.patch && !f.patch.minor)) &&
+        ((f.image && !f.image.held) || (f.patch && !f.patch.minor)) &&
         (st.attempts[f.fp] ?? []).filter((t) => t > week).length < FIX_ATTEMPTS,
     ),
     ...minors,
@@ -492,7 +492,7 @@ export async function securityPrecheck(
   for (const f of found)
     if (!eligible.has(f.fp)) {
       if (f.patch) delete f.patch;
-      if (f.image) f.image.capped = true;
+      if (f.image && !f.image.held) f.image.capped = true;
     }
 
   mkdirSync(join(s.stateDir, "security"), { recursive: true });

@@ -142,6 +142,7 @@ export function paintEarly(o: EarlyOptions | null, parent?: Element | null): HTM
     let b = d.createElement("button");
     b.type = "button";
     b.id = "kit-support-chat-launcher";
+    b.setAttribute("data-watch-block", "");
     b.setAttribute("data-early", "");
     b.setAttribute("data-corner", corner);
     let label = o.label || (s && s.label) || "Chat with us";

@@ -21,9 +21,12 @@ const answer = (code: number, status: string, reason: string, data: unknown, nex
   process.exit(code);
 };
 
+const reports = existsSync(join(dir, "reports.json"))
+  ? (JSON.parse(readFileSync(join(dir, "reports.json"), "utf8")) as { id: string }[])
+  : null;
 if (args[0] === "context")
   answer(0, "ok", "", {
-    briefing: "## watch\nTop issue DEMO-7: TypeError in checkout (41 users).",
+    briefing: `## watch\nTop issue DEMO-7: TypeError in checkout (41 users).${reports ? `\n## feedback\n${reports.map((r) => r.id).join(" ")}` : ""}`,
     // the structured reply the runner reads the run's Watch issues from (security.md rule 17)
     providers: {
       // `$FAKE_DIR/no-watch-ids`: the briefing lists no issue (a `Fixes:` trailer then names one the run was not given)
@@ -32,6 +35,8 @@ if (args[0] === "context")
         channel: "watch-errors",
         data: { urgent: [], open: existsSync(join(dir, "no-watch-ids")) ? [] : [{ short_id: "DEMO-7" }] },
       },
+      // `$FAKE_DIR/reports.json`: the user reports the briefing gives in full (rule 17)
+      ...(reports ? { feedback: { available: true, channel: "feedback", data: { reports } } } : {}),
     },
   });
 if (args[0] === "doctor" && args[1] === "release") {

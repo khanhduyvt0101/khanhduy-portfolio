@@ -81,7 +81,8 @@ apply as above; back to the upstream digest once it carries the fix.
 
 1. Inventory everything the old host runs: scheduled jobs, webhooks, DNS records, secrets, monitors, workers,
    backups. Each gets a line in the plan with its new home.
-2. Rehearse on the new host, state the expected downtime, and switch as soon as the rehearsal is green.
+2. Bring the services up on the new host beside the old one, check their health there, state the expected downtime,
+   and switch at once when they are green. No separate rehearsal (`kit/core/docs/standards/deploy.md` rule 2).
 3. Roll the replacement to every machine, resume migrated jobs, and trigger step 8 within the same deadline.
    Once verified, back up data, env and
    config of the old one to durable storage, then delete it fully (`working-style.md` rule 16; deleting

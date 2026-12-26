@@ -41,6 +41,7 @@
  * URL Inspection of a few sitemap URLs) and files every kind of problem as one watch issue, which the product's
  * bugfix job fixes like any other error. The web pack's deploy script runs the full check after the smoke test.
  */
+import { lookup } from "node:dns/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { findSitemaps, type Get, gscBase, sitemapEntries, uuidOf } from "./search.ts";
 
@@ -834,6 +835,42 @@ export function sitemapProblems(list: SitemapStatus[]): Problem[] {
     .map((s) => ({ kind: "gsc-sitemap" as const, url: s.path, detail: `Search Console: ${s.errors} errors` }));
 }
 
+/** True only when DNS says the name does not exist: a resolver that fails or times out proves nothing. */
+export async function hostGone(host: string): Promise<boolean> {
+  try {
+    await lookup(host);
+    return false;
+  } catch (error) {
+    return (error as { code?: string }).code === "ENOTFOUND";
+  }
+}
+
+/**
+ * The submitted sitemaps this product can answer for. A domain property also lists the sitemaps of its other hosts, and
+ * a host that was taken down keeps its entry (with errors) until someone deletes it in Search Console: no change of this
+ * product fixes that, so it is a log line, never an issue. The property's own host always counts, also when DNS fails.
+ */
+export async function liveSitemaps(
+  list: SitemapStatus[],
+  property: string,
+  gone: (host: string) => Promise<boolean> = hostGone,
+): Promise<SitemapStatus[]> {
+  const bare = (host: string) => host.replace(/^www\./, "");
+  const own = bare(
+    URL.canParse(property) && !property.startsWith("sc-domain:")
+      ? new URL(property).hostname
+      : property.replace("sc-domain:", ""),
+  );
+  const out: SitemapStatus[] = [];
+  for (const s of list) {
+    const host = URL.canParse(s.path) ? new URL(s.path).hostname : "";
+    if (Number(s.errors ?? 0) > 0 && host && bare(host) !== own && (await gone(host)))
+      console.log(`health gsc: ${s.path} is still submitted but ${host} no longer exists: delete it in Search Console`);
+    else out.push(s);
+  }
+  return out;
+}
+
 export interface Inspection {
   url: string;
   verdict?: string;
@@ -869,7 +906,8 @@ export async function gscHealth(token: string, domain: string, urls: string[], i
   const property = decodeURIComponent(base.split("/sites/")[1] ?? "");
   const maps = await fetch(`${base}/sitemaps`, { headers, signal: AbortSignal.timeout(TIMEOUT) });
   if (!maps.ok) throw new Error(`Search Console sitemaps: HTTP ${maps.status}`);
-  const problems = sitemapProblems(((await maps.json()) as { sitemap?: SitemapStatus[] }).sitemap ?? []);
+  const submitted = ((await maps.json()) as { sitemap?: SitemapStatus[] }).sitemap ?? [];
+  const problems = sitemapProblems(await liveSitemaps(submitted, property));
   const results: Inspection[] = [];
   for (const url of daySample(urls, inspect)) {
     const r = await fetch("https://searchconsole.googleapis.com/v1/urlInspection/index:inspect", {

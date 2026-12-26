@@ -541,6 +541,56 @@ describe("pipeline", () => {
     expect(String(resolved[0]?.body.note)).toContain(`run ${r.runId}`);
   });
 
+  test("bugfix: a run settles the user reports its briefing gave it in full, never another one (result.json feedback)", async () => {
+    const status: Record<string, string> = { "report-aa": "triaged", "report-bb": "triaged", "report-zz": "new" };
+    const posts: string[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const id = new URL(req.url).pathname.split("/")[4] ?? "";
+        if (req.method !== "POST") return Response.json({ report: { id, status: status[id] } });
+        const body = (await req.json()) as { status: string; note: string };
+        posts.push(`${id} ${req.headers.get("x-expect-status")} -> ${body.status}: ${body.note}`);
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      const s = setup();
+      script("fix");
+      writeFileSync(
+        join(fakeDir, "reports.json"),
+        JSON.stringify([
+          { id: "report-aa", status: "triaged", settle: true },
+          { id: "report-bb", status: "triaged", settle: true },
+          { id: "report-cc", status: "new" }, // listed without its text: not this run's to settle
+        ]),
+      );
+      const note = "the export writes the header row on purpose; pinned by export.test";
+      writeFileSync(
+        join(fakeDir, "settle.json"),
+        JSON.stringify([
+          { id: "report-zz", status: "wont_fix", note },
+          { id: "report-cc", status: "wont_fix", note },
+          { id: "report-aa", status: "wont_fix", note },
+          { id: "report-bb", status: "fixed", note: "the null plan is guarded, test added" },
+        ]),
+      );
+      const fenv = { ...env, FEEDBACKCTL_URL: `http://127.0.0.1:${srv.port}`, FEEDBACKCTL_TOKEN: "t" };
+      const r = await runJob(s, "bugfix", { env: fenv });
+      expect(r.status).toBe("ok");
+      expect(["merged", "released"]).toContain(r.outcome);
+      expect(calls()[0]?.prompt).toContain('"feedback": [{');
+      expect(posts).toHaveLength(2);
+      expect(posts[0]).toBe(`report-aa triaged -> wont_fix: ${note} (run ${r.runId})`);
+      expect(posts[1]).toStartWith("report-bb triaged -> in_progress: fix merged");
+      const file = readFileSync(join(s.stateDir, "runs", s.product, `${r.runId}.md`), "utf8");
+      expect(file.match(/\[feedback\] decision deny: #[12]: not a report this run was given/g)).toHaveLength(2);
+      expect(file).toContain("[feedback] report-aa: wont_fix done");
+    } finally {
+      srv.stop(true);
+    }
+  });
+
   test("support-research: built-in, read only; the answer file reaches --out, nothing is committed or kept", async () => {
     const s = setup();
     script("research");
@@ -747,6 +797,42 @@ describe("pipeline", () => {
     const work = watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").map((w) => w.body);
     expect(work.map((b) => b.state)).toEqual(["pr_open"]); // the fixture's run claimed it before the session
     expect(work.at(-1)?.pr_url).toBe("https://git.example/acme/demo/pull/12");
+  });
+
+  test("one open PR and two sessions per issue, also when the sessions name no issue (rule 18)", async () => {
+    // live: four runs in a day on one issue, each reported no issue, three left the same diagnostic on a held PR
+    const s = setup({ jobs: [{ id: "bugfix", kind: "bugfix", precheck: "echo 'KIT_INPUT_ISSUES: DEMO-9'" }] });
+    script("fix-unnamed");
+    const hostFile = join(fakeDir, "host.env");
+    writeFileSync(hostFile, "");
+    writeFileSync(join(fakeDir, "gate-host-left"), "1");
+    s.agent.contained = s.agent.command;
+    s.security.hostSteps = ["device"];
+    const go = () =>
+      runJob(s, "bugfix", {
+        env: { ...env, KIT_ENV_FILES: undefined, KIT_HOST_ENV: hostFile },
+        contained: fakeContained(fakeDir),
+      });
+    const pr = (state: string) => writeFileSync(join(fakeDir, "pr.json"), JSON.stringify({ state }));
+    const first = await go();
+    expect([first.status, first.outcome]).toEqual(["ok", "pr_open"]);
+    expect([first.record?.issues, first.record?.inputs]).toEqual([[], ["DEMO-9"]]);
+    // the PR is linked to the one issue the run was given: Watch does not show it as nobody's
+    const linked = watchLog.filter((w) => w.path === "/v1/issues/DEMO-9/work").map((w) => w.body);
+    expect(linked.at(-1)).toMatchObject({ state: "pr_open", pr_url: first.record?.pr_url });
+    pr("open");
+    const second = await go();
+    expect([second.status, second.outcome]).toEqual(["skipped", "nothing_to_do"]);
+    expect(second.detail).toContain(`DEMO-9: ${first.record?.pr_url} is open for it`);
+    // closed without a fix: one more try, then the cap
+    pr("closed");
+    expect((await go()).outcome).toBe("pr_open");
+    const capped = await go();
+    expect([capped.outcome, capped.detail]).toEqual([
+      "nothing_to_do",
+      expect.stringContaining("DEMO-9: 2 runs worked on it this week"),
+    ]);
+    expect(calls()).toHaveLength(2);
   });
 
   test("a boxed run's CI edit is dropped from its branch before the gate; the rest merges as one commit (rule 18)", async () => {
@@ -1690,13 +1776,19 @@ describe("pipeline", () => {
     expect([again?.run_status, again?.outcome]).toEqual(["ok", "released"]);
   });
 
-  test("gate budget: the run's time left minus landing (push, merge, deploy, verify), never below the floor", () => {
+  test("gate budget: the run's time left minus landing, never below the floor; deploy time comes on top", () => {
     const now = 1_000_000;
-    const job = (deploy: unknown) => ({ deploy, verify: null }) as unknown as Parameters<typeof gateBudgetS>[0];
-    expect(gateBudgetS(job(false), now + 150 * 60_000, now)).toBe(150 * 60 - 600);
-    expect(gateBudgetS(job(true), now + 150 * 60_000, now)).toBe(150 * 60 - 600 - 1800 - 300);
-    expect(gateBudgetS(job({ run: "x", timeoutS: 120 }), now + 60 * 60_000, now)).toBe(3600 - 600 - 120 - 300);
-    expect(gateBudgetS(job(false), now + 60_000, now)).toBe(600);
+    expect(gateBudgetS(now + 150 * 60_000, now)).toBe(150 * 60 - 600);
+    expect(gateBudgetS(now + 60_000, now)).toBe(600);
+    // live: a release job of 240 min with a 300 min deploy limit gave its gate 10 min and was parked every time
+    const deploy = { run: "x", reason: "x", timeoutS: 18_000 };
+    const verify = { run: "y", timeoutS: 1200 };
+    const s = setup({
+      jobs: [{ id: "release", kind: "release", schedule: "daily 03:00", timeoutMin: 240, deploy, verify }],
+    });
+    const entries = schedule(s).data.entries as { id: string; timeoutS: number }[];
+    const unitS = entries.find((e) => e.id.endsWith("-release"))?.timeoutS ?? 0;
+    expect(unitS).toBeGreaterThanOrEqual(600 + gateBudgetS(now + 240 * 60_000, now) + 18_000 + 1200);
   });
 
   test("release refused on a red base: parked, not failed; resumed by retry once green, no new session", async () => {
@@ -3998,6 +4090,34 @@ describe("self-handling: the follow-up job", () => {
     expect(rowOf(s, `${retry?.run_id}.unsettled`)?.detail).toContain(
       "still failing: re-run of bugfix R-1 ended failed",
     );
+  });
+
+  test("an explicit follow-up rerun resumes a failed release even when it went to the digest", async () => {
+    for (const status of ["ok", "failed"]) {
+      const s = setup({ followup: true, jobs: [{ id: "feature", kind: "feature", deploy: { run: "true" } }] });
+      script("followup-rerun");
+      const main = git(s.repoDir, "rev-parse", "HEAD").stdout.toString().trim();
+      writeFileSync(join(fakeDir, "pr.json"), JSON.stringify({ state: "merged", mergeCommit: main }));
+      const url = "https://git.example/acme/demo/pull/7";
+      const [failed] = seed(s, [
+        {
+          job: "feature",
+          kind: "feature",
+          status: "failed",
+          outcome: "deploy_failed",
+          handoff: "followup",
+          pr_url: url,
+        },
+        { job: "handoff", kind: "adhoc", handoff: "followup", action: "The deploy gate was fixed. Re-run feature." },
+      ]);
+      const cmds: string[] = [];
+      await runJob(s, "ops-followup", { env, exec: rerunAs(status, [], cmds) });
+      expect(cmds).toHaveLength(1);
+      expect(cmds[0]).toContain(`run feature --resume '${failed?.run_id}' --json`);
+      const closed = rowOf(s, `${failed?.run_id}.closed`);
+      if (status === "ok") expect(closed?.summary).toContain("verified: resumed its PR");
+      else expect(closed).toBeNull();
+    }
   });
 
   test("a task the session could not settle shows as its job failing; an owner step is the only needs-you", async () => {

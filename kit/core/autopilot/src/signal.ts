@@ -156,6 +156,27 @@ export const CHECK_MAX_MS = 14 * 24 * 3600_000;
 
 const sqlLike = (v: string) => v.replace(/[\\%_]/g, "\\$&").replace(/'/g, "''");
 
+const bookedCheck = (now: number) => `coalesce(json_extract(work, '$.eta'), 0) >= ${Math.floor(now - AGED_MS)}
+              and json_extract(work, '$.eta') <= coalesce(json_extract(work, '$.updated_at'), 0) + ${CHECK_MAX_MS}`;
+
+/** Booked checks on issues blocked by this product's runner, including the two-hour grace after the check. */
+export async function bookedChecks(
+  w: WatchAccess,
+  only: string[],
+  now: number,
+  fetcher?: typeof fetch,
+): Promise<Set<string>> {
+  const ids = only.map((id) => issueNumber(w.project, id)).filter((id): id is number => id !== null);
+  if (!ids.length) return new Set();
+  const rows = await watchSql(
+    w,
+    `select id from issues where status = 'unresolved' and id in (${ids.join(",")})
+    and work_state = 'blocked' and work_owner like '${sqlLike(w.project)}-%@%' escape '\\' and (${bookedCheck(now)})`,
+    fetcher,
+  );
+  return new Set(rows.map(([id]) => `${w.project.toUpperCase()}-${id}`));
+}
+
 /**
  * Open issues the fix loop owes an answer for, real user or not (`autopilot.md` rule 18): a failed fix (the issue
  * came back after a recorded fix: always, at once), an issue open longer than `AGED_MS` that nobody works on, and a
@@ -176,8 +197,7 @@ export async function agedIssues(
  or (coalesce(work_state, 'none') in ('none', 'released', 'wont_fix') and coalesce(opened_at, first_seen) < ${aged})
  or (work_state = 'blocked' and work_owner like '${sqlLike(w.project)}-%@%' escape '\\'
      and coalesce(json_extract(work, '$.updated_at'), 0) < ${aged}
-     and not (coalesce(json_extract(work, '$.eta'), 0) >= ${aged}
-              and json_extract(work, '$.eta') <= coalesce(json_extract(work, '$.updated_at'), 0) + ${CHECK_MAX_MS}))
+     and not (${bookedCheck(now)}))
  or (work_state in ('claimed', 'investigating', 'pr_open') and coalesce(json_extract(work, '$.updated_at'), 0) < ${stale}))
  order by case when work_state = 'fix_failed' then 0 else 1 end, coalesce(opened_at, first_seen) limit 50`;
   const rows = await watchSql(w, query, fetcher);
@@ -239,32 +259,90 @@ export function fromRealUser<R extends SignalReport>(
   return classify(r) === null;
 }
 
-/** Agent runs of the product that worked on `issue` since `sinceMs` (ledger `issues`, sessions > 0). */
-export function attempts(stateDir: string, product: string, issue: string, sinceMs: number): number {
+type WorkRow = { issues: string; inputs: string; pr_url: string | null; sessions: number };
+
+/** Runs of the product since `sinceMs` that name `issue` or were given it, newest first ([] = no readable ledger). */
+function workOn(stateDir: string, product: string, issue: string, sinceMs: number) {
   const file = join(stateDir, "ledger.db");
-  if (!existsSync(file)) return 0;
+  if (!existsSync(file)) return [];
   let db: Database;
   try {
     db = new Database(file, { readonly: true });
   } catch {
-    return 0; // a runner user that cannot read the machine's ledger counts no attempts (the cap is best effort)
+    return []; // a runner user that cannot read the machine's ledger counts no attempts (the cap is best effort)
   }
   try {
-    const rows = db
-      .query<{ issues: string }, [string, number, string]>(
-        "select issues from runs where product = ? and started_at > ? and sessions > 0 and run_id not like '%.%' and instr(issues, ?) > 0",
-      )
-      .all(product, sinceMs, `"${issue}"`);
-    return rows.filter((r) => {
+    // a ledger last opened by an older runner has no `inputs` yet
+    const inputs = db
+      .query<{ name: string }, []>("pragma table_info(runs)")
+      .all()
+      .some((c) => c.name === "inputs")
+      ? "inputs"
+      : "''";
+    const ids = (raw: string): string[] => {
       try {
-        return (JSON.parse(r.issues) as string[]).includes(issue);
+        return raw ? (JSON.parse(raw) as string[]) : [];
       } catch {
-        return false;
+        return [];
       }
-    }).length;
+    };
+    return db
+      .query<WorkRow, [string, number, string]>(
+        `select issues, ${inputs} as inputs, pr_url, sessions from runs where product = ? and started_at > ? and run_id not like '%.%' and instr(issues || ${inputs}, ?) > 0 order by started_at desc`,
+      )
+      .all(product, sinceMs, `"${issue}"`)
+      .map((r) => ({ ...r, issues: ids(r.issues), inputs: ids(r.inputs) }))
+      .filter((r) => r.issues.includes(issue) || r.inputs.includes(issue));
   } finally {
     db.close();
   }
+}
+
+/**
+ * Agent runs of the product that worked on `issue` since `sinceMs` (sessions > 0): the ones that named it and the ones
+ * whose session was given it (`inputs`). A session that names no issue still used up an attempt.
+ */
+export function attempts(stateDir: string, product: string, issue: string, sinceMs: number): number {
+  return workOn(stateDir, product, issue, sinceMs).filter((r) => r.sessions > 0).length;
+}
+
+/**
+ * The product's pull request that is still open for `issue`, null when there is none. A run's PR belongs to the issues
+ * the run named; when it named none, to the ones it was given. `isOpen` asks the forge (a PR it cannot read does not
+ * hold the issue: the attempt cap still does).
+ */
+export async function openPrFor(
+  stateDir: string,
+  product: string,
+  issue: string,
+  isOpen: (url: string) => Promise<boolean>,
+  now = Date.now(),
+): Promise<string | null> {
+  const urls = workOn(stateDir, product, issue, now - CHECK_MAX_MS)
+    .filter((r) => !r.issues.length || r.issues.includes(issue))
+    .map((r) => r.pr_url);
+  for (const url of new Set(urls)) if (url && (await isOpen(url))) return url;
+  return null;
+}
+
+/** Splits `ids` into those a new run may take and those it must not (`why` per id): an open PR, or the attempt cap. */
+export async function claimable(
+  stateDir: string,
+  product: string,
+  ids: string[],
+  isOpen: (url: string) => Promise<boolean>,
+  now = Date.now(),
+): Promise<{ open: string[]; held: { id: string; why: string }[] }> {
+  const open: string[] = [];
+  const held: { id: string; why: string }[] = [];
+  for (const id of new Set(ids)) {
+    const n = attempts(stateDir, product, id, now - ATTEMPT_WINDOW_MS);
+    const pr = await openPrFor(stateDir, product, id, isOpen, now);
+    if (pr) held.push({ id, why: `${pr} is open for it` });
+    else if (n >= ATTEMPT_CAP) held.push({ id, why: `${n} runs worked on it this week` });
+    else open.push(id);
+  }
+  return { open, held };
 }
 
 export type Capped = { id: string; title: string; attempts: number; at: number };

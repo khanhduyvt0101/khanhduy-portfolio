@@ -349,6 +349,15 @@ export function readResolve(dir: string): { id: string; note: string }[] {
   }
 }
 
+/** result.json `feedback` as written (checked by `feedback-settle.ts` after the run); undefined = none. */
+export function readFeedback(dir: string): unknown {
+  try {
+    return (JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>).feedback;
+  } catch {
+    return undefined;
+  }
+}
+
 /** result.json `waits: [{ issue, until, note }]`: entries without an issue, a reason or a time within 14 days are dropped. */
 function readWaits(v: unknown, now: number): DatedCheck[] {
   if (!Array.isArray(v)) return [];

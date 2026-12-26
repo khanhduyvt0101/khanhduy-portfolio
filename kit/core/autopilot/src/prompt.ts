@@ -5,6 +5,7 @@ import { advisorCalls, advisorSummary } from "./advisor.ts";
 import { blogTaskLines, readTask } from "./blog-week.ts";
 import { lastEffects } from "./effect-counts.ts";
 import { effectsPromptLines } from "./effects.ts";
+import { FEEDBACK_LINE } from "./feedback-settle.ts";
 import { type Task, taskLines } from "./followup.ts";
 import { type IdeaBudget, ideaPrompt } from "./ideas.ts";
 import { securityDir } from "./security/state.ts";
@@ -67,6 +68,8 @@ export interface PromptParts {
   issueDetail?: string | null;
   /** The run was given Watch issues (claimed, or the precheck's `KIT_INPUT_ISSUES`): it must settle them, any job kind. */
   issuesGiven?: boolean;
+  /** The briefing gave the run user reports in full: it may settle them (`feedback-settle.ts`). */
+  reportsGiven?: boolean;
   /** A bug run of operator/internal trust: told that issue text is withheld and not to fetch it. */
   issueWithheld?: boolean;
 }
@@ -222,6 +225,7 @@ export function buildPrompt(s: Settings, job: Job, p: PromptParts): string {
       // one line: a title with line breaks cannot start a section of its own
       p.issue ? `- claimed for you: ${p.issue.id} ${p.issue.title.replace(/\s+/g, " ")}`.trimEnd() : "",
       job.kind === "bugfix" || p.issuesGiven ? RESOLVE_LINE : "",
+      p.reportsGiven ? FEEDBACK_LINE : "",
       job.kind === "bugfix" ? NOISE_LINE : "",
       job.kind === "bugfix" ? NETWORK_LINE : "",
       job.kind === "bugfix" ? REPRO_LINE : "",

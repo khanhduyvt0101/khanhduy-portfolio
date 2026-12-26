@@ -310,7 +310,16 @@ export function nextItems(q: Queue, maxDifficulty?: number, now = Date.now()): Q
   return [...(n.passing.length ? n.passing : n.below), ...refresh];
 }
 
-/** Marks item `id` used by `by` (a run id or PR) and returns the new queue; throws when it is not a todo item. */
+/** Weekly new-post accounting matches one sitemap path segment, not a branch, path or URL. */
+export function usedPostSlugProblem(it: QueueItem): string | null {
+  if (it.status !== "used" || it.action !== "new") return null;
+  const slug = it.used_by ?? "";
+  return !slug || /[\s/?#\\]/u.test(slug) || slug === "." || slug === ".."
+    ? `${it.id}: used_by must be the post slug, not a branch, path or URL`
+    : null;
+}
+
+/** Marks item `id` used by `by` and returns the new queue; throws when it is not a todo item. */
 export function useItem(q: Queue, id: string, by: string, now = new Date()): Queue {
   const it = q.items.find((x) => x.id === id);
   if (!it) throw new Error(`no item ${id}`);

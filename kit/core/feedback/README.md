@@ -62,6 +62,9 @@ Kind picker, message, up to 3 screenshots (file picker or paste; re-encoded as J
 px), "tell me when it is fixed", automatic context (path, release, viewport, user agent, locale), a sent state and a
 "My reports" list (`showMine={false}` hides it). Props: `labels`, `className`, `components`, `credentials`, `fetch`,
 `onSubmitted`. Styling hooks: `data-slot` `report` and `report-*`. A retry after an error resends the same id.
+Use `showTitle={false}` inside a titled dialog, `showNotify={false}` when no notifications are sent, and
+`allowImages={false}` for a text-only form (including paste). Changing the last two settings resets the draft.
+These are UI controls, not guest authentication or upload authorization; enforce those at the product API.
 
 ## Report: Discord, desktop, mobile
 `feedbackModal(kind)` is the plain modal JSON a bot library accepts; `modalKind(customId)` recognises its

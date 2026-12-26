@@ -8,7 +8,7 @@
  *   bun kit/core/autopilot/scripts/keywords.ts status [--file ...]                      counts: todo refresh/new, stale, used;
  *                                                       `next_tool`: the free tool candidate to build next (`tools`)
  *   bun kit/core/autopilot/scripts/keywords.ts next   [--file ...] [--n 1]              the todo items the blog job takes next
- *   bun kit/core/autopilot/scripts/keywords.ts use <id> --by <run or PR> [--file ...]   mark an item used (the blog job)
+ *   bun kit/core/autopilot/scripts/keywords.ts use <id> --by <post slug> [--file ...]   mark an item used (the blog job)
  *   bun kit/core/autopilot/scripts/keywords.ts suggest --lang vi [--market VN] <keyword>...           free autocomplete
  *   bun kit/core/autopilot/scripts/keywords.ts data ideas|volume|serp --lang en [--market US] [--limit 50] <keyword>...
  *   bun kit/core/autopilot/scripts/keywords.ts spend [--add <usd> --op <what>]         this week's paid data spend and cap;
@@ -20,6 +20,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { weekStart } from "../src/blog-week.ts";
 import { loadSettings } from "../src/config.ts";
 import {
   addSpend,
@@ -32,6 +33,7 @@ import {
   QUEUE_FILE,
   queueStatus,
   readQueue,
+  usedPostSlugProblem,
   useItem,
   weekSpend,
 } from "../src/keywords.ts";
@@ -83,6 +85,14 @@ if (cmd === "check") {
   const need = Number(flag("need", "0")) || 0;
   const { queue, errors } = readQueue(file);
   const max = await cap();
+  if (queue && max !== undefined) {
+    const start = weekStart(Date.now());
+    for (const it of queue.items) {
+      if (Date.parse(it.used_at ?? "") < start) continue;
+      const problem = usedPostSlugProblem(it);
+      if (problem) errors.push(problem);
+    }
+  }
   const open = queue && max !== undefined ? newItems(queue, max) : null;
   if (open) {
     for (const r of open.refused)
@@ -123,7 +133,13 @@ if (cmd === "check") {
     process.exit(1);
   }
   try {
-    writeFileSync(file, `${JSON.stringify(useItem(queue, id as string, by as string), null, 2)}\n`);
+    const updated = useItem(queue, id as string, by as string);
+    const used = updated.items.find((it) => it.id === id);
+    if (used && (await cap()) !== undefined) {
+      const problem = usedPostSlugProblem(used);
+      if (problem) throw new Error(problem);
+    }
+    writeFileSync(file, `${JSON.stringify(updated, null, 2)}\n`);
   } catch (e) {
     print({ ok: false, error: e instanceof Error ? e.message : String(e) });
     process.exit(1);

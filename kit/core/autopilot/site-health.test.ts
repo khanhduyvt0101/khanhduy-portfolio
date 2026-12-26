@@ -9,8 +9,10 @@ import {
   type Fetch,
   type Fetched,
   healthItems,
+  hostGone,
   inspectionProblems,
   jsonLdProblems,
+  liveSitemaps,
   pageFacts,
   pageQuality,
   polite,
@@ -277,6 +279,24 @@ test("Search Console's view: sitemap errors and what Google saw at a recent craw
     now,
   );
   expect(got.map((p) => `${p.kind} ${p.url}`)).toEqual(["gsc-fetch a", "gsc-noindex b", "gsc-robots c"]);
+});
+
+test("a sitemap of a deleted sibling host is no issue; own host, living siblings and unsure DNS still count", async () => {
+  const asked: string[] = [];
+  const gone = async (host: string) => (asked.push(host), host === "old.acme.test");
+  const entry = (host: string, errors = "1") => ({ path: `https://${host}/sitemap.xml`, errors });
+  const list = [entry("acme.test"), entry("www.acme.test"), entry("old.acme.test"), entry("docs.acme.test")];
+  for (const property of ["sc-domain:acme.test", "https://www.acme.test/"]) {
+    asked.length = 0;
+    const kept = await liveSitemaps([...list, entry("old2.acme.test", "0")], property, gone);
+    expect(sitemapProblems(kept).map((p) => new URL(p.url).hostname)).toEqual([
+      "acme.test",
+      "www.acme.test",
+      "docs.acme.test",
+    ]);
+    expect(asked).toEqual(["old.acme.test", "docs.acme.test"]);
+  }
+  expect(await hostGone("localhost")).toBe(false);
 });
 
 test("page quality: title and description lengths, one h1, no skipped level, sized content images with alt", async () => {

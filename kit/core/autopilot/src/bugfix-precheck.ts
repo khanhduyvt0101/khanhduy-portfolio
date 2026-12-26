@@ -15,13 +15,17 @@
  * Exit 0 = work waiting, 1 = nothing to do (the runner ends silently, no session), 2 = cannot tell (watch or the
  * Feedback service did not answer: the runner treats a machine failure as `precheck_infra`, never as "nothing").
  * A product with neither watch nor a Feedback connection keeps running on its schedule (exit 0, said so).
+ * An issue whose pull request from an earlier run is still open gets no second run (that PR is the work).
  * The job's own `precheck` in kit.config replaces this one; `precheck: null` turns it off.
  */
 import { loadSettings } from "./config.ts";
+import { prIsOpen } from "./followup.ts";
 import {
   agedIssues,
   applyCap,
+  bookedChecks,
   fromRealUser,
+  openPrFor,
   openReports,
   realIssues,
   recurringClaimed,
@@ -31,6 +35,7 @@ import {
 } from "./signal.ts";
 import type { Settings } from "./types.ts";
 import { precheckToken } from "./urgent-precheck.ts";
+import { realExec } from "./util.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string };
 
@@ -41,6 +46,7 @@ export async function bugfixPrecheck(
     fetcher?: typeof fetch;
     now?: number;
     reports?: typeof openReports;
+    isOpen?: (url: string) => Promise<boolean>;
   } = {},
 ): Promise<PrecheckResult> {
   const now = deps.now ?? Date.now();
@@ -55,6 +61,14 @@ export async function bugfixPrecheck(
     } catch (error) {
       return { code: 2, line: `bugfix precheck: ${error instanceof Error ? error.message : String(error)}` };
     }
+    // Historical real-user errors are still in the signal window while a booked check is pending.
+    const waiting = await bookedChecks(
+      watch,
+      issues.filter((i) => i.state === "blocked").map((i) => i.id),
+      now,
+      deps.fetcher,
+    ).catch(() => new Set<string>());
+    issues = issues.filter((i) => !waiting.has(i.id));
     // a claimed issue whose real-user errors came back after the claim counts again (best effort: an older watch
     // that cannot answer this read leaves the plain signal alone)
     const again = (
@@ -75,7 +89,14 @@ export async function bugfixPrecheck(
           .map((i) => i.id)
           .join(", ")}`,
       );
-    const { open, capped } = applyCap(s.stateDir, s.product, issues, now);
+    const { open: free, capped } = applyCap(s.stateDir, s.product, issues, now);
+    const isOpen = deps.isOpen ?? prIsOpen(s, realExec);
+    const open: typeof free = [];
+    for (const i of free) {
+      const pr = await openPrFor(s.stateDir, s.product, i.id, isOpen, now);
+      if (pr) notes.push(`${i.id} waits on its open PR ${pr}`);
+      else open.push(i);
+    }
     if (capped.length)
       notes.push(`capped (owner digest): ${capped.map((c) => `${c.id} after ${c.attempts} runs`).join(", ")}`);
     if (open.length)

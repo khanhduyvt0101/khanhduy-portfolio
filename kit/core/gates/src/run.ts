@@ -42,6 +42,8 @@ export interface ResolvedStep {
    * calling machine, never inside the job.
    */
   dispatch?: boolean;
+  /** The capabilities the pack declared before the product dropped them (`host: null`): the step still needs them. */
+  packHost?: string | string[];
 }
 
 export interface StepResult {

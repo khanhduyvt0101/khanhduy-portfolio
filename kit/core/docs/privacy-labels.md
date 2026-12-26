@@ -2,8 +2,8 @@
 
 Store forms, the Apple privacy manifest and each product's privacy page describe the same telemetry: what the watch
 SDKs send (`docs/standards/tracking.md`). Fill them from this file so the store answers, the manifest and the page
-never disagree. Web and app tracking and session replay are always on with no consent prompt; the privacy page, the
-store labels and (Apple apps) one onboarding line are where they are disclosed.
+never disagree. The default templates enable tracking and session replay with no consent prompt; the privacy page,
+the store labels and (Apple apps) one onboarding line disclose what the product actually enables.
 
 | What is collected | Purpose | Linked to the user | Used for tracking across other companies' apps |
 |---|---|---|---|
@@ -11,7 +11,7 @@ store labels and (Apple apps) one onboarding line are where they are disclosed.
 | Crash data, other diagnostic data (errors, hangs) | app functionality, fixing bugs | yes, after sign-in | no |
 | Performance data (launch time, web vitals) | app functionality | no | no |
 | User id (random install id, then the server user id) | analytics, account | yes | no |
-| Session replay (every platform, masked by profile) | fixing bugs, usability | yes, after sign-in | no |
+| Session replay (where enabled, masked by profile) | fixing bugs, usability | yes, after sign-in | no |
 
 Never collected: IP address (not stored), precise location, contacts, search text, payment card data (masked in
 replays; the payment provider's own page), advertising id. With the `open` replay profile, text and images the app
@@ -55,6 +55,12 @@ images; recordings show only layout and taps."
 The telemetry paragraph: what is collected (the table above, in plain words), that no IP address is stored, the
 retention of events and errors (today's values from the retention table of tracking.md, not the targets), and the
 opt-out (the switch, GPC / Do Not Track on the web, any blocker; errors are still reported without an id).
+
+For an iOS or Android app that must not capture private screens, set `replay` to `false` in the product's `KitWatch`
+configuration before starting the SDK. A `beforeSend` filter drops data after capture; it is not a switch for the
+recorder. Before enabling replay on a sensitive surface, inspect stored test frames using dummy content, including
+while lists scroll or stretch and while custom-rendered text is visible. If masking cannot be verified, keep replay
+disabled and reflect that in the app's disclosure.
 
 ### Web pack: signals, storage and replay
 
@@ -126,9 +132,12 @@ Session replay is separate (masked by profile, paragraph above).
 
 App activity > App interactions (optional: the switch), with `open` also App activity > Other user-generated content
 (optional); App info and performance > Crash logs, Diagnostics (required: still sent when opted out); Personal info >
-User IDs (optional). Collected, not shared, purposes Analytics + App functionality, encrypted in transit, the user can
-ask for deletion (account deletion deletes the telemetry person too). The onboarding line above, shown on Android
-too, is the prominent in-app disclosure of the User Data policy.
+User IDs (optional). Collected, not shared, purposes Analytics + App functionality, encrypted in transit. Describe
+deletion according to what the product actually does: deleting the account does not automatically erase Watch data.
+Watch's property scrub and deletion by event UUID are not a per-person erase. Before promising telemetry deletion,
+verify a product-owned process that covers linked identities, events, errors and recordings, and disclose any data
+retained and for how long. The onboarding line above, shown on Android too, is the prominent in-app disclosure of
+the User Data policy.
 
 ## Microsoft Store and Linux stores
 

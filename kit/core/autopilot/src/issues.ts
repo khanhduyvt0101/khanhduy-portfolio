@@ -114,6 +114,10 @@ export function correlatedIds(view: string): string[] {
   return [...table.matchAll(/^\| ([A-Z][A-Z0-9]*-\d+) \|/gm)].map((m) => m[1] as string);
 }
 
+/** The issues of `ids` whose detail a run gets: the first `ISSUE_DETAIL_MAX` well-formed ids. */
+export const detailIds = (ids: string[]): string[] =>
+  [...new Set(ids.map((id) => id.toUpperCase()))].filter((id) => ISSUE_ID.test(id)).slice(0, ISSUE_DETAIL_MAX);
+
 /**
  * The `## Watch issue <ID>` sections of a bug run's prompt: each issue's agent view (failing request, correlated
  * errors, stack, latest event, suspect commits) read by the runner before the session, then the views of the issues
@@ -128,9 +132,7 @@ export async function issueDetails(
   trusted: boolean,
   env: Record<string, string | undefined> = process.env,
 ): Promise<string> {
-  const pick = [...new Set(ids.map((id) => id.toUpperCase()))]
-    .filter((id) => ISSUE_ID.test(id))
-    .slice(0, ISSUE_DETAIL_MAX);
+  const pick = detailIds(ids);
   if (!pick.length || trusted) return "";
   const read = async (id: string) => {
     try {

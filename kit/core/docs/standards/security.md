@@ -227,7 +227,19 @@ prompt injection, and a determined attacker gets past every published one.
     failed step, no other step left, also none ordered after them) passes for such a job: the controller gets those ids in `KIT_HOST_STEPS`, must run them on that head before it merges and
     posts `kit/gate-full` itself (the runner posts none for that head, so branch protection keeps the steps
     required); the merged tree must equal the decided tree (`confirmControllerMerge`). A held or denied decision never
-    reaches the controller. A gate step that fails on the base too in a
+    reaches the controller. Its commands (`forge.test.ts` runs them as written):
+
+    <!-- controller-commands -->
+    ```sh
+    kit forge status set "$KIT_PR_HEAD" --state pending --context kit/gate-full --description "Controller running full gate"
+    kit gate full --affected --base "$base" --strict --no-status
+    kit forge status set "$KIT_PR_HEAD" --state success --context kit/gate-full --description "Controller full gate passed"
+    kit forge pr merge "$KIT_PR_URL" --head-sha "$KIT_PR_HEAD" --no-gate --json
+    ```
+
+    A pack step that needs a device or toolchain (`host` in the pack) and whose product places its job itself
+    (`gates.steps.<id>.host: null`) counts as one the box cannot run, listed in `security.hostSteps` or not: held or
+    left to the controller, never run in the box. A gate step that fails on the base too in a
     box ends the run `failed/base_red` (no fix rounds). No enforcing host, or a runner not on Linux (macOS, native
     Windows: the box needs systemd) = `skipped/no_contained_host`; a box that cannot start = `failed/sandbox_unavailable`; never an unboxed session. The lever: `KIT_CONTAINED_UNBOXED=<kinds>`
     (`*` = all) lets those kinds keep the path of rules 9 and 11 for a host or product that cannot box them yet (a kind
@@ -329,13 +341,23 @@ prompt injection, and a determined attacker gets past every published one.
     listed (the watch provider's ids, read from the structured reply, never from a title). Other ids are dropped before
     the PR body, the ledger and Watch, and named in the run's detail. A `record --ask` from a session's environment
     without its run id (`KIT_JOB` or `KIT_RUN_PROFILE` set) is untrusted.
+    User reports work the same way (`host/autopilot/src/feedback-settle.ts`): a `bugfix`/`feature` briefing gives at most
+    5 open reports of the job's own kind in full (`host/cli/src/commands/context-feedback.ts`; each screened as one
+    text with its notes and app timeline, a flagged or unscreened one only counted; mail addresses, URL queries and
+    free-text event values cut), and `result.json` `feedback` may settle only the
+    bugs and ideas among them (a question is answered by support): `wont_fix` or `duplicate` with a
+    note, `fixed` only when the run's change merged (stored as `in_progress`), at most 3 per run, after the canary scan
+    and only while the report still has the status the run read. Never a reply, a link, `needs_info` or `released`.
     Why: an injected line in a report could make the run close or claim every other issue, or hand the follow-up's
     operator session a task.
     Limit: the `record --ask` rule is not a boundary (whoever can write the ledger can write any trust); a boxed
-    session cannot reach the ledger at all. A trailer in a merged commit still reaches the release sweep, which only
+    session cannot reach the ledger at all. Reports of several users share one bugfix session (unlike rule 16), so a
+    text the screen misses could get one of the other listed reports closed: a status with a note that a person can
+    set back, no mail. A trailer in a merged commit still reaches the release sweep, which only
     moves an issue already `fixed` to `released`.
-    Check: `host/autopilot/issue-scope.test.ts`, `host/autopilot/contract.test.ts` "Fixes: trailer" and
-    "result.json resolve", `host/autopilot/trust.test.ts` "ask recorded from inside".
+    Check: `host/autopilot/issue-scope.test.ts`, `host/autopilot/feedback-settle.test.ts`,
+    `host/cli/context-feedback-full.test.ts`, `host/autopilot/contract.test.ts` "Fixes: trailer",
+    "result.json resolve" and "result.json feedback", `host/autopilot/trust.test.ts` "ask recorded from inside".
 
 18. A contained run's changes to protected paths are DROPPED, not held: after every collect of its work (session, fix
     round, conflict session, rebase; boxed or not) the runner rewrites the run branch into ONE commit on its fork point

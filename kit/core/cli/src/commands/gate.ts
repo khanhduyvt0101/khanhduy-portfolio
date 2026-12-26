@@ -315,6 +315,7 @@ export async function collectSteps(root: string, manifest: Manifest, gate: GateN
     if (override?.outputs && !own.has(step)) step.outputs = override.outputs;
     if (override && "host" in override && !own.has(step)) {
       if (override.host === null) {
+        if (step.host?.length) step.packHost = step.host;
         delete step.host;
         step.dispatch = true;
       } else if (override.host !== undefined) step.host = override.host;
@@ -1060,12 +1061,19 @@ export const OUTSIDE_SANDBOX = "outside-sandbox";
  * In the autopilot's OS sandbox (`KIT_GATE_HOST_STEPS`, set by the runner from the base's `security.hostSteps`): those
  * steps need a capability the box never has, so an affected one is skipped as `needs host` (the PR is held) and an
  * unaffected one as `unaffected`. Never set elsewhere.
+ *
+ * In the box (`KIT_GATE_SANDBOX=1`) the same goes for a pack step that needs a machine capability and whose product
+ * places its job itself (`host: null`): its build-queue client has no network there, so running it says nothing about
+ * the change (it failed on the base too and ended every run as a red base).
  */
 export function outsideSandbox(steps: ResolvedStep[], env: Record<string, string | undefined> = process.env) {
   const ids = new Set((env.KIT_GATE_HOST_STEPS ?? "").split(",").filter(Boolean));
-  if (!ids.size) return steps;
+  const boxed = env.KIT_GATE_SANDBOX === "1";
+  if (!ids.size && !(boxed && steps.some((step) => step.packHost))) return steps;
   return steps.map((step) =>
-    ids.has(step.id) ? { ...step, host: [...[step.host ?? []].flat(), OUTSIDE_SANDBOX], dispatch: false } : step,
+    ids.has(step.id) || (boxed && step.packHost)
+      ? { ...step, host: [...[step.host ?? []].flat(), OUTSIDE_SANDBOX], dispatch: false }
+      : step,
   );
 }
 

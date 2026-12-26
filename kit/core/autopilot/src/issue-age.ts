@@ -10,6 +10,7 @@
  */
 import type { Ledger } from "./ledger.ts";
 import { recordAdhoc } from "./outbox.ts";
+import { bookedChecks } from "./signal.ts";
 import type { Settings } from "./types.ts";
 import { precheckToken } from "./urgent-precheck.ts";
 
@@ -29,6 +30,7 @@ export async function agedOpen(
   s: Settings,
   env: Record<string, string | undefined>,
   fetcher: typeof fetch = fetch,
+  now = Date.now(),
 ): Promise<AgeCheck> {
   const base = s.watch.url?.replace(/\/+$/, "");
   const token = precheckToken(s, env);
@@ -43,8 +45,18 @@ export async function agedOpen(
     // an older watch without the list cannot tell: never read as "nothing open"
     if (!Array.isArray(body.open_over_24h_issues))
       return { code: 2, line: "issue age: watch has no open_over_24h_issues (older watch)", issues: [] };
-    const issues = body.open_over_24h_issues.filter((i) => i.project === s.watch.project);
-    if (!issues.length) return { code: 0, line: `issue age: nothing of ${s.watch.project} open > 24 h`, issues };
+    const aged = body.open_over_24h_issues.filter((i) => i.project === s.watch.project);
+    // Keep booked issues in Watch's SLA counts, but don't file work already scheduled for a check.
+    // If the extra read fails, report the breach rather than infer a booking.
+    const waiting = await bookedChecks(
+      { url: base, token, project: s.watch.project },
+      aged.filter((i) => i.work_state === "blocked").map((i) => i.short_id),
+      now,
+      fetcher,
+    ).catch(() => new Set<string>());
+    const issues = aged.filter((i) => !waiting.has(i.short_id));
+    if (!issues.length)
+      return { code: 0, line: `issue age: nothing of ${s.watch.project} open > 24 h needs follow-up`, issues };
     const list = issues
       .slice(0, 12)
       .map(

@@ -600,6 +600,37 @@ describe("daily precheck", () => {
         .line,
     ).not.toContain("rebuild");
   });
+
+  test("a major in an image opens no session under any tag and is news once; the rest of the image still does", async () => {
+    const { s, stateDir } = product();
+    const t0 = 1_800_000_000_000;
+    const report = join(scratch(), "vulns.json");
+    const npm = { name: "domlib", version: "3.2.2", type: "npm", id: "GHSA-1", severity: "High", fixed: "4.1.0" };
+    const apk = { name: "zlib", version: "1.3", type: "apk", id: "CVE-2", severity: "High", fixed: "2.0" };
+    const run = (ref: string, hits: (typeof npm)[], now: number) => {
+      const images = [{ ref, owners: ["acme"], services: ["acme/api"], built: new Date(now - 3600_000).toISOString() }];
+      writeFileSync(report, JSON.stringify({ at: now, hits: hits.map((h) => ({ ...h, where: ref })), images }));
+      const env = {
+        KIT_SECURITY_BIN: binDir(),
+        KIT_HOST_ENV: "/dev/null",
+        KIT_SECURITY_VULNS_REPORT: report,
+        KIT_SECURITY_HOST_OWNER: "other",
+      };
+      return securityPrecheck(s, env, { run: fakeRun({}), now });
+    };
+    const md = () => readFileSync(join(stateDir, "security", "acme", "report.md"), "utf8");
+    expect((await run("acme/api:a1", [npm], t0)).code).toBe(1);
+    expect(md()).toContain("[image held new] image acme/api:a1");
+    expect(md()).toContain("npm domlib 3.2.2 -> 4.1.0 (High GHSA-1) held: major");
+    expect(digestLines(stateDir, "acme", t0 - 1)).toHaveLength(1);
+    // a release retags the image: still no session, and no second digest line
+    expect((await run("acme/api:b2", [npm], t0 + 86400_000)).code).toBe(1);
+    expect(digestLines(stateDir, "acme", t0 + 1)).toEqual([]);
+    // an OS package of the same image is this job's fix; the held one stays marked
+    expect((await run("acme/api:b2", [npm, apk], t0 + 2 * 86400_000)).code).toBe(0);
+    expect(md()).toContain("[image fix new] image acme/api:b2");
+    expect(md()).toContain("held: major");
+  });
 });
 
 test("fixed-time kind defaults start at a minute of the product's own; an own schedule is kept", async () => {
