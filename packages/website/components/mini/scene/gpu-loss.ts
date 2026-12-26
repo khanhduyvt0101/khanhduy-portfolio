@@ -85,7 +85,8 @@ export interface LossyDevice {
  * one lost device became dozens of unhandled "Instance dropped in popErrorScope" errors. A question that dies with its
  * device has no answer to tell (no error, no messages); without a loss the rejection stays an error.
  */
-export function settleQuestionsOnLoss(device: LossyDevice, ms = LOSS_NEWS_MS): void {
+export function settleQuestionsOnLoss(device: LossyDevice | null | undefined, ms = LOSS_NEWS_MS): void {
+  if (!device) return; // WebGL2
   const settle = <T, E>(answer: Promise<T>, empty: E): Promise<T | E> =>
     answer.catch(async (error: unknown) => {
       if (await lostWithin(device.lost, ms)) return empty;

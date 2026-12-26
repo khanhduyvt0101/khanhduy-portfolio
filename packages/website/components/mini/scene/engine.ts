@@ -118,8 +118,7 @@ async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life)
   };
   if (new URLSearchParams(location.search).has("debug")) (window as { __miniSteps?: unknown }).__miniSteps = steps;
   await renderer.init();
-  const device = (renderer.backend as { device?: LossyDevice | null }).device;
-  if (device) settleQuestionsOnLoss(device);
+  settleQuestionsOnLoss((renderer.backend as { device?: LossyDevice | null }).device);
   const flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
   const load = (url: string, srgb = true) => loadTexture(url, flipInBitmap, srgb);
   const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
@@ -445,9 +444,7 @@ async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life)
     try {
       render();
     } catch (error) {
-      cancelAnimationFrame(raf);
-      life.threw(error);
-      return;
+      return life.threw(error);
     }
     drewLast = true;
     // Dynamic resolution: while frames draw back to back (an animation, not the idle breath), a median gap above
