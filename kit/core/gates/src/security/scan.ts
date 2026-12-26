@@ -135,6 +135,13 @@ export function patchLevel(from: string, to: string): boolean {
   return mm(from) === mm(to) && cmpVersion(to, from) > 0;
 }
 
+/** No major between them; a `0.x` minor counts as one (semver: anything may break). */
+export function sameMajor(from: string, to: string): boolean {
+  const [a = "", am = ""] = from.replace(/^v/, "").split(".");
+  const [b = "", bm = ""] = to.replace(/^v/, "").split(".");
+  return a === b && (a !== "0" || am === bm);
+}
+
 export const HIGH = 7;
 
 type OsvPackage = {

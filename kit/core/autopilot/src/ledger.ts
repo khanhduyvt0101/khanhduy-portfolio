@@ -19,7 +19,8 @@ create table if not exists runs (
   cost_usd real not null default 0, pr_url text, issues text not null default '[]',
   phases text not null default '{}', summary text not null default '', action text not null default '',
   handoff text not null default '',
-  trust text not null default ''
+  trust text not null default '',
+  inputs text not null default ''
 );
 create index if not exists runs_started on runs (started_at);
 create table if not exists outbox (
@@ -66,10 +67,13 @@ const COLS = [
   "action",
   "handoff",
   "trust",
+  "inputs",
 ] as const;
 
-type Row = Omit<RunRecord, "issues" | "phases" | "handoff" | "trust" | "followup"> & {
+type Row = Omit<RunRecord, "issues" | "phases" | "inputs" | "handoff" | "trust" | "followup"> & {
   issues: string;
+  /** JSON array; "" = none recorded. */
+  inputs: string;
   phases: string;
   handoff: string;
   trust: string;
@@ -161,7 +165,7 @@ export class Ledger {
     this.db.exec(SCHEMA);
     // `handoff` came later (self-handling): add it to a ledger made by an older runner. Older runners on the same
     // machine name their columns, so the extra column with a default does not bother them.
-    // `trust` came with the decision layer (standard `security.md`) the same way.
+    // `trust` came with the decision layer (standard `security.md`) the same way, `inputs` with the attempt cap.
     // `releases.cmd_pid` came after the table's first test builds: add it where missing.
     if (
       !this.db
@@ -189,7 +193,7 @@ export class Ledger {
         if (!/duplicate column/i.test(String(e))) throw e;
       }
     const cols = this.db.query<{ name: string }, []>("pragma table_info(runs)").all();
-    for (const col of ["handoff", "trust"])
+    for (const col of ["handoff", "trust", "inputs"])
       if (!cols.some((c) => c.name === col)) {
         try {
           this.db.exec(`alter table runs add column ${col} text not null default ''`);
@@ -212,6 +216,7 @@ export class Ledger {
       phases: JSON.stringify(r.phases),
       handoff: r.handoff ?? "",
       trust: r.trust ?? "",
+      inputs: r.inputs?.length ? JSON.stringify(r.inputs) : "",
     };
     const set = COLS.filter((c) => c !== "run_id" && c !== "started_at")
       .map((c) => `${c} = excluded.${c}`)
@@ -525,5 +530,11 @@ export class Ledger {
 }
 
 function toRecord(r: Row): RunRecord {
-  return { ...r, issues: JSON.parse(r.issues) as string[], phases: JSON.parse(r.phases) as Record<string, number> };
+  const { inputs, ...rest } = r;
+  return {
+    ...rest,
+    issues: JSON.parse(r.issues) as string[],
+    ...(inputs ? { inputs: JSON.parse(inputs) as string[] } : {}),
+    phases: JSON.parse(r.phases) as Record<string, number>,
+  };
 }

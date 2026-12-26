@@ -162,6 +162,8 @@ export interface RunRecord {
   limits?: string;
   pr_url: string | null;
   issues: string[];
+  /** Bug runs: the Watch issues the session was asked to work on. An attempt counts here even when it names none. */
+  inputs?: string[];
   /** Seconds per phase: worktree, agent, gate, deploy. */
   phases: Record<string, number>;
   /** One or two sentences from the agent's `.autopilot/result.json`, and what a human must do (may be empty). */

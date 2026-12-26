@@ -28,21 +28,26 @@ export const FLEET_JOBS = [
 ] as const;
 export type FleetJob = (typeof FLEET_JOBS)[number];
 
+/**
+ * Every lane looks every 10 min: a slot waits for its lane's next look before it can queue, so an hourly release lane
+ * made releases start up to an hour late. A look costs no tokens and queues each fired slot once, however often it runs.
+ */
+const LANE_SPEC = { cron: "*/10 * * * *", marginMin: 15, budgetMs: 120_000 };
+/** How far back a lane looks the first time it evaluates a product (never replays history). */
+export const LANE_INTERVAL_MS = 10 * 60_000;
+
 /** Each fleet job's own cron (UTC), check-in margin (min) and tick budget (ms). */
 export const JOB_SPEC: Record<FleetJob, { cron: string; marginMin: number; budgetMs: number }> = {
-  "kit-lane-care": { cron: "*/10 * * * *", marginMin: 15, budgetMs: 120_000 },
-  "kit-lane-release": { cron: "20 * * * *", marginMin: 70, budgetMs: 300_000 },
-  "kit-lane-growth": { cron: "*/30 * * * *", marginMin: 40, budgetMs: 300_000 },
-  "kit-lane-custom": { cron: "*/15 * * * *", marginMin: 20, budgetMs: 300_000 },
-  "kit-lane-digest": { cron: "3 * * * *", marginMin: 70, budgetMs: 300_000 },
-  "kit-lane-platform": { cron: "*/10 * * * *", marginMin: 15, budgetMs: 120_000 },
+  "kit-lane-care": LANE_SPEC,
+  "kit-lane-release": LANE_SPEC,
+  "kit-lane-growth": LANE_SPEC,
+  "kit-lane-custom": LANE_SPEC,
+  "kit-lane-digest": LANE_SPEC,
+  "kit-lane-platform": LANE_SPEC,
   "kit-dispatch": { cron: "* * * * *", marginMin: 5, budgetMs: 50_000 },
   "kit-reaper": { cron: "*/15 * * * *", marginMin: 20, budgetMs: 300_000 },
 };
 export const laneJob = (lane: Lane) => `kit-lane-${lane}` as FleetJob;
-/** How far back a lane looks the first time it evaluates a product (never replays history). */
-export const laneIntervalMs = (lane: Lane) =>
-  ({ care: 10, release: 60, growth: 30, custom: 15, digest: 60, platform: 10 })[lane] * 60_000;
 
 export type Mode = "legacy" | "shadow" | "fleet";
 export type Entry = {

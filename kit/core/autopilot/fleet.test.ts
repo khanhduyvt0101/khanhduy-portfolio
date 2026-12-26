@@ -1,12 +1,13 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSettings } from "./src/config.ts";
 import { shadowDiff } from "./src/fleet/cli.ts";
 import { firings, nextFiring, parseCron } from "./src/fleet/cron.ts";
 import {
+  activeUnits,
   agedRank,
   type CheckIn,
   computeBreakers,
@@ -493,6 +494,167 @@ describe("fleet review fixes", () => {
   });
 });
 
+describe("dispatch passes within one tick", () => {
+  const care = (names: string[], kind = "ops-followup") =>
+    host(
+      Object.fromEntries(names.map((p) => [p, [[kind, kind, "*/5 * * * *"]] as [string, string, string][]])),
+      Object.fromEntries(names.map((p) => [p, { care: { mode: "fleet" as const } }])),
+    );
+  /** Units that end `runMs` after their start; `sleep` moves the clock. */
+  function simDeps(now: { t: number }, runMs: (id: string) => number) {
+    const f = fakeDeps(now);
+    const live = new Map<string, number>();
+    let most = 0;
+    const units = () => [...live].filter(([, until]) => until > now.t).map(([u]) => u);
+    f.deps.units = units;
+    f.deps.start = (shim) => {
+      const id = shim.replace(/.*kit-ap-/, "").replace(/\.sh$/, "");
+      f.started.push(id);
+      live.set(`kit-ap-${id}`, now.t + runMs(id));
+      most = Math.max(most, units().length);
+      return { code: 0, out: "" };
+    };
+    f.deps.sleep = async (ms) => {
+      now.t += ms;
+    };
+    return { ...f, most: () => most };
+  }
+  const names = Array.from({ length: 20 }, (_, i) => `p${i + 10}`);
+
+  test("quick skips give their slot back: one tick drains a queue the leases could never hold at once", async () => {
+    const dir = care(names);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const t0 = now.t;
+    const s = simDeps(now, () => 1_000);
+    await runLane(dir, "care", s.deps);
+    leases(dir, 2); // two long sessions: 4 slots left, 2 of them reserved
+    const r = await dispatch(dir, s.deps);
+    expect(r.started.length).toBe(20);
+    expect(r.held).toEqual([]);
+    expect(s.most()).toBeLessThanOrEqual(2); // never more at once than one pass admits
+    expect(now.t - t0).toBeLessThan(50_000);
+  });
+
+  test("runs that keep their slot are never overbooked, and the tick ends within its budget", async () => {
+    const dir = care(names);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const t0 = now.t;
+    const s = simDeps(now, () => 3600_000);
+    await runLane(dir, "care", s.deps);
+    const r = await dispatch(dir, s.deps);
+    expect(r.started.length).toBe(4); // cap 6, 2 kept for urgent/support
+    expect(r.held.length).toBe(16);
+    expect(now.t - t0).toBeLessThanOrEqual(50_000);
+  });
+
+  test("a pause flag set during the tick holds the rest, and an idle queue ends the tick at once", async () => {
+    const dir = care(names);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const s = simDeps(now, () => 1_000);
+    await runLane(dir, "care", s.deps);
+    const sleep = s.deps.sleep as (ms: number) => Promise<void>;
+    let naps = 0;
+    s.deps.sleep = async (ms) => {
+      naps++;
+      writeFileSync(join(dir, "PAUSED"), "");
+      await sleep(ms);
+    };
+    const r = await dispatch(dir, s.deps);
+    expect(r.started.length).toBe(4);
+    expect(r.held.every((h) => h.includes("paused (PAUSED)"))).toBe(true);
+    expect(naps).toBe(1); // held on purpose is no reason to look again
+  });
+
+  test("a second dispatcher does nothing while one runs, and the lock ends with its holder", async () => {
+    const dir = care(["acme"]);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const s = simDeps(now, () => 1_000);
+    await runLane(dir, "care", s.deps);
+    const holder = new Database(join(dir, "fleet", "dispatch.lock"), { create: true });
+    holder.exec("begin exclusive");
+    expect((await dispatch(dir, s.deps)).held).toEqual(["another dispatcher is running"]);
+    expect(s.started).toEqual([]);
+    holder.close(); // what the kernel does for a killed holder
+    await dispatch(dir, s.deps);
+    expect(s.started).toEqual(["acme-ops-followup"]);
+    now.t += 60_000;
+    expect((await dispatch(dir, s.deps)).held).toEqual([]); // and the tick gave its own lock back
+  });
+
+  test("a unit list that fails between passes starts nothing more", async () => {
+    const dir = care(names);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const s = simDeps(now, () => 1_000);
+    await runLane(dir, "care", s.deps);
+    const units = s.deps.units;
+    let reads = 0;
+    s.deps.units = () => {
+      if (reads++) throw new Error("systemctl list-units failed: exit 1");
+      return units();
+    };
+    const r = await dispatch(dir, s.deps);
+    expect(r.started.length).toBe(4);
+    expect(r.errors).toEqual(["systemctl list-units failed: exit 1"]);
+  });
+
+  test("only an inactive or failed unit has ended; a state nobody listed keeps its lease", () => {
+    const row = (u: string, active: string) => `${u}.service loaded ${active} x /bin/bash ${u}.sh --unit-run`;
+    const out = ["active", "activating", "deactivating", "refreshing", "failed", "inactive"].map((a) =>
+      row(`kit-ap-acme-${a}`, a),
+    );
+    expect(activeUnits(out.join("\n"))).toEqual([
+      "kit-ap-acme-active",
+      "kit-ap-acme-activating",
+      "kit-ap-acme-deactivating",
+      "kit-ap-acme-refreshing",
+    ]);
+  });
+
+  test("two writers of one product run one after the other in the same tick", async () => {
+    const dir = host(
+      {
+        acme: [
+          ["bugfix", "bugfix", "*/5 * * * *"],
+          ["feature", "feature", "*/5 * * * *"],
+        ],
+      },
+      { acme: { care: { mode: "fleet" } } },
+    );
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const s = simDeps(now, () => 1_000);
+    await runLane(dir, "care", s.deps);
+    await dispatch(dir, s.deps);
+    expect(s.started).toEqual(["acme-bugfix", "acme-feature"]);
+    expect(s.most()).toBe(1);
+  });
+
+  test("an ended run is settled by the next tick with its own end time, not at the reaper's", async () => {
+    const dir = care(["acme"]);
+    const now = { t: T("2026-12-15T10:06:00Z") };
+    const s = simDeps(now, () => 5_000);
+    await runLane(dir, "care", s.deps);
+    await dispatch(dir, s.deps);
+    const ended = now.t + 5_000;
+    mkdirSync(join(dir, "last"), { recursive: true });
+    const last = join(dir, "last", "acme.ops-followup.json");
+    writeFileSync(last, JSON.stringify({ status: "ok", outcome: "nothing" }));
+    utimesSync(last, ended / 1000, ended / 1000);
+    // a second run of the job that ends without a result of its own never inherits this one
+    const old = openQueue(dir);
+    old.exec(`insert into items select 'x', product, job, entry, lane, kind, priority, slot, enqueued_at, not_before,
+      expires_at, attempt, state, unit, ${ended + 1_000}, null, null, null from items`);
+    old.close();
+    now.t += 60_000;
+    await dispatch(dir, s.deps);
+    const db = openQueue(dir);
+    const [it, second] = db.query<Item, []>("select * from items order by started_at").all();
+    db.close();
+    expect([it?.state, it?.outcome, it?.ended_at]).toEqual(["done", "ok/nothing", ended]);
+    expect([second?.state, second?.outcome, second?.ended_at]).toEqual(["done", "ended", now.t]);
+    expect(JSON.parse(readFileSync(join(dir, "fleet", "status.json"), "utf8")).queue.running).toBe(0);
+  });
+});
+
 describe("fleet CLI", () => {
   test("fleet manifest --repo answers (the CLI must not import its own entry module and hang)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kit-fleet-cli-"));
@@ -878,17 +1040,17 @@ describe("cut-over gaps (contract v4)", () => {
 
   test("shadow diff: a slot the first tick looked back to (before --since) is matched, not missed", () => {
     const dir = host({ acme: [["release", "release", "41 * * * *"]] }, { acme: { release: { mode: "shadow" } } });
-    const since = T("2026-12-15T15:12:28Z");
+    const since = T("2026-12-15T14:47:28Z");
     const db = openQueue(dir);
     for (const [slot, at] of [
-      ["2026-12-15T14:41:00Z", "2026-12-15T15:20:45Z"],
-      ["2026-12-15T15:41:00Z", "2026-12-15T16:20:37Z"],
+      ["2026-12-15T14:41:00Z", "2026-12-15T14:50:45Z"],
+      ["2026-12-15T15:41:00Z", "2026-12-15T15:50:37Z"],
     ] as const)
       db.query(
         "insert into shadow (key, product, job, lane, slot, decided_at, would) values (?, 'acme', 'release', 'release', ?, ?, 'enqueue')",
       ).run(`acme|release|${slot}`, T(slot), T(at));
     db.query("insert into evals (lane, product, at, ok, note) values ('release', 'acme', ?, 1, '')").run(
-      T("2026-12-15T16:20:37Z"),
+      T("2026-12-15T15:50:37Z"),
     );
     db.close();
     const exDb = join(dir, "executions.db");
@@ -903,7 +1065,7 @@ describe("cut-over gaps (contract v4)", () => {
       JSON.stringify({ jobs: [{ id: "j1", name: "kit-ap-acme-release", next_run_at: "2026-12-15T16:41:00Z" }] }),
     );
     const d = shadowDiff(dir, jobsFile, exDb, since, T("2026-12-15T16:30:00Z"));
-    // 14:41 fired 29 min before the shadow started, inside the first tick's look-back: both sides saw it
+    // 14:41 fired 6 min before the shadow started, inside the first tick's look-back: both sides saw it
     expect(d.rows.find((r) => r.job === "release")).toMatchObject({ legacy: 2, shadow: 2, missed: [], extra: [] });
   });
 });

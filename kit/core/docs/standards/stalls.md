@@ -57,9 +57,14 @@ not slow. So every unit of work has a visible age, a budget and a named owner wh
    Why: items the normal job did not settle sat "in progress" for days (a build-queue feedback item 2 days, user
    reports 4 days) while every dashboard said green: the job that owned them was paused, its precheck filtered them,
    or it claimed them and never came back. Open counts were deliberately never attention, so nothing ever escalated.
-   A High/Critical vulnerable package whose fix the daily security job does not make (a new major) is an item too
-   (source `security`, 14 days): it stays on the Hub with its age, then an escalation run bumps or replaces it, or
-   accepts it with a date and a reason. Why: such findings were one digest line on their first day and then nobody's.
+   A High/Critical vulnerable package whose fix the daily security job does not make (a new major, or its tries are used
+   up; in a lockfile or in a running image) is an item too (source `security`, 24 h): then one escalation run per package
+   raises it in every product that carries it, or accepts it with a date and a reason. A PR an agent opened and left
+   open for 24 h (source `agent-prs`; not a draft, no live run, no `needs: owner(...)`) is one as well: the run lands it
+   through the full gate or closes it with the reason. Both are agent work, never an owner question: an unsettled item
+   goes to the next run a day later, three in all, before the owner hears of it once. Why: the security job reported
+   the same major as out of scope every day while 14 days passed before anyone was asked, and agents' finished PRs
+   stayed open for weeks because no job owned them.
    Check: `python3 -B host/host-tools/kit-sla/test_kit_sla.py`; `kit-sla status`.
    A `ROOTFIX-NEEDED` run-log line nobody owns gets an agent after 2 h too: `kit-sla lead-gate` wakes the escalation
    job for it (once per line, before any budget runs out); that run fixes it (`ROOTFIX-DONE <id> <proof>`) or names an

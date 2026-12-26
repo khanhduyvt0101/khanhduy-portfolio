@@ -19,7 +19,16 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { loadSettings } from "./config.ts";
-import { checkQueue, isoWeek, keywordData, newItems, QUEUE_FILE, type Queue, type QueueItem } from "./keywords.ts";
+import {
+  checkQueue,
+  isoWeek,
+  keywordData,
+  newItems,
+  QUEUE_FILE,
+  type Queue,
+  type QueueItem,
+  usedPostSlugProblem,
+} from "./keywords.ts";
 import type { Exec, Settings } from "./types.ts";
 import { realExec, writeAtomic } from "./util.ts";
 
@@ -502,6 +511,8 @@ export async function blogPrecheck(s: Settings, d: WeekDeps = {}): Promise<Prech
   const usedNow = (queue?.items ?? []).filter(
     (i) => i.status === "used" && Date.parse(i.used_at ?? "") >= weekStart(now),
   );
+  const badSlug = usedNow.map(usedPostSlugProblem).find(Boolean);
+  if (badSlug) return { code: 2, line: `blog week: ${badSlug}` };
   const start = async (kind: BlogTask["kind"], why: string, items: QueueItem[] = [], merged: string[] = []) => {
     const list = await Promise.all(
       items.map(async (it) => ({
@@ -542,9 +553,9 @@ export async function blogPrecheck(s: Settings, d: WeekDeps = {}): Promise<Prech
     if (merged.length) {
       const names = merged.map((i) => `${i.id} (${oneLine(i.used_by)})`).join(", ");
       const ids = merged.map((i) => i.id);
-      // no release step in this job (another process publishes what merged): nothing to release again, look at once
+      // Only a deploy that can run without a PR can ship the merged base directly.
       const job = s.jobs.find((j) => j.id === env.KIT_JOB) ?? s.jobs.find((j) => j.kind === "blog");
-      if (!job?.deploy || ids.some((id) => readSeen(s)?.notLive?.includes(id)))
+      if (!job?.deploy || job.merge === "controller" || ids.some((id) => readSeen(s)?.notLive?.includes(id)))
         return start("repair", `queue item ${names} is merged, but its post is not live: find out why`);
       const t = await start("release", `${names} is merged, not live`, [], ids);
       return { ...t, line: `KIT_RELEASE_PENDING: blog post ${names} is merged, not live` };

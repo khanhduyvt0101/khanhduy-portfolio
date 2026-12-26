@@ -7,12 +7,15 @@
  * records each image's build time) with no fix line is an `image rebuild` finding: rebuilt from its own definition
  * (fresh pinned base + the distro's security updates) through the same release, so fixes that no scanner names yet
  * and bases that moved never pile up.
+ * Held packages: an app package (npm, python, ...) whose fix leaves its major comes from a lockfile and is never this
+ * job's change. Such a line opens no session, whatever the image's tag; `kit-sla` owns it (source `security`).
  *
  * The report is written by root from scanner output: every field is re-checked here (types, safe charset, caps)
  * because it reaches an agent prompt.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { sameMajor } from "../../../gates/src/security/scan.ts";
 import type { Finding } from "./state.ts";
 
 /** Where the host-security module writes the scan (host setting `KIT_SECURITY_VULNS_REPORT` overrides). */
@@ -35,7 +38,13 @@ export interface ImagePackage {
   type: string;
   severity: string;
   id: string;
+  /** the fix is a new major of an app package: not this job's change */
+  held?: true;
 }
+
+/** Fixed by a newer base image or upstream tag; every other type is resolved from a lockfile. */
+const BASE_TYPES = new Set(["deb", "apk", "rpm", "go-module", "binary"]);
+const isHeld = (p: ImagePackage) => !BASE_TYPES.has(p.type) && !sameMajor(p.from, p.to);
 
 /** Does `owner` (a compose project or a mapped product id) belong to `product`? `<product>` or `<product>-...`. */
 export function ownedBy(owner: string, product: string): boolean {
@@ -104,10 +113,13 @@ export function imageFindings(
     const list = [...byPkg.values()].sort(
       (a, b) => (RANK[b.severity] ?? 0) - (RANK[a.severity] ?? 0) || (a.name < b.name ? -1 : 1),
     );
+    for (const p of list) if (isHeld(p)) p.held = true;
+    const open = list.filter((p) => !p.held);
     const use = mine.get(ref) as { services: string[]; unowned: boolean };
-    // the fingerprint is the set of fixes: a new fix for the same image is a new finding (and a new attempt budget)
-    const fp = `image|${ref}|${createHash("sha256")
-      .update(list.map((p) => `${p.type}|${p.name}|${p.to}`).join("\n"))
+    // the fingerprint is the set of fixes: a new fix for the same image is a new finding (and a new attempt budget); a
+    // line with held packages only leaves the ref out, so a release that retags the image is no news
+    const fp = `image|${open.length ? ref : "held"}|${createHash("sha256")
+      .update((open.length ? open : list).map((p) => `${p.type}|${p.name}|${p.to}`).join("\n"))
       .digest("hex")
       .slice(0, 16)}`;
     const worst = list[0] as ImagePackage;
@@ -120,6 +132,7 @@ export function imageFindings(
         services: use.services,
         packages: list.slice(0, MAX_PACKAGES),
         more: Math.max(0, list.length - MAX_PACKAGES),
+        ...(open.length ? {} : { held: true as const }),
       },
       ...(hostOwner ? { quiet: true } : {}),
     });
@@ -127,7 +140,8 @@ export function imageFindings(
   // weekly rebuild: an old image without a fix line (a fix line rebuilds it anyway); images nobody owns stay with
   // their host owner's fix lines only (a rebuild of a third-party tool image is the host's call)
   for (const [ref, use] of [...mine.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    if (maxAgeDays <= 0 || use.built === undefined || use.unowned || pkgs.has(ref)) continue;
+    const fixable = [...(pkgs.get(ref)?.values() ?? [])].some((p) => !p.held);
+    if (maxAgeDays <= 0 || use.built === undefined || use.unowned || fixable) continue;
     const days = Math.floor((now - use.built) / 86400_000);
     if (days < maxAgeDays) continue;
     findings.push({

@@ -37,6 +37,10 @@ if (fixes.includes(scenario)) {
     action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
     // the own idea a feature session names (ideas.ts)
     ...(existsSync(join(dir, "idea")) ? { idea: readFileSync(join(dir, "idea"), "utf8") } : {}),
+    // the user reports a session settles (feedback-settle.ts)
+    ...(existsSync(join(dir, "settle.json"))
+      ? { feedback: JSON.parse(readFileSync(join(dir, "settle.json"), "utf8")) }
+      : {}),
   };
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify(result));
   // effects the test wants this session to request (security.md rule 21)
@@ -69,6 +73,13 @@ if (fixes.includes(scenario)) {
   sh(["git", "commit", "-q", "-m", "fix: guard the null plan"]);
   mkdirSync(".autopilot", { recursive: true });
   writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "fixed", action: "" }));
+} else if (scenario === "fix-unnamed") {
+  // a change that names no issue (a run that could not find the cause and only added a diagnostic)
+  writeFileSync(`tag-${process.env.KIT_RUN_ID ?? n}-${n}.txt`, "report the endpoint\n");
+  sh(["git", "add", "-A"]);
+  sh(["git", "commit", "-q", "-m", "fix: report names the endpoint"]);
+  mkdirSync(".autopilot", { recursive: true });
+  writeFileSync(join(".autopilot", "result.json"), JSON.stringify({ summary: "added a tag", action: "" }));
 } else if (scenario === "fix-ci") {
   // a report-driven run that also edits CI (what an injected report would ask for)
   mkdirSync(join(".github", "workflows"), { recursive: true });

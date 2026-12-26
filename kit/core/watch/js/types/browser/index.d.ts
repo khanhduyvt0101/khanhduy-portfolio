@@ -153,6 +153,8 @@ export declare class BrowserWatch implements ModuleHost {
     private save;
     /** [session_id, window_id]; rotates after idle timeout (30 min) or 24 h. readOnly calls don't extend it */
     session(readOnly?: boolean): [string, string];
+    /** Passive replay reads neither create nor rotate an expired session. */
+    session(readOnly: true, rotate: false): [string, string] | null;
     onSession(cb: (sid: string, wid: string) => void): void;
     private activity;
     private decorate;

@@ -365,7 +365,10 @@ export class BrowserWatch implements ModuleHost {
   }
 
   /** [session_id, window_id]; rotates after idle timeout (30 min) or 24 h. readOnly calls don't extend it */
-  session(readOnly = false): [string, string] {
+  session(readOnly?: boolean): [string, string]
+  /** Passive replay reads neither create nor rotate an expired session. */
+  session(readOnly: true, rotate: false): [string, string] | null
+  session(readOnly = false, rotate = true): [string, string] | null {
     const t = Date.now()
     const fresh = tryIt(() => JSON.parse(this.store.get(this.ckey) ?? "null") as State | null, null)
     if (fresh?.s && (!this.st.s || fresh.s[0] > this.st.s[0]) && fresh.d === this.st.d) this.st.s = fresh.s // another tab
@@ -374,6 +377,7 @@ export class BrowserWatch implements ModuleHost {
     let wid = this.store.session(this.ckey + "_w") ?? ""
     let rotated = false
     if (!sid || t - last > idle || t - start > DAY) {
+      if (!rotate) return null
       sid = uuidv7(t); start = t; last = t; rotated = true
       wid = this.store.session(this.ckey + "_w", uuidv7(t))!
     }
@@ -395,7 +399,9 @@ export class BrowserWatch implements ModuleHost {
     if (!this.st) return
     it.distinct_id ??= this.st.d
     it.device_id = this.st.v
-    const [sid, wid] = this.session(it.type !== "event" || it.name === "$pageleave")
+    const [sid, wid] = it.type === "replay"
+      ? this.session(true, false) ?? []
+      : this.session(it.type !== "event" || it.name === "$pageleave")
     it.session_id = sid
     it.window_id = wid
     if (it.type === "error" && hasDom) it.request = { url: scrubUrl(location.href), headers: { Referer: document.referrer || undefined, "User-Agent": navigator.userAgent } }

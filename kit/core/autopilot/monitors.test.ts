@@ -145,6 +145,41 @@ test("changed and missing monitors are put, up-to-date ones kept, removed jobs d
   ]);
 });
 
+test("a job dropped before its first start: its monitor is disabled by --prune and by --off", async () => {
+  const s = settings({ stateDir: join(dir, "never-started") });
+  const bugfix = monitorConfig(s.jobs[1]!);
+  const live = [
+    remote("autopilot-acme-marketing", "30 3 * * 1,4", 105),
+    remote("autopilot-acme-bugfix", "13 1 * * *", bugfix.checkin_margin),
+    remote("autopilot-acme-platform-care", "3 23 * * *", 90), // another runner's slug with our prefix
+  ];
+  // a dry run registers nothing: the monitors stay unknown
+  monitors = [];
+  await syncMonitors(s, env, { dryRun: true });
+  monitors = live;
+  expect((await syncMonitors(s, env, { off: true, dryRun: true })).actions).toEqual([]);
+
+  monitors = [];
+  await syncMonitors(s, env); // both created, neither job has ever started
+  monitors = live;
+  const off = await syncMonitors(s, env, { off: true, dryRun: true });
+  expect(off.actions.map((a) => [a.action, a.slug]).sort()).toEqual([
+    ["disable", "autopilot-acme-bugfix"],
+    ["disable", "autopilot-acme-marketing"],
+  ]);
+
+  // marketing leaves kit.config before its first slot
+  const dropped = settings({ stateDir: s.stateDir, jobs: [{ id: "bugfix", kind: "bugfix", schedule: "daily 01:13" }] });
+  calls.length = 0;
+  const r = await syncMonitors(dropped, env, { prune: true });
+  expect(r.actions.filter((a) => a.action !== "keep").map((a) => [a.action, a.slug])).toEqual([
+    ["disable", "autopilot-acme-marketing"],
+  ]);
+  expect(calls.filter((c) => c.method === "PUT").map((c) => c.path)).toEqual([
+    "/v1/monitors/autopilot-acme-marketing?project=acme",
+  ]);
+});
+
 test("old watch: reported as unsupported, never replaced by a check-in; non-production runners skip", async () => {
   monitors = [remote("autopilot-acme-marketing", "30 3 * * *", 105)];
   old = true;

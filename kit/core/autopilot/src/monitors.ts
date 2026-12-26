@@ -6,17 +6,18 @@
  * schedule and reports false `missed` runs (daily -> twice a week: a miss every day until the next real slot). Whatever
  * (re)registers the jobs with the host's scheduler therefore also runs this: it puts every scheduled job's config on
  * its monitor (`PUT /v1/monitors/:slug`, write token; creates it before the first run) and disables the monitors of
- * jobs this runner started before but that are no longer scheduled. A job the host's scheduler holds paused (a freeze,
+ * jobs this runner started or registered before but that are no longer scheduled. A job the host's scheduler holds paused (a freeze,
  * a cut-over) keeps its config but its monitor is disabled (`paused`), or watch reports every paused slot as `missed`;
  * the next sync without it (resume) enables it again. It never records a run. Production runner only
  * (the check-ins are production-only too); a watch without the endpoint is reported, never worked around with a
  * check-in (every check-in status counts as a run).
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { toCron } from "./config.ts";
 import { queueWaitMs } from "./fleet/state.ts";
 import type { Job, Settings } from "./types.ts";
+import { writeAtomic } from "./util.ts";
 
 export const checkInSlug = (s: Settings, job: string) => `autopilot-${s.product}-${job}`;
 
@@ -60,6 +61,22 @@ export function startedJobs(s: Settings): string[] {
     : [];
 }
 
+const registeredFile = (s: Settings) => join(s.stateDir, "monitors", `${s.product}.json`);
+
+/**
+ * Jobs of this product whose monitor this runner put on watch (`<stateDir>/monitors/<product>.json`). A monitor exists
+ * before its job's first start, so `startedJobs` alone misses a job that is dropped before it ever ran: its monitor
+ * would stay enabled and report `missed` for good.
+ */
+export function registeredJobs(s: Settings): string[] {
+  try {
+    const jobs: unknown = JSON.parse(readFileSync(registeredFile(s), "utf8"));
+    return Array.isArray(jobs) ? jobs.filter((j): j is string => typeof j === "string") : [];
+  } catch {
+    return []; // none yet, or unreadable: the next sync writes it again
+  }
+}
+
 type Remote = {
   slug: string;
   schedule: string | null;
@@ -96,9 +113,9 @@ const same = (m: Remote, c: MonitorConfig, disabled: boolean) =>
 
 /**
  * Put every scheduled job's config on its watch monitor; `prune` also disables the monitors of jobs this runner
- * started before that are no longer scheduled anywhere (a job still in kit.config but not runnable on this host is
- * left alone: another host may run it). Monitors this runner never started are never touched (another runner may use
- * a slug with this product's prefix).
+ * started or registered before that are no longer scheduled anywhere (a job still in kit.config but not runnable on
+ * this host is left alone: another host may run it). Monitors this runner neither started nor registered are never
+ * touched (another runner may use a slug with this product's prefix).
  */
 export async function syncMonitors(
   s: Settings,
@@ -126,12 +143,17 @@ export async function syncMonitors(
   // every configured job's project, so --off and --prune reach a moved job's monitor too
   const projects = [...new Set([s.watch.project, ...s.jobs.filter((j) => j.schedule).map(projectOf)])];
   const paused = new Set((o.paused ?? []).map((j) => checkInSlug(s, j)));
+  const known = registeredJobs(s);
+  const own = [...new Set([...startedJobs(s), ...known])];
+  // written before the first PUT: a sync that dies half way leaves no monitor this runner does not know
+  const next = [...new Set([...known, ...jobs.map((j) => j.id)])].sort();
+  if (!o.dryRun && next.length > known.length) writeAtomic(registeredFile(s), `${JSON.stringify(next)}\n`);
   for (const project of projects) {
     const q = `project=${encodeURIComponent(project)}`;
     const res = await f(`${base}/v1/monitors?${q}`, { headers, signal: AbortSignal.timeout(20_000) });
     if (!res.ok) throw new Error(`watch GET /v1/monitors: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
     const remote = new Map(((await res.json()) as Remote[]).map((m) => [m.slug, m]));
-    // `off`: this host stops scheduling the product (kit-fleet remove): every monitor it started is disabled
+    // `off`: this host stops scheduling the product (kit-fleet remove): every monitor it started or registered is disabled
     const want = new Map(
       jobs
         .filter((j) => projectOf(j) === project)
@@ -184,7 +206,7 @@ export async function syncMonitors(
     }
     if (o.prune || o.off) {
       const configured = new Set(o.off ? [] : s.jobs.filter((j) => j.schedule).map((j) => j.id));
-      for (const job of startedJobs(s)) {
+      for (const job of own) {
         const slug = checkInSlug(s, job);
         const cur = remote.get(slug);
         if (configured.has(job) || !cur || cur.disabled || !cur.schedule) continue;

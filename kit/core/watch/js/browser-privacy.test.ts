@@ -4,10 +4,11 @@
  * loads no recorder and sends no event, but still reports errors (without a stored id). A browser signal wins over a
  * stored opt-in. Each scenario runs in its own process (`browser-privacy.fixture.ts`, a fake page).
  */
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { kitReplayOptions } from "./kit/browser.ts";
-import { replayPrivacy } from "./src/browser/replay.ts";
+import { BrowserWatch } from "./src/browser/index.ts";
+import { replayPrivacy, startReplay } from "./src/browser/replay.ts";
 
 type Run = {
   storageWrites: string[];
@@ -101,4 +102,56 @@ test("replay profiles: open is the default (sensitive fields only), mask-all mas
   expect(kitReplayOptions({ sampleRate: 1 })?.profile).toBe("open");
   expect(kitReplayOptions({ profile: "mask-all" })?.profile).toBe("mask-all");
   expect(kitReplayOptions(false)).toBeUndefined();
+});
+
+test("passive replay mutations cannot rotate an idle session, and activity resumes with a new snapshot", async () => {
+  const at = Date.UTC(2026, 11, 26, 3);
+  setSystemTime(at);
+  const watch = new BrowserWatch().init({
+    key: "fixture",
+    host: "https://watch.example.com",
+    persistence: "memory",
+    sessionIdleTimeoutSeconds: 60,
+  });
+  const sent: { seq: number; types: number[]; sid?: string }[] = [];
+  watch.client!.enqueue = (item) => {
+    const { seq, events } = item.replay as { seq: number; events: { type: number }[] };
+    sent.push({ seq, types: events.map((e) => e.type), sid: item.session_id });
+  };
+  let emit!: (e: { type: number }) => void;
+  const record = Object.assign(
+    (opts: Record<string, unknown>) => {
+      emit = opts.emit as typeof emit;
+      emit({ type: 2 });
+      return () => {};
+    },
+    { takeFullSnapshot: () => emit({ type: 2 }) },
+  );
+  const replay = startReplay(watch, {}, async () => ({ record }));
+  try {
+    await Promise.resolve();
+    const first = sent[0]!.sid;
+    emit({ type: 3 }); // buffered while active, but the timer flushes after expiry
+    setSystemTime(at + 61_000);
+    emit({ type: 3 });
+    replay.flush();
+    expect(sent).toEqual([
+      { seq: 0, types: [2], sid: first },
+      { seq: 1, types: [3], sid: first },
+    ]);
+    setSystemTime(at + 122_000);
+    emit({ type: 3 });
+    expect(sent).toHaveLength(2);
+    const [active] = watch.session(false);
+    expect(active).not.toBe(first);
+    emit({ type: 3 });
+    replay.flush();
+    expect(sent.slice(2)).toEqual([
+      { seq: 0, types: [2], sid: active },
+      { seq: 1, types: [3], sid: active },
+    ]);
+  } finally {
+    replay.stop();
+    setSystemTime();
+  }
 });

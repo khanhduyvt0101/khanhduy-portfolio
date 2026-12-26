@@ -29,6 +29,7 @@ import {
   LOST_RETRY_NOTE,
   leanProfileGap,
   readAnswer,
+  readFeedback,
   readFollowup,
   readIdea,
   readResolve,
@@ -58,6 +59,7 @@ import { addUsage, blankRun, finishRun, recoverRuns } from "./completion.ts";
 import { findJob } from "./config.ts";
 import { logRefused, tallyEffects } from "./effect-counts.ts";
 import { carryOut, checkRequests } from "./effects.ts";
+import { applySettles, checkSettles, type GivenReport } from "./feedback-settle.ts";
 import { fleetHold, startedPath } from "./fleet/state.ts";
 import {
   bookChecks,
@@ -66,6 +68,7 @@ import {
   kindTrust,
   markUnsettled,
   openTasks,
+  prIsOpen,
   prOf,
   releaseJobFor,
   rerunJob,
@@ -98,7 +101,7 @@ import {
   warmTree,
 } from "./git.ts";
 import { type IdeaBudget, ideaBudget, noteIdea, opensOwnIdea } from "./ideas.ts";
-import { actorOf, issueDetails, queueResolve, queueTransition, watchClient } from "./issues.ts";
+import { actorOf, detailIds, issueDetails, queueResolve, queueTransition, watchClient } from "./issues.ts";
 import {
   briefingOf,
   GATE_STATUS_CONTEXT,
@@ -137,6 +140,7 @@ import {
   type PhaseResult,
 } from "./sandbox/contained.ts";
 import { loadRelay, type RelayQuota, relayCredential } from "./sandbox/relay.ts";
+import { claimable } from "./signal.ts";
 import {
   applyEffects,
   captureGaps,
@@ -285,20 +289,13 @@ const LAND_RESERVE_S = 600;
 const GATE_FLOOR_S = 600;
 
 /**
- * Seconds the gate of a run may take: what is left of the run's limit minus the time landing needs (push + merge,
- * plus deploy and verify when the job deploys), at least `GATE_FLOOR_S`. A gate still waiting on remote lanes after
- * that is stopped and the run parked (`gate_queue`), instead of the unit's time limit killing a finished change.
+ * Seconds the gate of a run may take: what is left of the run's limit minus the time landing needs (push + merge), at
+ * least `GATE_FLOOR_S`. Deploy and verify are not subtracted: the scheduler gives them their own time on top of
+ * `timeoutMin` (`schedule` in main.ts). A gate still waiting on remote lanes after that is stopped and the run parked
+ * (`gate_queue`), instead of the unit's time limit killing a finished change.
  */
-export function gateBudgetS(job: Job, deadline: number, now = Date.now()): number {
-  const deploy =
-    job.deploy && typeof job.deploy === "object" && "run" in job.deploy
-      ? (job.deploy.timeoutS ?? 1800)
-      : job.deploy
-        ? 1800
-        : 0;
-  const verify = job.deploy ? (job.verify?.timeoutS ?? 300) : 0;
-  const left = Math.floor((deadline - now) / 1000);
-  return Math.max(GATE_FLOOR_S, left - LAND_RESERVE_S - deploy - verify);
+export function gateBudgetS(deadline: number, now = Date.now()): number {
+  return Math.max(GATE_FLOOR_S, Math.floor((deadline - now) / 1000) - LAND_RESERVE_S);
 }
 
 /**
@@ -591,6 +588,13 @@ export function releasePending(stdout: string): string | null {
 }
 
 /** The detail of a run that opened no session because its input is hostile (digest: `security` line). */
+/**
+ * The issues a run's open PR is for: the ones it named; a run that named none and was given exactly one worked on that
+ * one (its PR stays linked, so Watch does not show the issue as nobody's).
+ */
+const prIssues = (rec: RunRecord): string[] =>
+  rec.issues.length || rec.inputs?.length !== 1 ? rec.issues : rec.inputs;
+
 function hostileDetail(flagged: string[], resumed?: string): string {
   const what = flagged.length
     ? `the guard flagged ${flagged.slice(0, 5).join(", ")}${flagged.length > 5 ? ` (+${flagged.length - 5})` : ""} as a possible injection`
@@ -673,6 +677,23 @@ async function prepare(
       if (flagged.length || inputTrust === "hostile") {
         rec.trust = "hostile";
         throw new Stop("skipped", "hostile_input", hostileDetail(flagged));
+      }
+      // one open PR and two sessions a week per issue (autopilot.md rule 18), whatever precheck named them
+      if (given.length) {
+        const { open, held } = await claimable(s.stateDir, s.product, given, prIsOpen(s, exec));
+        if (!open.length) {
+          clearBusy(s, job.id);
+          throw new Stop(
+            "skipped",
+            "nothing_to_do",
+            held
+              .map((h) => `${h.id}: ${h.why}`)
+              .join("; ")
+              .slice(0, 300),
+          );
+        }
+        given = open;
+        if (urgentIssue && !open.includes(urgentIssue)) urgentIssue = null;
       }
     }
     if (check.code !== 0) {
@@ -835,6 +856,8 @@ async function locked(
   let output = "";
   /** The work session's `.autopilot/effects.json` (security.md rule 21), read once right after it: null = none. */
   let requested: unknown = null;
+  /** The work session's result.json `feedback` and the reports its briefing gave it (`feedback-settle.ts`). */
+  let settles: { raw: unknown; given: GivenReport[] } | null = null;
   /** Own-idea budget at the start (null = this run may build none) and the idea its session named (`ideas.ts`). */
   let ideas: IdeaBudget | null = null;
   let idea: string | null = null;
@@ -1816,6 +1839,7 @@ async function locked(
       if (resumed) {
         rec.pr_url = resumed.pr_url;
         rec.issues = [...resumed.issues];
+        rec.inputs = resumed.inputs;
       }
       const pre = await timed("preflight", () => releasePreflight(s, exec, tree.dir, job.id));
       if (!pre.ok) throw new Stop("failed", "preflight_failed", pre.reason);
@@ -1877,13 +1901,11 @@ async function locked(
       urgent = { title: start.title, owner };
     }
     // a run of operator/internal trust gets outsiders' text (feedback, Watch titles) as counts only (rule 14)
-    const { text: brief, ids: listed } = await briefingOf(
-      s,
-      exec,
-      tainted ? s.repoDir : tree.dir,
-      job.id,
-      rec.trust || "untrusted",
-    );
+    const {
+      text: brief,
+      ids: listed,
+      reports: given,
+    } = await briefingOf(s, exec, tainted ? s.repoDir : tree.dir, job.id, rec.trust || "untrusted");
     // Self-handling on: open asks belong to the follow-up job, not to the job's next run, except a leftover the
     // follow-up job handed back to this job (`handOff`).
     // a run of operator/internal trust never reads an ask an untrusted run of the same job wrote (rule 14)
@@ -1898,6 +1920,7 @@ async function locked(
       // the earlier run's session did the work: carry its words, issues and PR, run no agent
       rec.summary = resumed.summary;
       rec.pr_url = resumed.pr_url;
+      rec.inputs = resumed.inputs;
       for (const id of resumed.issues) claimed.add(id);
       rec.detail = `resumes run ${resumed.run_id}`;
     } else if (boxing && job.kind === "support") {
@@ -1921,10 +1944,27 @@ async function locked(
       if (Object.keys(job.effects).length) rmSync(join(tree.dir, ".autopilot", "effects.json"), { force: true });
       const prefetched = job.sandbox.prefetch ? await readPrefetch(job.sandbox.prefetch) : null;
       // a bug run reads each issue's stack before the session: a boxed one has no network to ask Watch itself
-      const issueDetail =
-        job.kind === "bugfix"
-          ? await issueDetails(watch, [...claimed, ...prep.given, ...listed], trustedRun(rec.trust), env)
-          : null;
+      let issueDetail: string | null = null;
+      if (job.kind === "bugfix") {
+        // what the session is asked to work on counts as an attempt on it, whether or not it names the issue afterwards. An issue
+        // the briefing lists that has an open PR or two runs behind it is not given again.
+        const rest = listed.filter((id) => !claimed.has(id) && !prep.given.includes(id));
+        const { open, held } = await claimable(s.stateDir, s.product, rest, prIsOpen(s, exec));
+        const asked = [...claimed, ...prep.given];
+        rec.inputs = detailIds(asked.length ? asked : open);
+        ledger.upsertRun(rec);
+        issueDetail = [
+          held.length
+            ? `Leave these issues alone in this run, others hold them: ${held
+                .slice(0, 10)
+                .map((h) => `${h.id} (${h.why})`)
+                .join("; ")}.`
+            : "",
+          await issueDetails(watch, [...asked, ...open], trustedRun(rec.trust), env),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+      }
       if (prep.ownIdea) ideas = ideaBudget(ideaState);
       await agent(
         tree.dir,
@@ -1943,10 +1983,13 @@ async function locked(
           issueDetail,
           issuesGiven: claimed.size + prep.given.length > 0,
           issueWithheld: job.kind === "bugfix" && trustedRun(rec.trust),
+          reportsGiven: given.length > 0,
         }),
         job.maxTurns,
       );
       Object.assign(rec, readResult(tree.dir));
+      // kept now, like the effects: a later fix or rebase session cannot swap it
+      if (given.length) settles = { raw: readFeedback(tree.dir), given };
       if (ideas) {
         idea = readIdea(tree.dir);
         // the budget is spent: this run may only finish an idea that was started before
@@ -2183,7 +2226,7 @@ async function locked(
           gitNotes.push(...r.stderr.split("\n").filter((l) => l.startsWith("[sandbox] ")));
           return { code: r.code, stdout: r.stdout, stderr: r.stderr };
         };
-        const g = await gate(s, run, tree.dir, "full", [], undefined, { timeoutS: gateBudgetS(job, deadline) });
+        const g = await gate(s, run, tree.dir, "full", [], undefined, { timeoutS: gateBudgetS(deadline) });
         if (g.timedOut) return [];
         // the base ran somewhere else than the change (the queue fell back): no like-for-like comparison, no cache
         if (baseWhere !== gateWhere) {
@@ -2331,7 +2374,7 @@ async function locked(
         // same fix again on one more PR
         ownIssues(w);
         ledger.upsertRun(rec);
-        for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: rec.pr_url });
+        for (const id of prIssues(rec)) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: rec.pr_url });
         if (e instanceof HeldInBox) {
           rec.action = ""; // held: no ask for a person; the follow-up closes it (security.md rule 19)
           throw new Stop("ok", "pr_open", `held: decision deny merge: ${e.message}`.slice(0, 300));
@@ -2391,7 +2434,7 @@ async function locked(
     }
     rec.pr_url = prUrl;
     ledger.upsertRun(rec);
-    for (const id of rec.issues) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
+    for (const id of prIssues(rec)) queueTransition(ledger, s, rec, id, "pr_open", { pr_url: prUrl });
     if (job.merge === "pr") {
       const range = `refs/remotes/origin/${s.baseBranch}...${work.head}`;
       const names = await exec(["git", "diff", "--name-only", "-z", "--no-renames", range], { cwd: tree.dir });
@@ -2518,7 +2561,7 @@ async function locked(
                   const pushed = boxHead;
                   return boxGate("full", undefined, {
                     base: `origin/${s.baseBranch}`,
-                    timeoutS: gateBudgetS(job, deadline),
+                    timeoutS: gateBudgetS(deadline),
                   }).then((g) => {
                     // the status goes on the pushed sha: a gate that changed tracked files did not pass on it
                     if (g.ok && boxHead !== pushed)
@@ -2770,6 +2813,35 @@ async function locked(
       rec.outcome = "effects_refused";
     }
   }
+  if (settles?.raw && settled && !interrupt.aborted)
+    gitNotes.push(
+      ...(await settleReports(settles).catch((e) => [
+        `[feedback] nothing settled (${e instanceof Error ? e.name : "error"})`,
+      ])),
+    );
+  async function settleReports(x: { raw: unknown; given: GivenReport[] }): Promise<string[]> {
+    const canaries = canaryValues(s.security.canaryFiles);
+    if (canaries.missing.length) return ["[feedback] decision deny: canary file unreadable: nothing settled"];
+    const checked = checkSettles(x.raw, x.given, {
+      merged: rec.outcome === "merged" || rec.outcome === "released",
+      pr: rec.pr_url,
+      runId,
+      canaries: canaries.values,
+    });
+    const lines = checked.refused.map((r) => `[feedback] decision deny: ${r}`);
+    if (checked.attack)
+      await reportSecurity(
+        ledger,
+        s,
+        { id: `${runId}:feedback`, kind: "canary", what: `${job.id} run ${runId}: a canary value in \`feedback\`` },
+        { exec, env },
+      ).catch(() => false);
+    if (!checked.ok.length) return lines;
+    const { adminFrom } = await import("../../feedback/src/report/support-precheck.ts");
+    const admin = adminFrom(env);
+    if (typeof admin === "string") return [...lines, `[feedback] nothing settled: ${admin}`];
+    return [...lines, ...(await applySettles(admin, checked.ok)).map((l) => `[feedback] ${l}`)];
+  }
   async function effectsOf(): Promise<string[]> {
     const canaries = canaryValues(s.security.canaryFiles);
     const checked = checkRequests(requested, job, { canaries: canaries.values, canaryMissing: canaries.missing });
@@ -3011,7 +3083,7 @@ async function gateWithFixes(
     const url = runPageUrl(s, job.id, runId);
     let g = await ops.gate(name, url ? { KIT_GATE_STATUS_URL: url } : undefined, {
       base: `origin/${s.baseBranch}`,
-      timeoutS: gateBudgetS(job, deadline),
+      timeoutS: gateBudgetS(deadline),
     });
     if (g.timedOut) throw new GateQueued(work, g.reason);
     if (g.ok) {
@@ -3120,7 +3192,7 @@ async function ensureGateStatus(
     "full",
     [],
     { KIT_GATE_STATUS: "1", ...(url ? { KIT_GATE_STATUS_URL: url } : {}) },
-    { base: `origin/${s.baseBranch}`, timeoutS: gateBudgetS(job, deadline) },
+    { base: `origin/${s.baseBranch}`, timeoutS: gateBudgetS(deadline) },
   );
   if (g.timedOut) throw new GateQueued(work, g.reason);
   if (g.needsHuman) throw new Stop("failed", "human_needed", g.reason);
@@ -3599,17 +3671,15 @@ async function followupSettle(
   // A failed run whose change is already shipped is settled from history; one whose change waits on its open PR is
   // resumed (that PR merged and released), never left as "fix not proven" behind a re-run with nothing to do.
   const direct = [] as typeof prove;
-  for (const p of prove)
+  const handledByPr = new Set<string>();
+  for (const p of prove) {
     if (p.job !== p.task.run.job || !(await finishByPr(s, ledger, exec, env, p.task, p.note))) direct.push(p);
+    else handledByPr.add(p.job);
+  }
   prove.splice(0, prove.length, ...direct);
   await flushOutbox(ledger, s, env).catch(() => null);
-  const rerun = [
-    ...new Set([
-      ...prove.map((p) => p.job),
-      ...fu.rerun.map((n) => resolveJobId(s, n)).filter((id): id is string => !!id),
-      ...handed,
-    ]),
-  ];
+  const explicit = fu.rerun.map((n) => resolveJobId(s, n)).filter((id): id is string => !!id && !handledByPr.has(id));
+  const rerun = [...new Set([...prove.map((p) => p.job), ...explicit, ...handed])];
   const shipped = new Map<string, string | null>();
   const shippedFor = async (t: Task) => {
     if (!shipped.has(t.run.run_id)) {
@@ -3628,6 +3698,20 @@ async function followupSettle(
     if (fleetHold(s.stateDir, s.product, id)) {
       heldIds.add(id);
       continue;
+    }
+    // An operator handoff can name a job whose failed release went to the digest and is no longer an open task.
+    // A fresh run would hit the precheck and miss the merged change. Resume only the latest real verdict.
+    if (explicit.includes(id) && !prove.some((p) => p.job === id)) {
+      const last = ledger
+        .listRuns(Date.now() - 7 * 86_400_000, 3000, s.product)
+        .find((r) => r.job === id && !r.run_id.includes(".") && r.status !== "running" && r.status !== "skipped");
+      if (last?.status === "failed" && last.outcome === "deploy_failed" && !ledger.getRun(`${last.run_id}.closed`)) {
+        const note = `requested by ${jobId} run ${rec.run_id}`;
+        if (await finishByPr(s, ledger, exec, env, { type: "fix", run: last }, note)) {
+          await flushOutbox(ledger, s, env).catch(() => null);
+          continue;
+        }
+      }
     }
     const r = await rerunJob(s, exec, id, budget, env);
     ran.add(id);

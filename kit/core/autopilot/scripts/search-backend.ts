@@ -22,6 +22,7 @@ import {
   daySample,
   type Inspection,
   inspectionProblems,
+  liveSitemaps,
   type Problem,
   type SitemapStatus,
   sitemapProblems,
@@ -160,7 +161,7 @@ export async function backendHealth(
 ): Promise<Problem[]> {
   const site = { engine: "google", site: property };
   const maps = await backendRows(b, "site.sitemaps", site, fetchImpl);
-  const problems = sitemapProblems(sitemapsOf(maps));
+  const problems = sitemapProblems(await liveSitemaps(sitemapsOf(maps), property));
   const sample = daySample(urls, inspect);
   if (!sample.length) return problems;
   const inspected = await backendRows(b, "site.inspect", { ...site, urls: sample }, fetchImpl);

@@ -488,6 +488,7 @@ export function createLauncher(
   const btn = document.createElement("button");
   btn.type = "button";
   btn.id = "kit-support-chat-launcher";
+  btn.setAttribute("data-watch-block", "");
   btn.setAttribute("aria-label", label);
   btn.setAttribute("aria-expanded", "false");
   btn.title = label;
@@ -579,6 +580,7 @@ export function createLauncher(
     if (!trash) {
       trash = document.createElement("div");
       trash.id = "kit-support-chat-trash";
+      trash.setAttribute("data-watch-block", "");
       trash.setAttribute("aria-hidden", "true");
       trash.innerHTML = TRASH_SVG;
       document.body.appendChild(trash);
@@ -642,6 +644,7 @@ export function createLauncher(
       if (!drag.on) return;
       btn.style.transform = `translate3d(${drag.dx}px,${drag.dy}px,0)`;
       hide.style.display = "none";
+      applied = "";
       if (trashHot(e.clientX, e.clientY)) trash?.setAttribute("data-hot", "");
       else trash?.removeAttribute("data-hot");
     },
@@ -663,6 +666,7 @@ export function createLauncher(
   const hide = document.createElement("button");
   hide.type = "button";
   hide.id = "kit-support-chat-hide";
+  hide.setAttribute("data-watch-block", "");
   hide.setAttribute("aria-label", hideLabel);
   hide.title = hideLabel;
   hide.innerHTML = `<span>${HIDE_ICON}</span>`;
@@ -716,6 +720,7 @@ export function createLauncher(
   let unread = 0;
   let lastPath = location.pathname;
   let destroyed = false;
+  let applied = "";
 
   function recolor() {
     // the page under the button's spot (or its corner before the first placement)
@@ -725,11 +730,14 @@ export function createLauncher(
     const cy = window.innerHeight - at.y - size / 2;
     const { bg, fg, ring } = brandColors(o, backgroundAt(cx, cy, isOurs));
     for (const el of [btn, hide]) {
-      el.style.setProperty("--kit-sc-bg", bg);
-      el.style.setProperty("--kit-sc-fg", fg);
+      if (el.style.getPropertyValue("--kit-sc-bg") !== bg) el.style.setProperty("--kit-sc-bg", bg);
+      if (el.style.getPropertyValue("--kit-sc-fg") !== fg) el.style.setProperty("--kit-sc-fg", fg);
     }
-    if (ring) btn.style.setProperty("--kit-sc-ring-shadow", `0 0 0 2px ${ring}`);
-    else btn.style.removeProperty("--kit-sc-ring-shadow");
+    const shadow = ring ? `0 0 0 2px ${ring}` : "";
+    if (btn.style.getPropertyValue("--kit-sc-ring-shadow") !== shadow) {
+      if (shadow) btn.style.setProperty("--kit-sc-ring-shadow", shadow);
+      else btn.style.removeProperty("--kit-sc-ring-shadow");
+    }
     saveEarly({ bg, fg, ...(ring ? { ring } : {}), label });
   }
 
@@ -754,10 +762,14 @@ export function createLauncher(
   }
   showIcon(false);
 
-  /** Writes only (no layout reads): safe anywhere. `p` = where the button goes; the visitor's collapse turns it into
+  /** No layout reads: safe anywhere. `p` = where the button goes; the visitor's collapse turns it into
    *  the edge tab at the right edge (at the button's height on that side). */
   function apply(p: Placement) {
     const size = launcherSize();
+    const showHide = !open && !closedHidden && !matchMedia("(hover: none), (pointer: coarse)").matches;
+    const layout = JSON.stringify([p, size, open, fullscreen, collapsed, o.offset?.y, showHide]);
+    if (layout === applied) return;
+    applied = layout;
     hide.style.display = "none";
     // Nothing of ours over an open full-screen panel (phones): its header closes it.
     if (open && fullscreen) {
@@ -787,7 +799,7 @@ export function createLauncher(
       badge.style.left = "";
       badge.style.right = "-5px";
       // touch screens drag instead (also when a page's CSP drops our stylesheet)
-      if (!open && !closedHidden && !matchMedia("(hover: none), (pointer: coarse)").matches) {
+      if (showHide) {
         // The "x" badge centred 4 px inside the button's top-left corner.
         const half = hideBox / 2;
         hide.style.left = hide.style.right = "";
@@ -861,22 +873,17 @@ export function createLauncher(
       cancelIdle = idle(runPlacement, 1000);
       return;
     }
-    // Hit tests must not see the button itself (visibility changes no layout).
-    btn.style.visibility = hide.style.visibility = "hidden";
-    try {
-      do {
-        const r = steps.next();
-        if (r.done) {
-          steps = null;
-          waitingSince = null;
-          placed = r.value;
-          apply(r.value);
-          return;
-        }
-      } while (deadline.timeRemaining() > 6);
-    } finally {
-      btn.style.visibility = hide.style.visibility = "";
-    }
+    // The hit test already skips our elements. Do not hide them while probing an unchanged page.
+    do {
+      const r = steps.next();
+      if (r.done) {
+        steps = null;
+        waitingSince = null;
+        placed = r.value;
+        apply(r.value);
+        return;
+      }
+    } while (deadline.timeRemaining() > 6);
     cancelIdle = idle(runPlacement, 1000);
   }
 
@@ -901,9 +908,7 @@ export function createLauncher(
       // Open: the close button where the launcher was (a tab grows to the full button); hidden when the panel
       // fills the screen (its own header closes it). Writes only.
       if (fullscreen) {
-        btn.style.display = "none";
-        hide.style.display = "none";
-        btn.dataset["mode"] = "hidden";
+        apply({ mode: "hidden" });
         return;
       }
       openAt ??= lastShown.mode === "hidden" ? { corner: o.corner ?? "bottom-right", y: y0() } : lastShown;

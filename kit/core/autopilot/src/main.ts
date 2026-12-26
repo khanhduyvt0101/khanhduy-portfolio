@@ -69,8 +69,8 @@ const USAGE = `autopilot <command> [--json] [--repo <dir>]
   monitors [--prune|--off] [--paused <job,...>] [--dry-run]  put every scheduled job's config (schedule, margin, max
                             runtime) on its watch monitor WITHOUT a check-in (production runner, write token): run it
                             wherever the schedule is (re)registered or a job is paused/resumed; --prune disables the
-                            monitors of jobs this runner started that are no longer scheduled, --off all of them (the
-                            host stops scheduling the product), --paused those of jobs the scheduler holds paused (the
+                            monitors of jobs this runner started or registered that are no longer scheduled, --off
+                            all of them (the host stops scheduling the product), --paused those of jobs the scheduler holds paused (the
                             next sync without them enables them again). Exit 1
                             when a monitor could not be updated (or watch lacks the endpoint)
   report digest [--fleet]   send the daily digest of this product (or one line per product of this machine); the

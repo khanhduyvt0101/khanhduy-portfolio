@@ -138,8 +138,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     commits the base already holds are dropped (nothing left = `no_change`); a real conflict gets one agent session
     to rebase, then the gate; only then `merge_conflict`, nothing merged. The run's full gate checks only the steps
     the change since the base touches (`--affected --base origin/<base>`: the base carries its own green gate, so a
-    content change waits on no device lane) within the run's time left minus landing (push, merge, deploy, verify;
-    at least 10 min); no verdict by then (remote lanes still queued) = the change waits on its PR, `skipped` /
+    content change waits on no device lane) within the run's time left minus landing (push, merge; at least
+    10 min; deploy and verify have their own time on top of `timeoutMin`); no verdict by then (remote lanes still queued) = the change waits on its PR, `skipped` /
     `gate_queue`, resumed by `autopilot retry` (30 min, 6 h), never a killed run. `PAUSED` is checked again
     before PR, merge and deploy; `autopilot.dailyBudgetUsd` caps a product's spend per 24 h (default 5 USD, `over_budget`, the
     owner hears it once). The run event lists the time limit and any turn and USD limits passed to the driver.
@@ -226,10 +226,14 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     nobody on it (the host's `kit-sla` wakes the product's bugfix job for it then, not at its next daily slot), and a
     claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
     > 24 h unless it is `blocked` with a note naming the owner's step: the product digest checks it daily
-    (`autopilot issue-age`) and hands a breach to the follow-up job as ONE task a day. A fix names its repro and how
+    (`autopilot issue-age`) and hands a breach to the follow-up job as ONE task a day. A valid dated check (rule 17)
+    keeps the issue open but suppresses duplicate handoffs and scheduled bugfix runs until two hours after the
+    check. A fix names its repro and how
     it was verified; a close without a code change names the fix that shipped and the proof; watch records a resolve
     only with its note and counts a return after such a close as `reopened`, never as a failed fix. An issue that
-    took 2 agent runs in 7 days gets no third: the daily digest lists it for the owner. The follow-up job re-runs
+    took 2 agent runs in 7 days gets no third: the daily digest lists it for the owner. A run counts for every issue
+    its session was asked to work on (ledger `inputs`), named in its result or not. An issue whose PR from an earlier run
+    is still open gets no new run (`claimable`, checked after any precheck that names issues). The follow-up job re-runs
     (`retry`) any job, but gives an agent session only to failures and asks of signal jobs (kinds `bugfix`,
     `support`, `release`); those of other jobs go to the digest. A run whose PR is merged and whose release failed
     is finished by a resume that releases the base (a plain re-run finds nothing to change), never closed unreleased.
@@ -244,6 +248,7 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     `dispatch` starts them by priority under the host's lease cap (2 leases kept for urgent/support/platform-lane
     work, one writing run per product; a waiting item gains a rank per 30 min or third of its TTL, and once aged to
     rank 2 it needs only the reserved leases free, so low work starts before its TTL and one lease stays for urgent),
+    looking again every 2 s within its tick while work waits for a slot (most starts are prechecks that end in seconds),
     and a separate `reap` settles runs, opens breakers per (product, job, failure
     class; infra never counts, a release on its first `deploy_failed`) and checks per-product freshness. Ownership is per (product,
     lane): `legacy` | `shadow` | `fleet` (`<state>/fleet/owners.json`), re-checked at claim time; kit.config

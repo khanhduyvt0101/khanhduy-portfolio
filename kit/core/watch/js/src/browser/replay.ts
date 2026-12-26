@@ -65,7 +65,9 @@ export function startReplay(w: BrowserWatch, o: ReplayOptions = {}, load: () => 
   }
   const emit = (ev: { type: number }) => {
     try {
-      const [s, wi] = w.session(true)
+      const current = w.session(true, false)
+      if (!current) return
+      const [s, wi] = current
       // the session changed without a rotation callback here (another tab rotated it and this tab adopted it):
       // the new session needs its own full snapshot or its replay is incremental events nothing can play
       if (s !== sid) {
@@ -80,6 +82,7 @@ export function startReplay(w: BrowserWatch, o: ReplayOptions = {}, load: () => 
   }
   const timer = setInterval(() => flush(), 5000)
   w.onSession((s, wi) => {
+    if (stopped) return
     flush()
     sid = s; wid = wi; seq = 0
     try { rec?.takeFullSnapshot?.(true) } catch { /* */ }

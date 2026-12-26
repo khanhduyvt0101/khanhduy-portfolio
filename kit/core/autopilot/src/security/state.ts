@@ -25,8 +25,10 @@ export interface Finding {
   image?: {
     ref: string;
     services: string[];
-    packages: { name: string; from: string; to: string; type: string; severity: string; id: string }[];
+    packages: { name: string; from: string; to: string; type: string; severity: string; id: string; held?: true }[];
     more: number;
+    /** every fix is a new major of an app package: no session, `kit-sla` owns it */
+    held?: true;
     capped?: boolean;
     /** no package with a fix: the image is older than the weekly rebuild age (`images.ts`) */
     rebuild?: true;
@@ -95,13 +97,15 @@ export function writeReport(stateDir: string, product: string, r: SecurityReport
     "Values are never shown. `patch`, `image fix` and `image rebuild` lines are the only changes this job applies itself; `fixed` lines were already put back by the host.",
     "",
     ...r.findings.flatMap((f) => {
-      const fix = f.image && !f.image.capped;
-      const head = `- [${f.kind}${f.patch ? (f.patch.minor ? " patch minor" : " patch") : ""}${fix ? (f.image?.rebuild ? " rebuild" : " fix") : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${oneLine(f.text)}`;
+      const fix = f.image && !f.image.capped && !f.image.held;
+      const head = `- [${f.kind}${f.patch ? (f.patch.minor ? " patch minor" : " patch") : ""}${fix ? (f.image?.rebuild ? " rebuild" : " fix") : f.image?.held ? " held" : ""}${f.live ? " LIVE" : ""}${f.firstSeen >= r.at ? " new" : ""}] ${oneLine(f.text)}`;
       if (!f.image) return [head];
       return [
         head,
         `  - services: ${f.image.services.join(", ") || "(none named)"}`,
-        ...f.image.packages.map((p) => `  - ${p.type} ${p.name} ${p.from} -> ${p.to} (${p.severity} ${p.id})`),
+        ...f.image.packages.map(
+          (p) => `  - ${p.type} ${p.name} ${p.from} -> ${p.to} (${p.severity} ${p.id})${p.held ? " held: major" : ""}`,
+        ),
         ...(f.image.more ? [`  - (+${f.image.more} more packages)`] : []),
       ];
     }),

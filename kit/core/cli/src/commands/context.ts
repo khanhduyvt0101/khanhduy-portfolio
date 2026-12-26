@@ -8,6 +8,7 @@ import type { Ctx } from "../ctx.ts";
 import { git } from "../git.ts";
 import { drift, findRoot, loadManifest, type Manifest, pendingOf } from "../manifest.ts";
 import { KitError, ok, type Result } from "../result.ts";
+import { type FeedbackRow, FULL_KINDS, fullReports } from "./context-feedback.ts";
 import { researchBrief, type SearchRow } from "./context-research.ts";
 
 /**
@@ -193,14 +194,42 @@ export function feedbackctlPath(): string | undefined {
 }
 
 /**
+ * What a full-text section needs from the feedback module next to this one (screen, triage rules, admin client) and
+ * from Watch; null when the module is not installed (then the section is counts only: no text goes out unscreened).
+ */
+async function feedbackModule(env: ProviderEnv, app: string, api?: { url: string; token: string }) {
+  const dir = "../../../feedback/src/report";
+  if (!existsSync(join(import.meta.dir, dir, "screen.ts"))) return null;
+  const { screenText } = (await import(`${dir}/screen.ts`)) as typeof import("../../../feedback/src/report/screen.ts");
+  const triage = (await import(`${dir}/triage.ts`)) as typeof import("../../../feedback/src/report/triage.ts");
+  const admin = api
+    ? triage.apiAdmin(api.url, api.token, fetch, "kit-context")
+    : triage.cliAdmin(feedbackctlPath() ?? "feedbackctl", "kit-context");
+  let sql: ((q: string) => Promise<Record<string, unknown>[]>) | null = null;
+  try {
+    const access = watchAccess(env);
+    // the whole briefing has 120 s: a slow Watch costs the timeline, never the reports
+    sql = async (q) => (await watchSql(access, q, 15_000)).rows;
+  } catch {}
+  return {
+    show: (id: string) => admin.show(id) as Promise<FeedbackRow>,
+    screen: (text: string) => screenText(text, process.env, app),
+    classify: (r: FeedbackRow) => triage.classifyReport(r),
+    sql,
+  };
+}
+
+/**
  * Open user reports from the Feedback service's admin API (the API `feedbackctl list` uses): GET
  * <url>/admin/v1/feedback?app=<id>&status=open&limit=50 with the bearer token named by `tokenEnv` (default
  * `FEEDBACKCTL_TOKEN`). The service has no `/api/kit/context`. Message previews are user text: a briefing, not a log.
+ * A `bugfix` or `feature` job gets the reports it owns in full instead (`context-feedback.ts`).
  */
 export const feedbackProvider: Provider = {
   id: "feedback",
   channel: "feedback",
-  async run({ config, manifest, offline }) {
+  async run(env) {
+    const { config, manifest, offline, kind } = env;
     const configured: ServiceRef | undefined = config.services?.feedback;
     const envUrl = process.env.FEEDBACKCTL_URL?.trim();
     const service: ServiceRef | undefined = configured?.url ? configured : envUrl ? { url: envUrl } : undefined;
@@ -243,10 +272,15 @@ export const feedbackProvider: Provider = {
     const reports = (body.reports ?? []).filter((r) => !r.deleted);
     const byStatus: Record<string, number> = {};
     for (const r of reports) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    const counts = { open: reports.length, more: Boolean(body.next_cursor), byStatus };
+    if (FULL_KINDS.includes(kind)) {
+      const full = await feedbackModule(env, app, viaCli ? undefined : { url: service?.url ?? "", token: token ?? "" });
+      if (!full)
+        return { ...counts, reports: [], withheld: "the feedback module (guard screen) is not installed: counts only" };
+      return { ...counts, ...(await fullReports(reports as FeedbackRow[], kind, full)) };
+    }
     return {
-      open: reports.length,
-      more: Boolean(body.next_cursor),
-      byStatus,
+      ...counts,
       reports: reports.slice(0, 20).map((r) => ({
         id: r.id,
         kind: r.kind,
@@ -330,12 +364,13 @@ export function watchAccess({ config, manifest, offline }: ProviderEnv): {
 export async function watchSql(
   access: { url: string; project: string; token: string },
   query: string,
+  timeoutMs = 60_000,
 ): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
   const response = await fetch(new URL("/v1/sql", access.url), {
     method: "POST",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/json" },
     body: JSON.stringify({ project: access.project, query }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Unavailable(`watch /v1/sql answered HTTP ${response.status}`);
   const body = (await response.json()) as { columns?: string[]; rows?: unknown[][]; truncated?: boolean };

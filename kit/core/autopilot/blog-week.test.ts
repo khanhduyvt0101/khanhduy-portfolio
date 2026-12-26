@@ -196,6 +196,9 @@ test("merged but not live: released again once, then repaired; a used-up image q
   const noDeploy = { ...live.s, jobs: live.s.jobs.map((j) => ({ ...j, deploy: false as const })) };
   await blogPrecheck(noDeploy, live);
   expect(readTask(live.s, "R1")?.kind).toBe("repair");
+  const controller = { ...live.s, jobs: live.s.jobs.map((j) => ({ ...j, merge: "controller" as const })) };
+  expect((await blogPrecheck(controller, live)).line).toStartWith("blog week: repair:");
+  expect(readTask(live.s, "R1")?.kind).toBe("repair");
   if (!task) return;
   expect(await notLiveAfter(live.s, task, { ...live, waitS: 0 })).toContain("no new post counts");
   await blogPrecheck(live.s, live);
@@ -213,6 +216,19 @@ test("merged but not live: released again once, then repaired; a used-up image q
   full.s.blogImageCommand = "exit 75 #";
   await seenLastWeek(full);
   expect(await blogPrecheck(full.s, full)).toMatchObject({ code: 1, line: expect.stringContaining("image quota") });
+});
+
+test("a branch in used_by cannot turn a live post into a pending deploy", async () => {
+  const used = item({ status: "used", used_by: "ap/blog/run-1", used_at: "2026-12-22T05:00:00Z" });
+  const live = setup([used], { extra: 1 });
+  await seenLastWeek(live);
+  live.sitemap.push("/blog/fresh");
+  live.pages["/blog/fresh"] = post("fresh");
+  expect(await blogPrecheck(live.s, live)).toEqual({
+    code: 2,
+    line: "blog week: n1: used_by must be the post slug, not a branch, path or URL",
+  });
+  expect(readTask(live.s, "R1")).toBeNull();
 });
 
 test("no usable keyword: the blog job starts the keywords job; two passing items end the keywords job", async () => {

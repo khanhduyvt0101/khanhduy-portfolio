@@ -25,7 +25,7 @@ uploads that build as is, so debug ids and uploaded source maps still match. `--
 config that keeps production under `env.<section>`: it is passed as wrangler `--env` to every upload and deploy.
 `--var KEY:VALUE` (repeatable; library: Worker `vars`) reaches upload and first deploy; values are masked.
 Health must expose the SHA passed as `--release` (default: full Git HEAD). After promotion the CLI rechecks it
-without pinning traffic. Set up and rehearse that response contract before switching a legacy caller.
+without pinning traffic. Set up and check that response contract before switching a legacy caller.
 
 Pass `--service` with this Worker's Watch service name(s); the release is shared across components. Only issues
 new to this release in a 7-day lookback count by default; `--all-issues` counts every event of the release.

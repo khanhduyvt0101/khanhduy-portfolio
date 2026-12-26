@@ -164,6 +164,40 @@ test("raw body MAC and timestamped signatures", async () => {
   expect(await verifyStandardWebhook(whsec, headers, "{}", { now: () => 1535000 })).toBeFalse();
 });
 
+test("webhook verification does not require typed-array codecs", async () => {
+  const keys = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
+  const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)).toHex();
+  const discord = new Uint8Array(await crypto.subtle.sign("Ed25519", keys.privateKey, encode("123{}"))).toHex();
+  const key = await crypto.subtle.importKey("raw", encode("example"), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const shopify = new Uint8Array(await crypto.subtle.sign("HMAC", key, encode("{}"))).toBase64();
+  const secret = Uint8Array.of(0x00, 0xf0, 0xbe, 0xff);
+  const standardKey = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const standard = new Uint8Array(await crypto.subtle.sign("HMAC", standardKey, encode("id.123.{}"))).toBase64();
+  const headers = { id: "id", timestamp: "123", signature: `v1,${standard}` };
+  const whsec = `whsec_${secret.toBase64()}`;
+  const clock = { now: () => 123_000 };
+  const unavailable = () => {
+    throw new TypeError("Typed-array codec unavailable");
+  };
+  const codecs = [
+    spyOn(Uint8Array, "fromHex").mockImplementation(unavailable),
+    spyOn(Uint8Array, "fromBase64").mockImplementation(unavailable),
+    spyOn(Uint8Array.prototype, "toBase64").mockImplementation(unavailable),
+  ];
+  try {
+    expect(await verifyStandardWebhook(whsec, headers, encode("{}"), clock)).toBeTrue();
+    expect(await verifyStandardWebhook("whsec_!", headers, "{}", clock)).toBeFalse();
+    expect(await verifyShopify("example", shopify, "{}")).toBeTrue();
+    expect(await verifyDiscord(publicKey.toUpperCase(), discord, "123", "{}", clock)).toBeTrue();
+    expect(await verifyDiscord(publicKey, `${discord}f`, "123", "{}", clock)).toBeFalse();
+    expect(await verifyDiscord(publicKey, `${discord}zz`, "123", "{}", clock)).toBeFalse();
+  } finally {
+    for (const codec of codecs) codec.mockRestore();
+  }
+});
+
 test("guard rechecks redirects and rejects IP literals even when listed", async () => {
   const opts = { allowOrigins: [origin, "https://1.1.1.1", "https://[::1]"] };
   const f = stub(async (url, init) => {

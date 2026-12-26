@@ -122,6 +122,12 @@ export interface ReportWidgetProps extends ReportClientOptions {
   release?: string;
   /** Show the "My reports" list under the form. Default true. */
   showMine?: boolean;
+  /** Show the heading. Default true; the form keeps its accessible name either way. */
+  showTitle?: boolean;
+  /** Offer notifications. Default true; false always submits without opting in. */
+  showNotify?: boolean;
+  /** Allow screenshots. Default true. Enforce guest attachment restrictions at the product API too. */
+  allowImages?: boolean;
   labels?: Partial<ReportLabels>;
   className?: string;
   components?: { Button?: ComponentType<ButtonProps>; Textarea?: ComponentType<TextareaProps> };
@@ -145,7 +151,19 @@ const DefaultButton = (p: ButtonProps) => <button {...p} />;
 const DefaultTextarea = (p: TextareaProps) => <textarea {...p} />;
 
 export function ReportWidget(props: ReportWidgetProps) {
-  const labels = { ...DEFAULT_REPORT_LABELS, ...props.labels };
+  const allowImages = props.allowImages !== false;
+  const showNotify = props.showNotify !== false;
+  // When the sender's permissions change, discard the draft (including any pending captures).
+  return <ReportForm key={`${allowImages}:${showNotify}`} {...props} />;
+}
+
+function ReportForm(props: ReportWidgetProps) {
+  const { allowImages = true, showNotify = true, showTitle = true } = props;
+  const labels = {
+    ...DEFAULT_REPORT_LABELS,
+    ...(allowImages ? {} : { placeholder: "What happened, or what would you like?", empty: "Write a message." }),
+    ...props.labels,
+  };
   const Button = props.components?.Button ?? DefaultButton;
   const Textarea = props.components?.Textarea ?? DefaultTextarea;
   const [kind, setKind] = useState<ReportKind>("bug");
@@ -162,8 +180,8 @@ export function ReportWidget(props: ReportWidgetProps) {
   const [canShoot, setCanShoot] = useState(false);
   useEffect(() => {
     startCapture();
-    setCanShoot(canCaptureScreen());
-  }, []);
+    if (allowImages) setCanShoot(canCaptureScreen());
+  }, [allowImages]);
   const titleId = useId();
   const errorId = useId();
   const hasContent = message.trim() !== "" || images.length > 0;
@@ -227,8 +245,8 @@ export function ReportWidget(props: ReportWidgetProps) {
     const draft = {
       kind,
       message: full,
-      images,
-      notify,
+      images: allowImages ? images : [],
+      notify: showNotify && notify,
       id: draftId,
       ...(props.release ? { release: props.release } : {}),
     };
@@ -282,10 +300,16 @@ export function ReportWidget(props: ReportWidgetProps) {
 
   return (
     <div data-slot="report" className={props.className}>
-      <form aria-labelledby={titleId} onSubmit={onSubmit}>
-        <p id={titleId} data-slot="report-title">
-          {labels.title}
-        </p>
+      <form
+        aria-labelledby={showTitle ? titleId : undefined}
+        aria-label={showTitle ? undefined : labels.title}
+        onSubmit={onSubmit}
+      >
+        {showTitle ? (
+          <p id={titleId} data-slot="report-title">
+            {labels.title}
+          </p>
+        ) : null}
         <div data-slot="report-kinds" role="group">
           {REPORT_KINDS.map((value) => (
             <Button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>
@@ -306,39 +330,41 @@ export function ReportWidget(props: ReportWidgetProps) {
             setMessage(event.target.value);
             if (status === "empty") setStatus("idle");
           }}
-          onPaste={onPaste}
+          onPaste={allowImages ? onPaste : undefined}
         />
-        <div data-slot="report-images">
-          {images.map((image, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the list only grows or shrinks by explicit user action
-            <span key={index} data-slot="report-image">
-              {`${labels.image} ${index + 1} (${Math.ceil(image.size / 1024)} kB)`}{" "}
-              <Button type="button" onClick={() => setImages(images.filter((_, i) => i !== index))}>
-                {labels.removeImage}
+        {allowImages ? (
+          <div data-slot="report-images">
+            {images.map((image, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: the list only grows or shrinks by explicit user action
+              <span key={index} data-slot="report-image">
+                {`${labels.image} ${index + 1} (${Math.ceil(image.size / 1024)} kB)`}{" "}
+                <Button type="button" onClick={() => setImages(images.filter((_, i) => i !== index))}>
+                  {labels.removeImage}
+                </Button>
+              </span>
+            ))}
+            {images.length < MAX_IMAGES && canShoot ? (
+              <Button type="button" onClick={() => void shoot()}>
+                {labels.takeScreenshot}
               </Button>
-            </span>
-          ))}
-          {images.length < MAX_IMAGES && canShoot ? (
-            <Button type="button" onClick={() => void shoot()}>
-              {labels.takeScreenshot}
-            </Button>
-          ) : null}
-          {images.length < MAX_IMAGES ? (
-            <label data-slot="report-add-image">
-              {labels.addImage}
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                style={VISUALLY_HIDDEN}
-                onChange={(event) => {
-                  if (event.target.files) void addImages(event.target.files);
-                  event.target.value = "";
-                }}
-              />
-            </label>
-          ) : null}
-        </div>
+            ) : null}
+            {images.length < MAX_IMAGES ? (
+              <label data-slot="report-add-image">
+                {labels.addImage}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  style={VISUALLY_HIDDEN}
+                  onChange={(event) => {
+                    if (event.target.files) void addImages(event.target.files);
+                    event.target.value = "";
+                  }}
+                />
+              </label>
+            ) : null}
+          </div>
+        ) : null}
         {asked && asked.length > 0 ? (
           <div data-slot="report-questions">
             <p data-slot="report-questions-intro">{labels.askIntro}</p>
@@ -359,10 +385,12 @@ export function ReportWidget(props: ReportWidgetProps) {
             ))}
           </div>
         ) : null}
-        <label data-slot="report-notify">
-          <input type="checkbox" checked={notify} onChange={(event) => setNotify(event.target.checked)} />{" "}
-          {labels.notify}
-        </label>
+        {showNotify ? (
+          <label data-slot="report-notify">
+            <input type="checkbox" checked={notify} onChange={(event) => setNotify(event.target.checked)} />{" "}
+            {labels.notify}
+          </label>
+        ) : null}
         <Button type="submit" disabled={status === "sending"}>
           {status === "sending" ? labels.sending : labels.submit}
         </Button>
