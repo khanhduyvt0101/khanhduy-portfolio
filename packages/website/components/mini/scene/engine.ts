@@ -7,7 +7,7 @@ import { nextScale, pixelRatioFor, type Tier } from "../tier.ts";
 import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
-import { GpuLostError, type LossyDevice, lostWithin, settleQuestionsOnLoss } from "./gpu-loss.ts";
+import { type Life, type LossyDevice, lostWithin, settleQuestionsOnLoss, watchGpu } from "./gpu-loss.ts";
 import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
@@ -16,7 +16,7 @@ import { displayIdle, phoneIdle, setDockIcons, setScreenDensity, watchFace } fro
 import { blobShadow } from "./shapes.ts";
 import type { SoundFx } from "./sound.ts";
 import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
-import { cableGeometry, deviceColliders, fenceSafe, glowTexture, visibleDesk, wallsFor } from "./util.ts";
+import { cableGeometry, captioned, deviceColliders, fenceSafe, glowTexture, visibleDesk, wallsFor } from "./util.ts";
 
 /**
  * The desk: renderer (WebGPU, WebGL2 fallback), scene, lights, devices and tiles, the loop and the public API the
@@ -74,44 +74,9 @@ export interface Stage {
   wake(seconds?: number): void;
 }
 
-/** The renderer's life: `stopped` once it can draw no more, `lost` when the browser took the GPU away. */
-interface Life {
-  stopped: boolean;
-  lost: Promise<void>;
-  /** A frame threw: stop, and tell the page (as the loss, when the throw was only its first sign). */
-  threw(error: unknown): void;
-}
-
 export async function createMini(o: MiniOptions): Promise<MiniController> {
   const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
-  let markLost = () => {};
-  let told = false;
-  const tell = (error: unknown) => {
-    if (told) return;
-    told = true;
-    o.onStopped(error);
-  };
-  const life: Life = {
-    stopped: false,
-    lost: new Promise((r) => {
-      markLost = r;
-    }),
-    threw(error) {
-      life.stopped = true;
-      // After a loss `onDeviceLost` below tells the page the reason.
-      void lostWithin(life.lost).then((lost) => {
-        if (!lost) tell(error);
-      });
-    },
-  };
-  // three's own handler logs the loss and turns every later render into a no-op.
-  const noteLoss = renderer.onDeviceLost;
-  renderer.onDeviceLost = (info) => {
-    noteLoss.call(renderer, info);
-    life.stopped = true;
-    markLost();
-    tell(new GpuLostError(info));
-  };
+  const life = watchGpu(renderer, o.onStopped);
   try {
     return await setUp(o, renderer, life);
   } catch (error) {
@@ -531,24 +496,7 @@ async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life)
     async share(caption) {
       if (life.stopped) return null;
       render();
-      const src = o.canvas;
-      const w = 1600;
-      const h = Math.round((w * src.height) / src.width);
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h + 120;
-      const ctx = c.getContext("2d") as CanvasRenderingContext2D;
-      ctx.drawImage(src, 0, 0, w, h);
-      ctx.fillStyle = "#0b0c0e";
-      ctx.fillRect(0, h, w, 120);
-      ctx.fillStyle = "#f4f7ff";
-      ctx.font = `500 34px -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif`;
-      ctx.textBaseline = "middle";
-      ctx.fillText(caption, 48, h + 50);
-      ctx.fillStyle = "rgba(244,247,255,0.55)";
-      ctx.font = `400 24px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif`;
-      ctx.fillText("www.khanhduy.com", 48, h + 90);
-      return new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+      return captioned(o.canvas, caption);
     },
     dispose() {
       cancelAnimationFrame(raf);
