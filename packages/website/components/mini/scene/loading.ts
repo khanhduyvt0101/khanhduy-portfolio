@@ -37,6 +37,17 @@ export async function uploadStaggered(renderer: THREE.WebGPURenderer, textures: 
   }
 }
 
+/** Resizes the renderer only when the size or the pixel ratio changed (each resize reallocates the canvas). */
+export function rendererSizer(renderer: THREE.WebGPURenderer) {
+  let applied = "";
+  return (w: number, h: number, ratio: number) => {
+    if (applied === `${w}x${h}@${ratio}`) return;
+    applied = `${w}x${h}@${ratio}`;
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(w, h, false);
+  };
+}
+
 interface PipelineCache {
   updateForRender(renderObject: unknown): void;
   getForRender(renderObject: unknown, promises: Promise<void>[] | null): unknown;

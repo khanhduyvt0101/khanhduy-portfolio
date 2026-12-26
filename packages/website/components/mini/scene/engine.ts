@@ -8,7 +8,7 @@ import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
 import { type Life, type LossyDevice, lostWithin, settleQuestionsOnLoss, watchGpu } from "./gpu-loss.ts";
-import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
+import { drawWarm, loadTexture, rendererSizer, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
@@ -40,8 +40,8 @@ export interface MiniOptions {
   onHover(on: boolean): void;
   onFirstFrame(): void;
   /**
-   * The desk stopped for good, during setup or later: the GPU was lost (`GpuLostError`) or a frame threw. Called at
-   * most once; dispose of the controller and start again on a new canvas.
+   * The desk stopped for good, in setup or later: a lost GPU (`GpuLostError`) or a frame that threw. Called at most
+   * once; dispose of the controller and start again on a new canvas.
    */
   onStopped(error: unknown): void;
 }
@@ -124,15 +124,7 @@ async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life)
   const load = (url: string, srgb = true) => loadTexture(url, flipInBitmap, srgb);
   const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
   // Size the canvas before any GPU work: a resize later waits for everything queued before it.
-  const sizeRenderer = (() => {
-    let applied = "";
-    return (w: number, h: number, ratio: number) => {
-      if (applied === `${w}x${h}@${ratio}`) return;
-      applied = `${w}x${h}@${ratio}`;
-      renderer.setPixelRatio(ratio);
-      renderer.setSize(w, h, false);
-    };
-  })();
+  const sizeRenderer = rendererSizer(renderer);
   {
     const r = o.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width));
