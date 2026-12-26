@@ -47,7 +47,13 @@ export function initTelemetry(config: PublicConfig): void {
     // Portfolio privacy choice (`.kit/customizations.md`, `docs/analytics.md`): no analytics cookie, so no consent
     // banner. The anonymous id lives in sessionStorage (one tab, gone when it closes) instead of the SDK default
     // (localStorage + a 365-day cookie); Global Privacy Control opts out like Do Not Track. Replay stays off.
-    sdk: { persistence: "sessionStorage", optOutByDefault: typeof navigator !== "undefined" && declined() },
+    // Web vitals only where their library runs: it calls `Array.prototype.at` (Chrome 92+, Safari 15.4+) and throws
+    // on every metric without it.
+    sdk: {
+      persistence: "sessionStorage",
+      optOutByDefault: typeof navigator !== "undefined" && declined(),
+      webVitals: typeof Array.prototype.at === "function",
+    },
   });
   rememberFirstTouch();
 }

@@ -7,6 +7,7 @@ import { nextScale, pixelRatioFor, type Tier } from "../tier.ts";
 import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
+import { GpuLostError, type LossyDevice, lostWithin, settleQuestionsOnLoss } from "./gpu-loss.ts";
 import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
@@ -38,6 +39,11 @@ export interface MiniOptions {
   onBoot(slug: string | null): void;
   onHover(on: boolean): void;
   onFirstFrame(): void;
+  /**
+   * The desk stopped for good, during setup or later: the GPU was lost (`GpuLostError`) or a frame threw. Called at
+   * most once; dispose of the controller and start again on a new canvas.
+   */
+  onStopped(error: unknown): void;
 }
 
 export interface MiniController {
@@ -68,10 +74,58 @@ export interface Stage {
   wake(seconds?: number): void;
 }
 
+/** The renderer's life: `stopped` once it can draw no more, `lost` when the browser took the GPU away. */
+interface Life {
+  stopped: boolean;
+  lost: Promise<void>;
+  /** A frame threw: stop, and tell the page (as the loss, when the throw was only its first sign). */
+  threw(error: unknown): void;
+}
+
 export async function createMini(o: MiniOptions): Promise<MiniController> {
+  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
+  let markLost = () => {};
+  let told = false;
+  const tell = (error: unknown) => {
+    if (told) return;
+    told = true;
+    o.onStopped(error);
+  };
+  const life: Life = {
+    stopped: false,
+    lost: new Promise((r) => {
+      markLost = r;
+    }),
+    threw(error) {
+      life.stopped = true;
+      // After a loss `onDeviceLost` below tells the page the reason.
+      void lostWithin(life.lost).then((lost) => {
+        if (!lost) tell(error);
+      });
+    },
+  };
+  // three's own handler logs the loss and turns every later render into a no-op.
+  const noteLoss = renderer.onDeviceLost;
+  renderer.onDeviceLost = (info) => {
+    noteLoss.call(renderer, info);
+    life.stopped = true;
+    markLost();
+    tell(new GpuLostError(info));
+  };
+  try {
+    return await setUp(o, renderer, life);
+  } catch (error) {
+    life.stopped = true;
+    // Give a loss that caused this the time to be told first (the page then ignores this rejection).
+    await lostWithin(life.lost);
+    renderer.dispose().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life): Promise<MiniController> {
   const high = o.tier === "high";
   const reduced = o.tier === "reduced";
-  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
   // Physics loads in parallel with the renderer and the textures (it is the largest download). The first frame never
   // waits for it: the opening drop starts once it is ready (see `tick`).
   let physicsDone = false;
@@ -94,10 +148,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   const breathe = async (label: string) => {
     steps.push([label, Math.round(performance.now() - stepAt)]);
     await new Promise<void>((r) => setTimeout(r, 0));
+    if (life.stopped) throw new Error("mini: the GPU was lost during setup");
     stepAt = performance.now();
   };
   if (new URLSearchParams(location.search).has("debug")) (window as { __miniSteps?: unknown }).__miniSteps = steps;
   await renderer.init();
+  const device = (renderer.backend as { device?: LossyDevice | null }).device;
+  if (device) settleQuestionsOnLoss(device);
   const flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
   const load = (url: string, srgb = true) => loadTexture(url, flipInBitmap, srgb);
   const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
@@ -398,6 +455,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   const debug = new URLSearchParams(location.search).has("debug");
   const tick = () => {
+    if (life.stopped) return;
     raf = requestAnimationFrame(tick);
     const t = performance.now();
     const gap = t - last;
@@ -427,7 +485,13 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     const awake = moving || first || t < awakeUntil;
     if (!awake && frame % (high ? 6 : 10) !== 0) return;
     if (busy) room.lamp.shadow.needsUpdate = true;
-    render();
+    try {
+      render();
+    } catch (error) {
+      cancelAnimationFrame(raf);
+      life.threw(error);
+      return;
+    }
     drewLast = true;
     // Dynamic resolution: while frames draw back to back (an animation, not the idle breath), a median gap above
     // 20 ms means the GPU cannot keep up at this size, so drop the pixel ratio a step. The median ignores one-off
@@ -465,6 +529,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       return { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height };
     },
     async share(caption) {
+      if (life.stopped) return null;
       render();
       const src = o.canvas;
       const w = 1600;

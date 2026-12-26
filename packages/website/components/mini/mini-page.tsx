@@ -1,10 +1,12 @@
 import "./mini.css";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { Status } from "~/lib/status.ts";
+import { captureHandled } from "~/lib/telemetry.ts";
 import { appBySlug, miniApps } from "./apps.ts";
 import { warmGpu } from "./gpu-warm.ts";
 import { type DayPart, shareCaption } from "./layout.ts";
 import type { MiniController } from "./scene/engine.ts";
+import { GpuLostError } from "./scene/gpu-loss.ts";
 import { createSound, type Sound } from "./scene/sound.ts";
 import { AppCard, AppList, MiniFooter, SocialIcons } from "./sections.tsx";
 import { pickTier, preferWebGL, type Tier } from "./tier.ts";
@@ -61,19 +63,23 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
   const [touched, setTouched] = useState(0);
   const [shareNote, setShareNote] = useState("");
   const pending = useRef<string | null>(null);
+  /** 0 = the first start; 1 = the one restart after the GPU was lost: WebGL2 on a new canvas. */
+  const [attempt, setAttempt] = useState(0);
 
   // Tier, then the engine (code-split: three.js, the scene and Rapier load only here).
   useEffect(() => {
-    // `#apps` and other anchors keep their target; anything else (no hash, an app deep link) opens at the desk.
-    const target = location.hash.slice(1);
-    if (!target || !document.getElementById(target)) scrollTo(0, 0);
-    try {
-      if (localStorage.getItem(SOUND_KEY) === "off") {
-        soundOn.current = false;
-        setSound(false);
+    if (attempt === 0) {
+      // `#apps` and other anchors keep their target; anything else (no hash, an app deep link) opens at the desk.
+      const target = location.hash.slice(1);
+      if (!target || !document.getElementById(target)) scrollTo(0, 0);
+      try {
+        if (localStorage.getItem(SOUND_KEY) === "off") {
+          soundOn.current = false;
+          setSound(false);
+        }
+      } catch {
+        // Storage blocked: sound stays on by default.
       }
-    } catch {
-      // Storage blocked: sound stays on by default.
     }
     const t = detectTier();
     setTier(t);
@@ -81,13 +87,37 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
     const canvas = canvasRef.current;
     const hash = location.hash.slice(1);
     let disposed = false;
-    const webgl = preferWebGL({
-      search: location.search,
-      userAgent: navigator.userAgent,
-      maxTouchPoints: navigator.maxTouchPoints || 0,
-      coarse: matchMedia("(pointer: coarse)").matches,
-      webgpu: "gpu" in navigator,
-    });
+    // A canvas that had a WebGPU context never gets a WebGL2 one, so the restart also has a new canvas (its `key`).
+    const webgl =
+      attempt > 0 ||
+      preferWebGL({
+        search: location.search,
+        userAgent: navigator.userAgent,
+        maxTouchPoints: navigator.maxTouchPoints || 0,
+        coarse: matchMedia("(pointer: coarse)").matches,
+        webgpu: "gpu" in navigator,
+      });
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      disposed = true;
+      ctl.current?.dispose();
+      ctl.current = null;
+    };
+    // The GPU was lost or a frame threw: back to the poster, then one restart; a second time the poster stays.
+    const onStopped = (error: unknown) => {
+      if (disposed) return;
+      stop();
+      setLive(false);
+      captureHandled(error, {
+        where: "mini-gpu",
+        detail: error instanceof GpuLostError ? error.detail : undefined,
+        next: attempt === 0 ? "webgl2" : "poster",
+      });
+      if (attempt > 0) setTier("none");
+      else if (!document.hidden) setAttempt(1);
+      // A hidden tab may get no new context: wait for the visitor to come back.
+      else document.addEventListener("visibilitychange", () => setAttempt(1), { once: true });
+    };
     // The GPU driver starts in a worker while the engine downloads (see gpu-warm.ts).
     const gpu = webgl ? warmGpu() : Promise.resolve();
     const start = () =>
@@ -117,12 +147,14 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
               setLive(true);
               (window as { __miniReady?: boolean }).__miniReady = true;
             },
+            onStopped,
           }),
         )
         .then((c) => {
           if (disposed) return c.dispose();
           ctl.current = c;
           if (pending.current) c.dock(pending.current);
+          pending.current = null;
           // QA hook (`?debug`): where each tile is on screen.
           if (new URLSearchParams(location.search).has("debug"))
             (window as { __miniTiles?: () => unknown }).__miniTiles = () => [
@@ -145,19 +177,17 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
               });
         })
         .catch((error) => {
+          if (disposed) return;
           console.error(error);
+          // The restart failed too: the loss was reported, this says that the visitor is left with the poster.
+          if (attempt > 0) captureHandled(error, { where: "mini-gpu-restart", next: "poster" });
           setTier("none");
         });
     // Right after the poster and the HTML have painted (not on idle: an idle callback fires at a different moment
     // on every load, which made the opening differ between a first visit and a reload).
     const raf = requestAnimationFrame(() => setTimeout(start, 0));
-    return () => {
-      cancelAnimationFrame(raf);
-      disposed = true;
-      ctl.current?.dispose();
-      ctl.current = null;
-    };
-  }, [part]);
+    return stop;
+  }, [part, attempt]);
 
   const interactive = tier !== null && tier !== "none";
 
@@ -293,7 +323,7 @@ export function Mini({ status, now, part }: MiniProps): ReactNode {
           <source media="(max-aspect-ratio: 41/50)" srcSet={`/mini/poster-${part}-p.webp`} />
           <img alt={posterAlt} decoding="async" fetchPriority="high" src={`/mini/poster-${part}-l.webp`} />
         </picture>
-        <canvas aria-hidden="true" className="canvas" ref={canvasRef} />
+        <canvas aria-hidden="true" className="canvas" key={attempt} ref={canvasRef} />
         <header className="hud-top">
           <p className="brand">Khanh Duy</p>
           <h1>Hi, I'm Duy.</h1>
