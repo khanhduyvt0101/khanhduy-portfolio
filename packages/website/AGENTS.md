@@ -9,7 +9,7 @@ kit feedback service via service binding `FEEDBACK`, secret `FEEDBACK_SERVER_KEY
 | Need | Where |
 |---|---|
 | Routes, shell, 404 | `app/routes.ts`, `app/routes/`, `app/root.tsx` (error boundary = glass 404) |
-| The desk | `components/mini/` (`mini-page.tsx` page + HUD, `sections.tsx` + `sections.css` docked card and app list, `footer.tsx` + `footer.css` footer, `apps.ts`, `layout.ts` framing + time of day, `tier.ts`); `scene/` = the lazy engine (`engine.ts` renderer + loop, `director.ts` drag/dock/opening, `physics.ts` Rapier, devices, tiles, room, environment, screens); sound: `scene/sound.ts` (owned by the page: gesture unlock, rain, clacks, fades) + lazy `lofi.ts`/`lofi-score.ts` (generative lofi, synthesised; no audio files) |
+| The desk | `components/mini/` (`mini-page.tsx` page + HUD, `sections.tsx` + `sections.css` docked card and app list, `footer.tsx` + `footer.css` footer, `apps.ts`, `layout.ts` framing + time of day, `tier.ts`); `scene/` = the lazy engine (`engine.ts` renderer + loop, `director.ts` drag/dock/opening, `physics.ts` Rapier, `gpu-loss.ts` lost GPU: one restart on WebGL2 with a new canvas, then the poster; devices, tiles, room, environment, screens); sound: `scene/sound.ts` (owned by the page: gesture unlock, rain, clacks, fades) + lazy `lofi.ts`/`lofi-score.ts` (generative lofi, synthesised; no audio files) |
 | Desk images | `public/mini/` (`tex/` Codex textures, `shots/` real screenshots, `poster-<part>-<l\|p>` server posters rendered from the scene) |
 | Live status | `lib/status.ts` (KV `status:v1`, 60 s edge cache, stale after 24 h); pushed by the Mac mini `~/.hermes/scripts/khanhduy-status-push.sh` |
 | Products, copy | `lib/profile.ts` |

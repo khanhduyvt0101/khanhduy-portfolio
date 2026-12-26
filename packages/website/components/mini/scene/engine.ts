@@ -7,7 +7,8 @@ import { nextScale, pixelRatioFor, type Tier } from "../tier.ts";
 import { createDirector, type Director } from "./director.ts";
 import { createDisplay, createIphone, createWatch, deviceMaterials, type Screen } from "./devices.ts";
 import { buildEnvironment } from "./environment.ts";
-import { drawWarm, loadTexture, uploadStaggered } from "./loading.ts";
+import { type Life, type LossyDevice, lostWithin, settleQuestionsOnLoss, watchGpu } from "./gpu-loss.ts";
+import { drawWarm, loadTexture, rendererSizer, uploadStaggered } from "./loading.ts";
 import { beadBlastMaps, createMacMini } from "./mac-mini.ts";
 import type { Physics } from "./physics.ts";
 import { createRoom, LIGHT } from "./room.ts";
@@ -15,7 +16,7 @@ import { displayIdle, phoneIdle, setDockIcons, setScreenDensity, watchFace } fro
 import { blobShadow } from "./shapes.ts";
 import type { SoundFx } from "./sound.ts";
 import { createTile, TILE_H, type Tile, tileKit } from "./tiles.ts";
-import { cableGeometry, deviceColliders, fenceSafe, glowTexture, visibleDesk, wallsFor } from "./util.ts";
+import { cableGeometry, captioned, deviceColliders, fenceSafe, glowTexture, visibleDesk, wallsFor } from "./util.ts";
 
 /**
  * The desk: renderer (WebGPU, WebGL2 fallback), scene, lights, devices and tiles, the loop and the public API the
@@ -38,6 +39,11 @@ export interface MiniOptions {
   onBoot(slug: string | null): void;
   onHover(on: boolean): void;
   onFirstFrame(): void;
+  /**
+   * The desk stopped for good, in setup or later: a lost GPU (`GpuLostError`) or a frame that threw. Called at most
+   * once; dispose of the controller and start again on a new canvas.
+   */
+  onStopped(error: unknown): void;
 }
 
 export interface MiniController {
@@ -69,9 +75,22 @@ export interface Stage {
 }
 
 export async function createMini(o: MiniOptions): Promise<MiniController> {
+  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
+  const life = watchGpu(renderer, o.onStopped);
+  try {
+    return await setUp(o, renderer, life);
+  } catch (error) {
+    life.stopped = true;
+    // Give a loss that caused this the time to be told first (the page then ignores this rejection).
+    await lostWithin(life.lost);
+    renderer.dispose().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function setUp(o: MiniOptions, renderer: THREE.WebGPURenderer, life: Life): Promise<MiniController> {
   const high = o.tier === "high";
   const reduced = o.tier === "reduced";
-  const renderer = new THREE.WebGPURenderer({ canvas: o.canvas, antialias: true, alpha: false, forceWebGL: o.webgl });
   // Physics loads in parallel with the renderer and the textures (it is the largest download). The first frame never
   // waits for it: the opening drop starts once it is ready (see `tick`).
   let physicsDone = false;
@@ -94,23 +113,17 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
   const breathe = async (label: string) => {
     steps.push([label, Math.round(performance.now() - stepAt)]);
     await new Promise<void>((r) => setTimeout(r, 0));
+    if (life.stopped) throw new Error("mini: the GPU was lost during setup");
     stepAt = performance.now();
   };
   if (new URLSearchParams(location.search).has("debug")) (window as { __miniSteps?: unknown }).__miniSteps = steps;
   await renderer.init();
+  settleQuestionsOnLoss((renderer.backend as { device?: LossyDevice | null }).device);
   const flipInBitmap = !(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
   const load = (url: string, srgb = true) => loadTexture(url, flipInBitmap, srgb);
   const maybe = (url: string, srgb = true) => load(url, srgb).catch(() => null);
   // Size the canvas before any GPU work: a resize later waits for everything queued before it.
-  const sizeRenderer = (() => {
-    let applied = "";
-    return (w: number, h: number, ratio: number) => {
-      if (applied === `${w}x${h}@${ratio}`) return;
-      applied = `${w}x${h}@${ratio}`;
-      renderer.setPixelRatio(ratio);
-      renderer.setSize(w, h, false);
-    };
-  })();
+  const sizeRenderer = rendererSizer(renderer);
   {
     const r = o.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width));
@@ -398,6 +411,7 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
 
   const debug = new URLSearchParams(location.search).has("debug");
   const tick = () => {
+    if (life.stopped) return;
     raf = requestAnimationFrame(tick);
     const t = performance.now();
     const gap = t - last;
@@ -427,7 +441,11 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
     const awake = moving || first || t < awakeUntil;
     if (!awake && frame % (high ? 6 : 10) !== 0) return;
     if (busy) room.lamp.shadow.needsUpdate = true;
-    render();
+    try {
+      render();
+    } catch (error) {
+      return life.threw(error);
+    }
     drewLast = true;
     // Dynamic resolution: while frames draw back to back (an animation, not the idle breath), a median gap above
     // 20 ms means the GPU cannot keep up at this size, so drop the pixel ratio a step. The median ignores one-off
@@ -465,25 +483,9 @@ export async function createMini(o: MiniOptions): Promise<MiniController> {
       return { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height };
     },
     async share(caption) {
+      if (life.stopped) return null;
       render();
-      const src = o.canvas;
-      const w = 1600;
-      const h = Math.round((w * src.height) / src.width);
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h + 120;
-      const ctx = c.getContext("2d") as CanvasRenderingContext2D;
-      ctx.drawImage(src, 0, 0, w, h);
-      ctx.fillStyle = "#0b0c0e";
-      ctx.fillRect(0, h, w, 120);
-      ctx.fillStyle = "#f4f7ff";
-      ctx.font = `500 34px -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif`;
-      ctx.textBaseline = "middle";
-      ctx.fillText(caption, 48, h + 50);
-      ctx.fillStyle = "rgba(244,247,255,0.55)";
-      ctx.font = `400 24px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif`;
-      ctx.fillText("www.khanhduy.com", 48, h + 90);
-      return new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+      return captioned(o.canvas, caption);
     },
     dispose() {
       cancelAnimationFrame(raf);

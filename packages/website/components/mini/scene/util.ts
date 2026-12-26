@@ -146,3 +146,24 @@ export function cableGeometry(l: Layout): THREE.TubeGeometry {
   ]);
   return new THREE.TubeGeometry(curve, 64, r, 10, false);
 }
+
+/** The shared picture: the frame on `src` with a caption strip below it. */
+export function captioned(src: HTMLCanvasElement, caption: string): Promise<Blob | null> {
+  const w = 1600;
+  const h = Math.round((w * src.height) / src.width);
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h + 120;
+  const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+  ctx.drawImage(src, 0, 0, w, h);
+  ctx.fillStyle = "#0b0c0e";
+  ctx.fillRect(0, h, w, 120);
+  ctx.fillStyle = "#f4f7ff";
+  ctx.font = `500 34px -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif`;
+  ctx.textBaseline = "middle";
+  ctx.fillText(caption, 48, h + 50);
+  ctx.fillStyle = "rgba(244,247,255,0.55)";
+  ctx.font = `400 24px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif`;
+  ctx.fillText("www.khanhduy.com", 48, h + 90);
+  return new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+}
