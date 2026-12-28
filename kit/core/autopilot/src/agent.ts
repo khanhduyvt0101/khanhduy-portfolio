@@ -334,11 +334,30 @@ const ISSUE_ID = /^[A-Z][A-Z0-9]*-\d+$/;
  * fix). An entry without an id or a note is dropped. The runner resolves them in watch, which reopens on recurrence.
  */
 export function readResolve(dir: string): { id: string; note: string }[] {
+  return issueNotes(dir, "resolve");
+}
+
+/**
+ * Issues the agent leaves open but judged not ours and harmless (result.json `external: [{ id, note,
+ * failed_user_action: false }]`). Only an explicit `false` counts: an outside cause that still broke something for a
+ * user (a provider without credit) stays an open problem.
+ */
+export function readExternal(dir: string): { id: string; note: string }[] {
+  return issueNotes(dir, "external", (r) => r.failed_user_action === false);
+}
+
+function issueNotes(
+  dir: string,
+  key: "resolve" | "external",
+  want: (r: Record<string, unknown>) => boolean = () => true,
+): { id: string; note: string }[] {
   try {
     const j = JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>;
-    if (!Array.isArray(j.resolve)) return [];
+    const list = j[key];
+    if (!Array.isArray(list)) return [];
     const out = new Map<string, string>();
-    for (const r of j.resolve as Record<string, unknown>[]) {
+    for (const r of list as Record<string, unknown>[]) {
+      if (!r || !want(r)) continue;
       const id = typeof r?.id === "string" ? r.id.trim().toUpperCase() : "";
       const note = typeof r?.note === "string" ? scrub(r.note).replace(/\s+/g, " ").trim().slice(0, 500) : "";
       if (ISSUE_ID.test(id) && note) out.set(id, note);
@@ -350,9 +369,9 @@ export function readResolve(dir: string): { id: string; note: string }[] {
 }
 
 /** result.json `feedback` as written (checked by `feedback-settle.ts` after the run); undefined = none. */
-export function readFeedback(dir: string): unknown {
+export function readFeedback(dir: string, key: "feedback" | "requests" = "feedback"): unknown {
   try {
-    return (JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>).feedback;
+    return (JSON.parse(ownRead(join(dir, ".autopilot", "result.json")) ?? "") as Record<string, unknown>)[key];
   } catch {
     return undefined;
   }

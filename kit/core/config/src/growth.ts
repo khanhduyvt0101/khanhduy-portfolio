@@ -66,7 +66,9 @@ export const LINK_CHECK_MS = 180_000;
  */
 const J = (key: string, table = "events") => `json_extract(${table}.props,'$."${key}"')`;
 const UA = `coalesce(lower(${J("$raw_user_agent")}),'')`;
-export const REAL_USERS_SQL = `(events.non_user is null
+/** An event `bx` that marks its distinct id as a bot's. The list of those ids needs the props of every stored event. */
+export const BOT_FLAG_SQL = `(${J("automated", "bx")} in (1,'true') or ${J("is_bot_suspected", "bx")} in (1,'true') or ${J("bot_reasons", "bx")} is not null)`;
+const realUsers = (bots: string) => `(events.non_user is null
  and coalesce(${J("is_internal")},${J("internal")},0) not in (1,'true')
  and coalesce(lower(events.environment),'production') in ('production','prod')
  and ${J("$watch_dev")} is null
@@ -76,15 +78,18 @@ export const REAL_USERS_SQL = `(events.non_user is null
  and coalesce(lower(${J("utm_source")}),'') not in ('qa','qa-test','test')
  and ${UA} not glob '*headless*' and ${UA} not glob '*bot*' and ${UA} not glob '*crawler*'
  and ${UA} not glob '*spider*' and ${UA} not glob '*externalhit*' and ${UA} not glob '*google-safety*'
- and coalesce(${J("is_bot_suspected")},${J("automated")},${J("is_bot")},0) not in (1,'true')
- and (events.distinct_id is null or events.distinct_id not in (select bx.distinct_id from events bx
-   where bx.distinct_id is not null
-   and (${J("automated", "bx")} in (1,'true') or ${J("is_bot_suspected", "bx")} in (1,'true') or ${J("bot_reasons", "bx")} is not null)))
+ and coalesce(${J("is_bot_suspected")},${J("automated")},${J("is_bot")},0) not in (1,'true')${bots}
  and (events.person_id is null or events.person_id not in (select pi.id from persons pi
    where coalesce(${J("is_internal", "pi")},${J("internal", "pi")}) in (1,'true')))
  and (events.distinct_id is null or events.distinct_id not in (select mi.distinct_id from person_distinct_ids mi
    join persons pi on pi.id=mi.person_id where mi.distinct_id is not null
    and coalesce(${J("is_internal", "pi")},${J("internal", "pi")}) in (1,'true'))))`;
+export const REAL_USERS_SQL = realUsers(`
+ and (events.distinct_id is null or events.distinct_id not in (select bx.distinct_id from events bx
+   where bx.distinct_id is not null
+   and ${BOT_FLAG_SQL}))`);
+/** `REAL_USERS_SQL` without the ids of `BOT_FLAG_SQL`: the caller reads those itself, in bounded slices, and drops them. */
+export const REAL_USERS_BUT_FLAGGED_SQL = realUsers("");
 
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 

@@ -35,6 +35,7 @@ export const PHRASES: Record<string, string> = {
   deploy_failed: "deploy failed",
   effects_refused: "requested actions were refused, so they are not done",
   verify_failed: "deployed, but the health check fails",
+  check_failed: "the session ended, but the job's own check says the work is not done",
   agent_error: "the agent stopped with an error",
   timeout: "ran out of time",
   killed: "the run was interrupted",

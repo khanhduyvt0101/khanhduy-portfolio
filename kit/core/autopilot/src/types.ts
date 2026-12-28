@@ -6,6 +6,7 @@ import type {
   EffectSpec,
   JobConfig,
   ReportConfig,
+  RequestSource,
   ServiceSpec,
   TriggerConfig,
 } from "../../config/src/autopilot.ts";
@@ -25,6 +26,7 @@ export interface Job
       | "model"
       | "precheck"
       | "ownIdeasPerWeek"
+      | "requests"
       | "watch"
       | "lane"
       | "inputs"
@@ -50,6 +52,8 @@ export interface Job
   precheck: string | null;
   /** Own ideas a feature job may start per week (`ideas.ts`), else unset (requests only). */
   ownIdeasPerWeek?: number;
+  /** Request sources of a feature job (`requests.ts`), else unset. */
+  requests?: RequestSource[];
   prompt: string | null;
   verify: { url: string | null; run: string | null; timeoutS: number } | null;
   effort: string | null;

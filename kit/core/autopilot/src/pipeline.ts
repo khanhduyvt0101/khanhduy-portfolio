@@ -29,6 +29,7 @@ import {
   LOST_RETRY_NOTE,
   leanProfileGap,
   readAnswer,
+  readExternal,
   readFeedback,
   readFollowup,
   readIdea,
@@ -54,12 +55,14 @@ import {
   noteParked,
   RETRY_EVERY_MS,
   RETRY_FOR_MS,
+  readMarker,
 } from "./busy-retry.ts";
 import { addUsage, blankRun, finishRun, recoverRuns } from "./completion.ts";
-import { findJob } from "./config.ts";
+import { findJob, toCron } from "./config.ts";
 import { logRefused, tallyEffects } from "./effect-counts.ts";
 import { carryOut, checkRequests } from "./effects.ts";
 import { applySettles, checkSettles, type GivenReport } from "./feedback-settle.ts";
+import { nextFiring, parseCron } from "./fleet/cron.ts";
 import { fleetHold, startedPath } from "./fleet/state.ts";
 import {
   bookChecks,
@@ -101,7 +104,15 @@ import {
   warmTree,
 } from "./git.ts";
 import { type IdeaBudget, ideaBudget, noteIdea, opensOwnIdea } from "./ideas.ts";
-import { actorOf, detailIds, issueDetails, queueResolve, queueTransition, watchClient } from "./issues.ts";
+import {
+  actorOf,
+  detailIds,
+  EXTERNAL_NOTE,
+  issueDetails,
+  queueResolve,
+  queueTransition,
+  watchClient,
+} from "./issues.ts";
 import {
   briefingOf,
   GATE_STATUS_CONTEXT,
@@ -128,6 +139,14 @@ import { buildPrompt, fixPrompt, rebasePrompt, researchPrompt } from "./prompt.t
 import { runReleaseHooks } from "./release-hooks.ts";
 import { sweepReleased } from "./release-sweep.ts";
 import { flushReports, type Lane, reportSecurity, reportUrgent, type UrgentRun } from "./report.ts";
+import {
+  checkRequestSettles,
+  holdFlagged,
+  type RequestRead,
+  readRequests,
+  recordRequest,
+  shownKeys,
+} from "./requests.ts";
 import { diffHazards, IMAGE_FILE, REVIEW_MAX_BYTES, reviewInBox } from "./review.ts";
 import { type MergeDecision, pricingHoldOf, reviewVerdict } from "./review-paths.ts";
 import { type BoxFactory, boxConfig, boxDriverCommand, makeBox, SandboxUnavailable } from "./sandbox/box.ts";
@@ -252,7 +271,7 @@ function dryRunSteps(job: Job): NonNullable<RunResult["steps"]> {
   return {
     precheck: job.precheck,
     deploy: job.merge === "auto" || job.merge === "controller" ? deploy : null,
-    verify: job.merge === "auto" || job.merge === "controller" ? verify : null,
+    verify: job.merge === "auto" || job.merge === "controller" || job.merge === "none" ? verify : null,
   };
 }
 
@@ -315,7 +334,7 @@ const exitOf = (status: RunStatus, outcome: string): number => {
   // Busy for the whole retry window: the ledger row says it (hub, self-handling); the scheduler's unit stays green.
   if (outcome === "busy") return EXIT.ok;
   if (outcome === "human_needed") return EXIT.human;
-  return ["gate_failed", "deploy_failed", "verify_failed"].includes(outcome) ? EXIT.checks : EXIT.error;
+  return ["gate_failed", "deploy_failed", "verify_failed", "check_failed"].includes(outcome) ? EXIT.checks : EXIT.error;
 };
 
 /**
@@ -373,6 +392,12 @@ export async function retryBusy(
       continue;
     }
     const r = await runJob(s, m.job, { ...o, resume: m.resume ?? null });
+    // a run that ended before its lease without a word on the marker (pause, spend cap, a precheck that really fails)
+    // must not leave it due for ever: held = tried again within the window, failed = the job's own failure now
+    if (!m.resume && readMarker(s, m.job)?.next_at === m.next_at) {
+      if (r.status === "skipped") deferRetry(s, m, now);
+      else clearBusy(s, m.job);
+    }
     out.push({ job: m.job, run_id: r.runId, run_status: r.status, outcome: r.outcome, detail: r.detail });
   }
   return out;
@@ -649,6 +674,8 @@ async function prepare(
   let ownIdea = false;
   /** The precheck's `KIT_INPUT_ISSUES:` / `KIT_URGENT_ISSUE:` ids: issues an untrusted run may change (rule 17). */
   let given: string[] = [];
+  /** What the precheck printed: a `merge: "none"` job's own check compares the outcome with it (`ownCheck`). */
+  let precheckSaid = "";
   // a resumed run finishes an earlier change: the precheck's input was used up by that run
   if (job.precheck && !resume) {
     const facts: Record<string, string> = { KIT_RUN_ID: rec.run_id, KIT_PRODUCT: s.product, KIT_JOB: job.id };
@@ -666,6 +693,7 @@ async function prepare(
       throw new Stop("skipped", "nothing_to_do", `precheck exit 1${why ? `: ${why.slice(0, 300)}` : ""}`);
     }
     if (check.code === 0) {
+      precheckSaid = check.stdout.trim().slice(0, 4000);
       pending = releasePending(check.stdout);
       flagged = flaggedInput(check.stdout);
       urgentIssue = urgentIssueOf(check.stdout);
@@ -702,6 +730,10 @@ async function prepare(
       // until it lasts INFRA_GRACE_MS; the next slot checks again (busy-retry.ts noteInfra).
       if (infraPrecheck(check.code, said)) {
         const ep = noteInfra(s, job.id);
+        // a job whose next slot is far away (weekly) is started again by `autopilot retry`, not a week later
+        const next = job.schedule ? nextFiring(parseCron(toCron(job.schedule)), Date.now()) : null;
+        if (job.schedule && !issue && (next === null || next - Date.now() > RETRY_FOR_MS))
+          noteBusy(s, job.id, rec.run_id);
         if (!ep.failed)
           throw new Stop(
             "skipped",
@@ -719,7 +751,7 @@ async function prepare(
     const lease = acquireLease(s, hold);
     if (lease) {
       clearBusy(s, job.id); // this start runs the job: an earlier busy start of it needs no retry any more
-      return { lease, pending, flagged, urgentIssue, inputTrust, ownIdea, given };
+      return { lease, pending, flagged, urgentIssue, inputTrust, ownIdea, given, precheckSaid };
     }
     if (!(leaseClock.now() < end))
       throw new Stop(
@@ -858,6 +890,10 @@ async function locked(
   let requested: unknown = null;
   /** The work session's result.json `feedback` and the reports its briefing gave it (`feedback-settle.ts`). */
   let settles: { raw: unknown; given: GivenReport[] } | null = null;
+  /** Requests of its named sources the guard flagged in this run: named in the report, never shown to the session. */
+  let heldRequests: string[] = [];
+  /** The requests of the job's named sources this run was shown, and what its result says of them (`requests.ts`). */
+  let wishes: { raw: unknown; shown: string[] } | null = null;
   /** Own-idea budget at the start (null = this run may build none) and the idea its session named (`ideas.ts`). */
   let ideas: IdeaBudget | null = null;
   let idea: string | null = null;
@@ -871,6 +907,8 @@ async function locked(
   /** The agent host lost the session (not the job's failure): claims go back like a quota stop. */
   let lost = false;
   const claimed = new Set<string>();
+  /** Issues the session left open as an outside cause without a failed user action (`readExternal`): id -> proof. */
+  const external = new Map<string, string>();
   let urgent: UrgentRun | null = null;
   /** Capability profile of this run (`trust/decide.ts`), set from its trust before the first session. */
   let runProfile: Profile = profileOf(lowest(rec.trust || "untrusted"), job);
@@ -1520,6 +1558,34 @@ async function locked(
       tierLock.release?.();
     }
   };
+  /** What the precheck printed, for `ownCheck`. */
+  let precheckSaid = "";
+  /**
+   * `merge: "none"`: the session did the job's work outside this branch, so only the job's own `verify` can tell
+   * whether it is done; without one the run ends on the session's word. Asked for every run that would end `ok`, on
+   * the host in the runner's checkout (never the session's tree). A release (`deploy`) verifies in `deployAndVerify`.
+   * Returns the failure, or null; exit 75 = safe and worth starting again (`environmental`).
+   */
+  const ownCheck = async (): Promise<Stop | null> => {
+    const v = job.verify;
+    if (job.merge !== "none" || job.deploy || !v) return null;
+    return timed("verify", async () => {
+      if (v.run) {
+        const r = await exec(shell(productKitCommand(kitCommandPath(v.run), process.env, s.repoDir)), {
+          cwd: s.repoDir,
+          env: { KIT_RUN_ID: runId, KIT_PRODUCT: s.product, KIT_JOB: job.id, KIT_PRECHECK_OUTPUT: precheckSaid },
+          timeoutS: v.timeoutS,
+        });
+        const said = `${r.stdout}${r.stderr}`.trim();
+        output = `${output}\n[check] ${v.run} exit ${r.code}\n${said.slice(-4000)}`;
+        if (r.code !== 0)
+          return new Stop("failed", "check_failed", `exit ${r.code} (${v.run.slice(0, 120)}): ${said.slice(-300)}`);
+      }
+      if (v.url && !(await healthy(v.url, v.timeoutS, interrupt)))
+        return new Stop("failed", "check_failed", `${v.url} did not answer 2xx`);
+      return null;
+    });
+  };
   /** A verified release: search engines, issue states, the release sweep and host hooks; ends the run `released`. */
   const shipped = async (tree: Tree): Promise<never> => {
     // Search engines learn about the released pages (tracking.md rule 12); a failure here never fails the release.
@@ -1690,6 +1756,7 @@ async function locked(
     const unreleased = !!resumed && (await mergedUnreleased(s, exec, job, resumed));
     if (unreleased) prep.pending = `${resumed?.pr_url} is merged, its release failed`;
     lease = prep.lease;
+    precheckSaid = prep.precheckSaid;
     // Trust of what this run reads (standard `security.md`), decided here once, before any session: the lowest of its
     // input channels, the precheck's trust line, its flagged input and (follow-up) the runs its tasks come from. A
     // resume skips the precheck, so it keeps the trust of the run it finishes.
@@ -1905,7 +1972,9 @@ async function locked(
       text: brief,
       ids: listed,
       reports: given,
+      unread,
     } = await briefingOf(s, exec, tainted ? s.repoDir : tree.dir, job.id, rec.trust || "untrusted");
+    if (unread.length) gitNotes.push(`[briefing] not read: ${unread.join(", ")}`);
     // Self-handling on: open asks belong to the follow-up job, not to the job's next run, except a leftover the
     // follow-up job handed back to this job (`handOff`).
     // a run of operator/internal trust never reads an ask an untrusted run of the same job wrote (rule 14)
@@ -1943,6 +2012,10 @@ async function locked(
       // a request list must come from this session: a file the base committed (or an earlier run left) is not one
       if (Object.keys(job.effects).length) rmSync(join(tree.dir, ".autopilot", "effects.json"), { force: true });
       const prefetched = job.sandbox.prefetch ? await readPrefetch(job.sandbox.prefetch) : null;
+      const requests: RequestRead[] = job.requests?.length
+        ? await timed("requests", () => readRequests(s, job.requests ?? [], env))
+        : [];
+      heldRequests = holdFlagged(s.stateDir, s.product, requests, runId);
       // a bug run reads each issue's stack before the session: a boxed one has no network to ask Watch itself
       let issueDetail: string | null = null;
       if (job.kind === "bugfix") {
@@ -1979,7 +2052,9 @@ async function locked(
           tasks,
           contained: runProfile === "contained",
           prefetched,
+          requests,
           boxed: boxing,
+          unread,
           issueDetail,
           issuesGiven: claimed.size + prep.given.length > 0,
           issueWithheld: job.kind === "bugfix" && trustedRun(rec.trust),
@@ -1990,6 +2065,8 @@ async function locked(
       Object.assign(rec, readResult(tree.dir));
       // kept now, like the effects: a later fix or rebase session cannot swap it
       if (given.length) settles = { raw: readFeedback(tree.dir), given };
+      const shown = shownKeys(requests);
+      if (shown.length) wishes = { raw: readFeedback(tree.dir, "requests"), shown };
       if (ideas) {
         idea = readIdea(tree.dir);
         // the budget is spent: this run may only finish an idea that was started before
@@ -2027,6 +2104,7 @@ async function locked(
     };
     for (const r of readResolve(tree.dir).filter((r) => within(resolvable)(r.id)))
       queueResolve(ledger, rec, r.id, r.note);
+    for (const r of readExternal(tree.dir)) external.set(r.id, r.note);
     noteDropped();
 
     /** What the run produced: a boxed run's branch in the runner's repository, else the worktree's HEAD. */
@@ -2663,6 +2741,9 @@ async function locked(
       error instanceof Stop
         ? error
         : new Stop("failed", "runner_error", error instanceof Error ? error.message : String(error));
+    if (stop.status === "ok" && !interrupt.aborted)
+      stop =
+        (await ownCheck().catch((e) => new Stop("failed", "check_failed", `the check could not run: ${e}`))) ?? stop;
     // The product's release refused the unmerged change: if the base branch alone is red (another change broke it),
     // this run is parked and resumed once the base is green, and the failure names what landed since its base.
     if (stop.outcome === "deploy_failed" && refused && !rec.commit && wt && !interrupt.aborted) {
@@ -2772,7 +2853,13 @@ async function locked(
       const note = `run ${runId} ended without a fix: ${stop.outcome}`;
       if ((GIVE_BACK.has(stop.outcome) || lost) && (!committed || stop.outcome === "quota"))
         await giveBack(rec, claimed, note);
-      else for (const id of claimed) queueTransition(ledger, s, rec, id, "blocked", { note });
+      else
+        for (const id of claimed) {
+          const proof = stop.outcome === "no_change" ? external.get(id) : undefined;
+          queueTransition(ledger, s, rec, id, "blocked", {
+            note: proof ? `${EXTERNAL_NOTE} ${proof} (run ${runId})` : note,
+          });
+        }
     }
   } finally {
     // The branch keeps everything that was committed; it is only dropped when nothing is left to look at.
@@ -2819,6 +2906,24 @@ async function locked(
         `[feedback] nothing settled (${e instanceof Error ? e.name : "error"})`,
       ])),
     );
+  if (heldRequests.length)
+    rec.summary =
+      `the guard held ${heldRequests.length} user request(s) for a person: ${heldRequests.slice(0, 5).join(", ")}. ${rec.summary}`.trim();
+  if (wishes?.raw && settled && !interrupt.aborted) {
+    const canaries = canaryValues(s.security.canaryFiles);
+    const checked = canaries.missing.length
+      ? { ok: [], refused: ["canary file unreadable: nothing settled"] }
+      : checkRequestSettles(wishes.raw, wishes.shown, {
+          merged: rec.outcome === "merged" || rec.outcome === "released",
+          prOpen: rec.outcome === "pr_open",
+          canaries: canaries.values,
+        });
+    for (const x of checked.ok) recordRequest(s.stateDir, s.product, { ...x, run: runId });
+    gitNotes.push(
+      ...checked.ok.map((x) => `[requests] ${x.key}: ${x.outcome}`),
+      ...checked.refused.map((x) => `[requests] decision deny: ${x}`),
+    );
+  }
   async function settleReports(x: { raw: unknown; given: GivenReport[] }): Promise<string[]> {
     const canaries = canaryValues(s.security.canaryFiles);
     if (canaries.missing.length) return ["[feedback] decision deny: canary file unreadable: nothing settled"];
@@ -3550,8 +3655,9 @@ async function followupPrep(
       for (const t of mine) settle(ledger, s, t, `job ${jobId} is no longer configured`);
       continue;
     }
-    // not enough time left in this follow-up run: the next one re-runs it
-    if (Date.now() + budget * 1000 > deadline) continue;
+    // not enough time left in this follow-up run: the next one re-runs it. The host unit allows 4 h on top of the
+    // follow-up's own limit for re-runs (as in `followupSettle`): a job as long as that limit was never re-run.
+    if (Date.now() + budget * 1000 > deadline + 4 * 3600_000) continue;
     // a change already shipped is settled from history; one still on its open PR is resumed, not re-done
     const left: Task[] = [];
     for (const t of mine) if (!(await finishByPr(s, ledger, exec, process.env, t, "follow-up retry"))) left.push(t);
@@ -3568,6 +3674,8 @@ async function followupPrep(
       else markUnsettled(ledger, s, t, `still failing: ${rerunText(jobId, r)}${r.tail ? `: ${r.tail}` : ""}`);
     await flush(); // before the next re-run or the agent session, not at the end of the follow-up run
   }
+  // the re-runs used up this run's own time: no session on what is left, the next follow-up run takes it
+  if (Date.now() + 15 * 60_000 > deadline) return [];
   // a job held by a fleet pause or breaker gets no session either: its tasks stay open for a later follow-up run
   return tasks.filter((t) => t.type !== "retry" && !fleetHold(s.stateDir, s.product, t.run.job));
 }

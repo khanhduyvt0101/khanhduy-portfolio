@@ -411,6 +411,8 @@ prompt injection, and a determined attacker gets past every published one.
     gate output and never get it. Any exit but 0 ends the run `failed/prefetch_failed` with no session (an urgent claim
     is given back); the run file keeps only the exit and the redacted end of stderr. Not for `support` kinds (rule 16
     reads per report). The credential never enters the box, and the prefetch never runs code from the run's tree.
+    A command that reads several sources exits 0 and prints `NOT READ (<reason>)` for one that failed: the session is
+    told to name it as not read, never as 0 (`prompt.ts` `sourcesLine`; briefing sources that failed are named there too).
     Why: jobs that read Watch, Search Console or host files ran unboxed as root only for those reads.
     Limit (said plainly): what the prefetch prints, the session can send to any host its job lists: prefetch
     aggregates and ids, not private user text, for a job with hosts; the output's trust is the job's declared `inputs`.

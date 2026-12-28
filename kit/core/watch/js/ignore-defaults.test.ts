@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Client, DEFAULT_IGNORE, EXTENSION_NOISE, extensionNoise } from "./src/core/client.ts";
+import { chrome, createStackParser } from "./src/core/stack.ts";
 
 const ignored = (m: string) => DEFAULT_IGNORE.some((p) => p.test(m));
 
@@ -71,4 +72,39 @@ test("an extension's own pages keep reporting extension messaging errors", () =>
   expect(extensionNoise("chrome-extension:")).toEqual([]);
   expect(extensionNoise("safari-web-extension:")).toEqual([]);
   expect(drops(extensionNoise("chrome-extension:"), "Extension context invalidated.")).toBe(false);
+});
+
+// Stacks as Chrome writes them for a script element that is given HTML as its code.
+const parse = createStackParser(chrome);
+const APPEND = "Failed to execute 'appendChild' on 'Node': Unexpected token '<'";
+const APP = "https://app.example/assets/app.js";
+const appendDropped = (stack: string[], value = APPEND, ignore = extensionNoise("https:")) =>
+  drops(ignore, value, parse(["SyntaxError: Unexpected token '<'", ...stack].join("\n")) as { filename: string }[]);
+const INJECTED = ["    at Ze (<anonymous>:1:328)", "    at <anonymous>:1:394"];
+
+test("an injected script that appends HTML as code is dropped when no frame has an origin", () => {
+  expect(appendDropped(INJECTED)).toBe(true);
+});
+
+test("the same error is reported as soon as a frame could be ours", () => {
+  expect(appendDropped([...INJECTED, `    at boot (${APP}:1:106)`])).toBe(false);
+  // eval'd and `new Function` code of a page script keeps that script's address
+  expect(
+    appendDropped([
+      `    at Ze (eval at run (${APP}:2:20), <anonymous>:1:86)`,
+      `    at eval (eval at run (${APP}:2:20), <anonymous>:1:102)`,
+    ]),
+  ).toBe(false);
+  // a desktop app's own pages are not http(s)
+  expect(appendDropped(["    at boot (file:///opt/widget/app.js:1:106)"])).toBe(false);
+  expect(appendDropped([])).toBe(false);
+});
+
+test("other errors from anonymous code, and extension pages, are still reported", () => {
+  expect(appendDropped(INJECTED, "Unexpected token '<'")).toBe(false);
+  expect(appendDropped(INJECTED, "Cannot read properties of undefined (reading 'id')")).toBe(false);
+  expect(appendDropped(INJECTED, "Failed to execute 'appendChild' on 'Node': parameter 1 is not of type 'Node'.")).toBe(
+    false,
+  );
+  expect(appendDropped(INJECTED, APPEND, extensionNoise("chrome-extension:"))).toBe(false);
 });

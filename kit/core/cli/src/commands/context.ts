@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { KitConfig, ServiceRef } from "../../../config/src/index.ts";
 import { spawnShell } from "../../../gates/src/index.ts";
@@ -436,6 +436,23 @@ export const growthProvider: Provider = {
   },
 };
 
+/** `growth` job: due usage rechecks of the feature list, read here because its session has no Watch (`rechecks.ts`). */
+export const rechecksProvider: Provider = {
+  id: "rechecks",
+  channel: "watch-events",
+  jobs: ["growth"],
+  async run(env) {
+    const mod = "../../../autopilot/src/rechecks.ts";
+    const { FEATURE_LIST, recheckBrief } = (await import(mod).catch(() => {
+      throw new Unavailable("kit/core/autopilot is not installed");
+    })) as typeof import("../../../autopilot/src/rechecks.ts");
+    const file = join(env.root, FEATURE_LIST);
+    if (!existsSync(file)) return { due: [] };
+    const access = watchAccess(env);
+    return recheckBrief(readFileSync(file, "utf8"), (sql) => watchSql(access, sql));
+  },
+};
+
 /**
  * `blog` job: the newest 28-day window of the search collector's page and query rows (`search_row` events), cut to
  * what the prompt picks from: low-CTR pages, queries at rank 5-20, sitemap pages without impressions.
@@ -598,6 +615,7 @@ export const PROVIDERS: Provider[] = [
   repoProvider,
   commitsProvider,
   growthProvider,
+  rechecksProvider,
   researchProvider,
   playsProvider,
   searchProvider,

@@ -7,6 +7,7 @@ import { AGENTS_MAX_BYTES } from "../agents-budget.ts";
 import { str } from "../args.ts";
 import { loadConfig } from "../config.ts";
 import type { Ctx } from "../ctx.ts";
+import { frozenSdkMessage, frozenSdks } from "../frozen-sdk-lint.ts";
 import { readText, tryReadJson } from "../fsx.ts";
 import { packCopyPath } from "../install.ts";
 import { checkLatestRelease, updateCheckUrl, updateLine } from "../latest-release.ts";
@@ -348,6 +349,9 @@ async function runDoctor(ctx: Ctx): Promise<Result> {
         : [];
   for (const gap of gradual) findings.push({ id: gap.kind, severity: "warn", path: gap.path, message: gap.detail });
   checkAdoptDebt(root, manifest, files, modules, gradual, findings);
+  const frozen = frozenSdks(root, manifest);
+  for (const f of frozen)
+    findings.push({ id: "sdk-frozen", severity: "error", path: f.path, message: frozenSdkMessage([f]) ?? "" });
   // docs/standards/app-security.md and engineering.md findings (warnings; the ratchet below gives them teeth)
   checkSecurity(root, manifest, config, files, findings);
   if (manifest.kind !== "platform") await checkReleaseFlows(root, config.release as never, findings);

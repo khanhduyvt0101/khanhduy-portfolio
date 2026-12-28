@@ -29,6 +29,10 @@ How users are answered: `support.md`. Procedure: skill `kit-support`. Counting r
 5. Re-measure before starting the next own idea (user requests are not blocked by it): every shipped item whose `checkAfter` has passed is read again
    with the same query and window, and its result written on the item (kept, improved, or reverted). With two or
    more results overdue, the run measures them and builds no own idea.
+   A session without Watch cannot run the query: write it in `docs/features.md` as a fenced block that starts with
+   ` ```sql recheck <item id> <checkAfter date> ` and returns counts only (`REAL_FILTER` = the real-users filter). The
+   host runs the due blocks for the weekly `growth` job (`kit context --job growth`, section `rechecks`); that job
+   owns the results: it writes each one on the item, then drops the block's marker or moves its date.
    Why: every feature result stayed empty while a new feature shipped daily.
 
 6. Money is the owner's decision: prices, plans, trials, credits, refunds, paywall placement. Such an item is

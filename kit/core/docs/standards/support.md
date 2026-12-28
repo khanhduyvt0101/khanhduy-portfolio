@@ -31,6 +31,7 @@ kit (`kit/services/feedback/README.md` in a platform that installed it).
    - **question**: answer it from the product docs and behaviour (rule 4), or ask for what is missing (`needs_info`,
      rule 15);
    - **feature request**: add it to the feature list or vote on the item already there (`product-decisions.md`);
+     one from live chat is filed as a Feedback idea by the responder, so it has the same owner and age budget;
    - **praise**: close it, count it; **spam or abuse**: close it, never answer.
    One real problem is one bug: link every report of it to the same bug id, do not fix it twice.
    Who: the `support` job (built in for every product that reads reports, twice a day) settles every item that is

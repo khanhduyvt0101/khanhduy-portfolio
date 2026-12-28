@@ -124,6 +124,11 @@ export interface JobConfig {
    */
   ownIdeasPerWeek?: number;
   /**
+   * Kind `feature` only: where users of this product ask for things besides the Feedback service and the issue book
+   * (`autopilot.md` rule 18). The host reads each one before the precheck decides and before the session starts.
+   */
+  requests?: RequestSource[];
+  /**
    * After the merge: `true` runs `kit gate deploy --strict`; `{ platforms }` adds `--platform a,b` (the packs this job
    * releases, so another pack's missing host capability does not block it); `{ run }` runs the product's own release
    * command instead, killed after `timeoutS` seconds (default 1800). `merge: "controller"` requires `{ run }` and
@@ -161,6 +166,11 @@ export interface JobConfig {
    * thing is done and exits 0 (a pack's poll script: store processing, notarization); its environment has
    * `KIT_PR_URL`, `KIT_COMMIT`, `KIT_RUN_ID`, `KIT_JOB`, `KIT_PRODUCT`. `url`: polled until it answers 2xx.
    * `timeoutS` bounds each (default 300).
+   * With `merge: "none"` (the session ships its own work: a package, a mail, its own PRs) it is the job's proof: run on
+   * the host after the session, in the runner checkout, with `KIT_RUN_ID`, `KIT_JOB`, `KIT_PRODUCT` and what the
+   * precheck printed (`KIT_PRECHECK_OUTPUT`: the state before the run). Not 0 = the run is `failed` / `check_failed`
+   * with the check's last words; exit 75 = starting the job again is safe and may help: the follow-up job re-runs it
+   * once by itself. Any other code is shown as the job's failure at once.
    */
   verify?: { url?: string; run?: string; timeoutS?: number };
   /** Take work from the watch urgent queue (claims one issue before the agent starts). */
@@ -436,6 +446,16 @@ export interface EffectField {
   email?: true | string[];
   /** one https URL without credentials; a list = only hosts matching those globs (`*.name`) */
   url?: true | string[];
+}
+
+/** One more place where users ask for features (`JobConfig.requests`, `host/autopilot/src/requests.ts`). */
+export interface RequestSource {
+  /** Short lower-case id, the prefix of its request keys (`forum`, `reviews`). */
+  id: string;
+  /** What the report and the session call it. */
+  name: string;
+  /** Host command in the main checkout; prints `{"items": [{"id", "at", "title", "text"}]}`, exit 0. */
+  run: string;
 }
 
 /** One declared effect op (`JobConfig.effects`). */

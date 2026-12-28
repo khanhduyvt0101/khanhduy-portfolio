@@ -205,6 +205,12 @@ export function rejectedTransition(body: string): [string, string] | null {
   return m?.[1] && m[2] ? [m[1], m[2]] : null;
 }
 
+/**
+ * How the note of a `blocked` issue starts when the run judged it an outside cause with no failed user action. Report
+ * tools match this text (it is not an open failure for the owner), so it is written by the runner only and never reworded.
+ */
+export const EXTERNAL_NOTE = "external, no failed user action:";
+
 /** Queue resolving an issue the agent closed with evidence (result.json `resolve`); after its other transitions. */
 export function queueResolve(ledger: Ledger, run: { run_id: string }, issueId: string, note: string): void {
   ledger.enqueue(`${run.run_id}:issue:${issueId}:8-resolve`, "watch", {

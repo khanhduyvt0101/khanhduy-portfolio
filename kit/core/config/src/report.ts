@@ -84,6 +84,8 @@ export function reportMail(to: string, row: Pick<ReportMessage, "text">) {
 
 export interface ReportIo {
   exec?: ReportExec;
+  /** Receives only a safe exit code, or null if the runner could not start or complete. */
+  onCommandFailure?: (code: number | null) => void;
   /** Stand-in for the network in tests. */
   fetch?: typeof fetch;
   env?: Record<string, string | undefined>;
@@ -124,8 +126,16 @@ export async function deliver<R extends ReportMessage>(s: ReportSettings, row: R
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } else {
         const vars = { KIT_REPORT_PRODUCT: row.product, KIT_REPORT_JOB: row.job, KIT_REPORT_SEVERITY: row.severity };
-        const r = await (io.exec ?? spawnExec)(sinkShell(sink.run), { stdin: row.text, env: vars, timeoutS: 60 });
-        if (r.code !== 0) throw new Error(`exit ${r.code}`);
+        let code: number | null = null;
+        try {
+          ({ code } = await (io.exec ?? spawnExec)(sinkShell(sink.run), { stdin: row.text, env: vars, timeoutS: 60 }));
+        } catch {
+          // Diagnostics must not include command text, message payload, or child output.
+        }
+        if (code !== 0) {
+          ok = false;
+          io.onCommandFailure?.(code);
+        }
       }
     } catch {
       ok = false;

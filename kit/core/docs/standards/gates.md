@@ -16,6 +16,7 @@ the repo. This is the only place the rule is stated.
 | The agent finishes a task | `bun run gate:fast` | the rule in `AGENTS.md`, which every agent tool reads |
 | Autopilot merge | `kit gate full`, at most 2 fix rounds | the runner (`kit/core/autopilot`) |
 | Every gate | No security.txt with a fixed `Expires`: no tracked `security.txt` file, no source that hard-codes its `Expires` date or ties it to a calendar year (step `security-txt`; app-security.md row 47) | `kit gate` (`host/cli/src/security-txt-lint.ts`) |
+| Every gate | No SDK of the Kit taken from a tarball in the repo (`"@acme/watch": "file:…/acme-watch-0.2.0.tgz"`): no `kit update` reaches it. An exception is one line in `.kit/customizations.md` naming the tarball and that package.json (step `frozen-sdk`) | `kit gate` (`host/cli/src/frozen-sdk-lint.ts`) |
 | Every gate but `fast` | `bun.lock` matches the package.json files (`bun install --frozen-lockfile --dry-run`; only bun's "lockfile had changes" fails it, step `lockfile`) | `kit gate` (`host/cli/src/lockfile.ts`) |
 | `kit gate full` | Security check of what the change adds: gitleaks over the commits since the base; osv-scanner only when a lockfile changed, failing only on a new high/critical vulnerability with a same major.minor fix (rest: warning lines). Pinned scanners; missing scanner or network = warning. Cached per base and head (~1 s; ~2 s with a lockfile change) | `kit gate` (`host/gates/src/security/gate-check.ts`) |
 | After `kit gate full` on a clean commit | commit status `kit/gate-full` (success/failure, duration, link) on the repo's git host; branch protection may require it | `kit gate` + `kit forge` (`host/cli/src/forge/gate-status.ts`) |
@@ -72,7 +73,8 @@ Check: `bun run kit doctor --json` has no `fast-gate-rule-missing`, `git-hooks-m
    where the fleet sync sets `KIT_GATE_SHARED_PASSES`. A gate MUST NOT be re-run to "make sure": an unchanged
    tree is a cache hit (Git common directory `kit-gate/`, or `.kit/cache/gate` without Git). A gate offloaded to
    the build queue sends only the steps this machine has not proven, keeps the job's passes here (the deploy gate
-   and a re-gate after a rebase reuse them) and runs its own build-queue steps beside the job.
+   and a re-gate after a rebase reuse them) and runs its own build-queue steps beside the job. A recorded full pass
+   proves fast only if full proved every matching fast step; full names the checks its plan does not cover.
    Why: an uncached step re-runs unchanged work on every call; a cached, affected-only gate is much faster.
    Check: a second `bun run kit gate full` on the same tree reports every step as `hit`.
 

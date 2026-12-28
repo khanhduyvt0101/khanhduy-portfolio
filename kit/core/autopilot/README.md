@@ -73,7 +73,12 @@ autopilot: {
   Outcome `answered`, or `agent_error` without a usable file. Defaults: 10 min, 80 turns, gate/merge none. The
   caller starts it with a clean environment (no deploy credentials) and owns budget and concurrency.
 - `precheck`: zero-token command first; exit 1 = nothing to do (no session, row, report), else `precheck_failed`
-  (a machine failure, e.g. a timeout or 5xx, is `skipped/precheck_infra` for its first 2 h).
+  (a machine failure, e.g. a timeout or 5xx, is `skipped/precheck_infra` for its first 2 h; a job whose next slot is
+  more than 6 h away is then started again by `autopilot retry` every 30 min for up to 6 h).
+- `merge: "none"` with `verify`: the session ships its own work, so this command (host, runner checkout, no session)
+  decides whether the run is done. Not 0 = `failed/check_failed`; exit 75 = safe to start again, the follow-up job
+  re-runs it once. It gets the precheck's words in `KIT_PRECHECK_OUTPUT`. Without `verify` such a run ends `ok` on the
+  session's word, also when it stopped at its first step.
   A precheck that exits 0 with a `KIT_RELEASE_PENDING: <why>` line says the base branch holds merged work that was
   never released (a release that failed after its merge, a hand merge): the run ships the base's newest commit as it
   is through the job's `deploy` + `verify` under the release lock (no agent session, no gate re-run, no PR; outcome

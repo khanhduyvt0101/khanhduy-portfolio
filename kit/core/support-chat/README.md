@@ -96,6 +96,24 @@ Static site without React: `mountSupportChatLazy({ endpoint })` from `@kit/suppo
 inboxID }` without an API: anonymous only). Options: `launcher` (`corner` `bottom-right|bottom-left`, `offset {x,y}`,
 `color` = fallback brand colour, `colorVars` = the site's CSS variables holding its brand colour, `label`, `hideOn`
 paths or regexps; `false` = no launcher, the product's own Help button opens the chat), `language`, `consent`.
+Set `editPreChatEmail: true` to let a guest review and correct the address before sending a first message when the
+desk asks for email. The composer keeps its draft. This does not change email addresses on existing conversations.
+
+For a multilingual site using one inbox, set `language` per page (e.g. `vi-VN` on `/vi`) and provide
+`preChatEmailByLanguage` on the chat mount. Keys match the configured language exactly (mount option first,
+then the API's language). Without a matching key or a non-blank field, the desk uses its existing inbox copy.
+Only the guest email step changes; the inbox greeting, UI language rules, and whether email is required are unchanged.
+For a React site that switches languages without a page reload, key `<SupportChat>` by language to remount it.
+
+```ts
+const preChatEmailByLanguage = {
+  "en-US": { label: "Your email", placeholder: "you@example.com",
+    note: "So we can reply if you leave. [Privacy](https://example.com/privacy)" },
+  "vi-VN": { label: "Email của bạn", placeholder: "ban@example.com",
+    note: "Để chúng tôi trả lời khi bạn rời đi. [Quyền riêng tư](https://example.com/vi/privacy)" },
+};
+mountSupportChatLazy({ endpoint, language: "vi-VN", preChatEmailByLanguage });
+```
 
 - Zero impact on the site (owner rule): nothing of the chat is on the page's critical path. `<SupportChat>` and
   `mountSupportChatLazy` fetch the loader as its own chunk (dynamic `import()`) only after the page's `load` event and

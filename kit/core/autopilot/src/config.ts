@@ -9,6 +9,7 @@ import { effectPattern, safePattern } from "./effects.ts";
 import { isLane } from "./fleet/lanes.ts";
 import { MAX_OWN_IDEAS } from "./ideas.ts";
 import { hostSetting } from "./keywords.ts";
+import { requestSources } from "./requests.ts";
 import { DEFAULT_REVIEW } from "./review-paths.ts";
 import {
   type AutopilotConfig,
@@ -396,6 +397,9 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     )
   )
     throw new Error(`autopilot job ${j.id}: ownIdeasPerWeek is a whole number 0-${MAX_OWN_IDEAS} of a feature job`);
+  const requests = requestSources(j.id, j.kind, d.requests);
+  if (requests.length && d.inputs && !d.inputs.includes("feature-requests"))
+    throw new Error(`autopilot job ${j.id}: requests are outsiders' text: add feature-requests to inputs`);
   if (d.watch && !(d.watch.project?.trim() && d.watch.keyEnv?.trim()))
     throw new Error(`autopilot job ${j.id}: watch needs both project and keyEnv`);
   return {
@@ -430,6 +434,7 @@ export function resolveJob(input: JobConfig | JobKind, toolsets: readonly string
     ...(d.lane ? { lane: d.lane } : {}),
     ...(d.minIntervalH ? { minIntervalH: d.minIntervalH } : {}),
     ...(d.ownIdeasPerWeek ? { ownIdeasPerWeek: d.ownIdeasPerWeek } : {}),
+    ...(requests.length ? { requests } : {}),
     ...(d.inputs?.length ? { inputs: [...d.inputs] } : {}),
     ...(d.profile ? { profile: d.profile } : {}),
   };

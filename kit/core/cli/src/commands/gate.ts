@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { GateStep } from "../../../config/src/index.ts";
 import { touches } from "../../../gates/src/cache.ts";
 import {
@@ -43,6 +44,7 @@ import {
   wantsStatus,
 } from "../forge/gate-status.ts";
 import type { StatusState } from "../forge/index.ts";
+import { frozenSdkMessage, frozenSdks } from "../frozen-sdk-lint.ts";
 import { tryReadJson } from "../fsx.ts";
 import { git } from "../git.ts";
 import { installedPacks } from "../install.ts";
@@ -478,6 +480,14 @@ export function treeKey(root: string, gate: string, tree = treeHash(root)): stri
   return proofKey(proofParts(root, gate, tree));
 }
 
+const FULL_COVERS_FAST = "full+covers-fast";
+
+function missingFastSteps(fast: ResolvedStep[], full: ResolvedStep[]): string[] {
+  const check = ({ from: _from, ...step }: ResolvedStep) => step;
+  const byId = new Map(full.map((step) => [step.id, check(step)]));
+  return fast.filter((step) => !isDeepStrictEqual(check(step), byId.get(step.id))).map((step) => step.id);
+}
+
 /**
  * The kit call an offloaded gate job runs. The repo's own CLI by its path in the repo; a pinned CLI (run from the
  * installed revision `KIT_HOME` under `KIT_PIN`) calls the same installed revision on the build machine, and the job
@@ -529,6 +539,8 @@ export async function offloadGate(
   opts: {
     complete?: boolean;
     noCache?: boolean;
+    /** Fast checks with matching definitions in full; only covering all of them may grant a fast proof. */
+    fastProofSteps?: string[];
     /** Pass keys of the job's steps on this tree, taken before it is sent: each step the job proves is recorded here. */
     jobKeys?: Map<string, string>;
     /** The caller's steps that wait for no job step: started once the job is sent, so both run at the same time. */
@@ -556,8 +568,7 @@ export async function offloadGate(
   const proofOf = (g: string, complete: boolean) => treeKey(root, complete ? `${g}+complete` : g, tree);
   const key = proofOf(gate, Boolean(opts.complete));
   const proven = (g: string) => hasPass(root, proofOf(g, true)) || (!opts.complete && hasPass(root, proofOf(g, false)));
-  // A full gate's pass also proves the fast gate (pre-push runs fast after an agent's full gate).
-  if (!deploy && !opts.noCache && (proven(gate) || (gate === "fast" && proven("full")))) {
+  if (!deploy && !opts.noCache && (proven(gate) || (gate === "fast" && proven(FULL_COVERS_FAST)))) {
     const line = `kit gate ${gate}: reusing the offloaded pass of this exact tree`;
     // stdout carries only the result object under --json: the note goes to stderr there (people see `human`).
     if (json) console.error(line);
@@ -636,16 +647,27 @@ export async function offloadGate(
     console.error(`kit gate deploy: built on the build queue, outputs back here: ${backs.join(", ") || "none"}`);
   // Keep the job's step passes here (keys of the tree that was sent): the deploy gate, a re-gate after a rebase and
   // the next offload reuse them instead of running the same steps again.
-  const passes = jobPasses(result, copied).flatMap((p) => {
+  const passed = jobPasses(result, copied);
+  const passes = passed.flatMap((p) => {
     const k = opts.jobKeys?.get(p.id);
     return k ? [{ ...p, key: k }] : [];
   });
   recordPasses(root, gate as GateName, passes);
+  const fastProof = opts.fastProofSteps?.length ? proofOf(FULL_COVERS_FAST, Boolean(opts.complete)) : undefined;
+  const fastLeft =
+    opts.fastProofSteps?.filter((id) => callerSteps.includes(id) || !passed.some((step) => step.id === id)) ?? [];
   if (callerSteps.length) {
     const counts = countsOf(result?.data.counts) ?? countsInText(copied);
-    return { callerSteps, key, ...(counts ? { counts } : {}), ...(early ? { early: await early } : {}) };
+    return {
+      callerSteps,
+      key,
+      ...(fastProof ? { fastProof, fastLeft } : {}),
+      ...(counts ? { counts } : {}),
+      ...(early ? { early: await early } : {}),
+    };
   }
   if (!deploy) recordGateProof(root, key, gate);
+  if (fastProof && !fastLeft.length) recordGateProof(root, fastProof, FULL_COVERS_FAST);
   return result ?? code;
 }
 
@@ -729,6 +751,8 @@ export function deployOffloadTemplate(
 export interface OffloadedPart {
   callerSteps: string[];
   key: string;
+  fastProof?: string;
+  fastLeft?: string[];
   counts?: GateCounts;
   /** Outcome of the caller's steps that ran beside the job (`alongside`). */
   early?: GateOutcome;
@@ -1138,6 +1162,17 @@ export async function gate(ctx: Ctx): Promise<Result> {
     );
   }
 
+  let fastProofSteps: string[] | undefined;
+  if (name === "full" && !process.env.KIT_GATE_OFFLOADED) {
+    const fast = outsideSandbox((await collectSteps(root, manifest, "fast")).steps);
+    const missing = missingFastSteps(fast, steps);
+    if (missing.length)
+      console.error(`kit gate full does not cover fast: ${missing.join(", ")}; run kit gate fast separately`);
+    // The expanded command can depend on --base/--all, and remote build outputs do not come back for these gates.
+    else if (!fast.some((step) => step.run.includes("{changed}") || step.outputs?.length))
+      fastProofSteps = fast.map((step) => step.id);
+  }
+
   // Every gate (pre-commit, pre-push, fleet sync) refuses an AGENTS.md over its budget: products landed prose that
   // pushed it past 4096 B and only the next kit sync noticed (4502 B and 4376 B).
   const agents = agentsOverBudget(root);
@@ -1146,6 +1181,10 @@ export async function gate(ctx: Ctx): Promise<Result> {
   // RFC 9116's one year on several products while every test stayed green (app-security.md row 47).
   const sectxt = fixedSecurityTxtMessage(fixedSecurityTxt(root));
   if (sectxt) throw new KitError(`gate ${name}: ${sectxt}`, EXIT.checks, { step: "security-txt" });
+  // Every gate refuses a Kit SDK taken from a tarball in the repo: a website ran one for weeks while each sync brought
+  // SDK fixes that never reached its visitors (gates.md).
+  const frozen = frozenSdkMessage(frozenSdks(root, manifest));
+  if (frozen) throw new KitError(`gate ${name}: ${frozen}`, EXIT.checks, { step: "frozen-sdk" });
   // Every gate but the pre-commit one refuses a bun.lock that no longer matches package.json: a frozen install (the
   // runner's warm step, a build-queue job, a deploy) fails on it, and a gate that installed without --frozen passed it.
   if (name !== "fast" && !process.env.KIT_GATE_OFFLOADED) {
@@ -1306,6 +1345,7 @@ export async function gate(ctx: Ctx): Promise<Result> {
       : await offloadGate(root, name, process.env, leave, ctx.json, {
           complete: requireComplete,
           noCache: !useCache,
+          fastProofSteps,
           jobKeys: new Map(
             jobSteps.flatMap((step) => {
               const key = passKey(keyOptions, step);
@@ -1454,6 +1494,13 @@ export async function gate(ctx: Ctx): Promise<Result> {
       summary,
     );
   }
+  if (
+    offloaded?.fastProof &&
+    offloaded.fastLeft?.every((id) =>
+      outcome.results.some((step) => step.id === id && (step.status === "ok" || step.status === "cached")),
+    )
+  )
+    recordGateProof(root, offloaded.fastProof, FULL_COVERS_FAST);
   const said = summary
     .replace(/^gate \w+: /, `gate ${name} `)
     .replace(/^(gate \w+ passed)/, docs ? "$1, docs-only" : "$1");

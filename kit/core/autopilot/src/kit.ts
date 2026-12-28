@@ -78,7 +78,7 @@ const BRIEFING_CHARS = 16_000;
  * Deterministic briefing for the job (0 tokens to produce). A missing briefing never stops the run. `trust` = the
  * run's trust: a run of operator/internal trust gets outsiders' text (feedback, error titles) as counts only
  * (`trust/briefing.ts`, standard `security.md` rule 14). `ids`: the Watch issues it listed, `reports`: the user reports
- * it gave in full (rule 17; none for a trusted run: it never saw their text).
+ * it gave in full (rule 17; none for a trusted run: it never saw their text). `unread`: the sources that did not answer.
  */
 export async function briefingOf(
   s: Settings,
@@ -86,7 +86,7 @@ export async function briefingOf(
   cwd: string,
   job: string,
   trust?: string,
-): Promise<{ text: string; ids: string[]; reports: GivenReport[] }> {
+): Promise<{ text: string; ids: string[]; reports: GivenReport[]; unread: string[] }> {
   const r = await kit(s, exec, cwd, `context --job ${job}`, 120);
   // the reason is the CLI's output tail: never text for an operator/internal run
   if (r.code !== 0)
@@ -96,6 +96,7 @@ export async function briefingOf(
         : `(briefing unavailable: ${r.reason || `exit ${r.code}`})`,
       ids: [],
       reports: [],
+      unread: ["the whole briefing"],
     };
   const text = briefingText(r.data, trust);
   return {
@@ -104,7 +105,17 @@ export async function briefingOf(
     reports: trustedRun(trust)
       ? []
       : briefedReports(r.data).filter((x) => text.slice(0, BRIEFING_CHARS).includes(x.id)),
+    unread: unreadSources(r.data),
   };
+}
+
+/** Provider ids of the briefing that exist for this product but gave nothing (an error, a timeout, a refused login). */
+export function unreadSources(data: Record<string, unknown>): string[] {
+  const providers = (data.providers ?? {}) as Record<string, { available?: boolean; reason?: string } | null>;
+  return Object.entries(providers)
+    .filter(([id, p]) => /^[A-Za-z0-9_.-]{1,60}$/.test(id) && p?.available === false)
+    .filter(([, p]) => !/not configured|not installed/.test(p?.reason ?? ""))
+    .map(([id]) => id);
 }
 
 export async function briefing(s: Settings, exec: Exec, cwd: string, job: string, trust?: string): Promise<string> {
