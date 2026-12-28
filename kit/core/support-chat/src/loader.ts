@@ -52,6 +52,13 @@ interface RecentCache {
 
 export type { Corner, LauncherOptions } from "./launcher.ts";
 
+interface PreChatEmailCopy {
+  label?: string;
+  placeholder?: string;
+  /** Plain text with optional `[Privacy](https://…)` links. */
+  note?: string;
+}
+
 export interface MountOptions {
   /** The product API's `SUPPORT_CHAT_PATH` (absolute URL). Sends cookies; answers the config and the user's JWT. */
   endpoint?: string;
@@ -59,6 +66,10 @@ export interface MountOptions {
   baseURL?: string;
   inboxID?: string;
   language?: string;
+  /** Guest email copy keyed by the exact configured chat language. Missing fields use inbox copy. */
+  preChatEmailByLanguage?: Readonly<Record<string, PreChatEmailCopy>>;
+  /** Show a confirmed email and let a guest edit it before starting a chat; default off. */
+  editPreChatEmail?: boolean;
   /** Launcher corner, offset, colour, label, routes without it; `false`: no launcher while the chat is closed, the
    *  product's own Help or Support button opens the chat (`data-support-chat` or `openSupportChat()`); while open
    *  the close button still shows. */
@@ -94,6 +105,12 @@ export interface SupportChatController {
   destroy(): void;
   /** Resolves true once the desk's widget is on the page, false when chat is off or failed to load. */
   readonly ready: Promise<boolean>;
+}
+
+/** Use only the requested language's own entry, never another language or a prototype member. */
+export function preChatEmailForLanguage(options: MountOptions, language: string | undefined) {
+  const copy = options.preChatEmailByLanguage;
+  return language && copy && Object.hasOwn(copy, language) ? copy[language] : undefined;
 }
 
 interface DeskWidget {
@@ -317,12 +334,16 @@ export function mountSupportChat(options: MountOptions): SupportChatController {
           if (revision === identityRevision) break;
         }
         jwt = config.userJWT;
+        const language = options.language ?? config.language;
+        const preChatEmailCopy = preChatEmailForLanguage(options, language);
         window.LibredeskSettings = {
           baseURL: config.baseURL,
           inboxID: config.inboxID,
           ...(config.userJWT ? { userJWT: config.userJWT } : {}),
           ...(config.cookieDomain ? { cookieDomain: config.cookieDomain } : {}),
-          ...((options.language ?? config.language) ? { language: options.language ?? config.language } : {}),
+          ...(language ? { language } : {}),
+          ...(preChatEmailCopy ? { preChatEmailCopy } : {}),
+          ...(options.editPreChatEmail === true ? { editPreChatEmail: true } : {}),
           hideLauncher: true,
           // Accessible name of the chat frame (the desk build shows no vendor name anywhere).
           title: launcherOptions.label || "Chat",

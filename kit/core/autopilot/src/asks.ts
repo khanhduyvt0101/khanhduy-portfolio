@@ -87,6 +87,8 @@ export const environmentalText = (text: string): boolean => ENV_DETAIL.test(text
 
 export function environmental(r: Pick<RunRecord, "status" | "outcome" | "detail">): boolean {
   if (r.status === "ok" || r.status === "skipped" || r.status === "running") return false;
+  // the job's own check decides by its exit code alone: 75 = start again, whatever words it printed
+  if (r.outcome === "check_failed") return /^exit 75\b/.test(r.detail);
   if (r.status === "timeout" || r.status === "abandoned" || ENV_OUTCOMES.has(r.outcome)) return true;
   return ENV_DETAIL.test(r.detail);
 }
@@ -95,13 +97,14 @@ export function environmental(r: Pick<RunRecord, "status" | "outcome" | "detail"
  * What the follow-up job does with a finished run (`RunRecord.handoff`, decided once when the run is recorded):
  * `retry` = re-run the job once (environmental failure), `followup` = an agent session fixes the failure or does the
  * operator ask, "" = nothing (shown as is). Owner asks, skipped runs, follow-up runs themselves and a failure right
- * after another failure of the job (the retry or fix did not help: the hub must show it) get "".
+ * after another failure of the job (within 2 days: the retry or fix did not help, the hub must show it) get "".
  */
 export function handoffOf(r: RunRecord, prev: RunRecord | null): "" | "retry" | "followup" {
   if (r.kind === "followup" || r.kind === "decision" || r.run_id.includes(".")) return "";
   if (r.status === "skipped" || r.status === "running") return "";
   if (askOf(r) === "owner") return "";
   if (r.status === "ok") return askOf(r) === "operator" ? "followup" : "";
-  if (prev && prev.status !== "ok") return "";
+  // "right after" = within 2 days: last week's failure of a weekly job does not cost this week's its one re-run
+  if (prev && prev.status !== "ok" && r.started_at - prev.started_at < 2 * 86_400_000) return "";
   return environmental(r) ? "retry" : "followup";
 }

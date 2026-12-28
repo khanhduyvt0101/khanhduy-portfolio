@@ -92,6 +92,40 @@ describe("real-signal gates", () => {
     ledger.close();
   });
 
+  test("urgent precheck: an urgent issue without a user gets its run once nobody took it for 15 min, under the cap", async () => {
+    const stateDir = tmp("kit-untaken-");
+    const w = { url: "http://watch.test", project: "demo", token: "t" };
+    const [now, min] = [1_800_000_000_000, 60_000];
+    using db = new Database(":memory:");
+    db.run(
+      "create table issues (id integer, title text, status text, work_state text, users_seen integer, urgent text, urgent_at integer)",
+    );
+    db.run("create table errors (issue_id integer, distinct_id text, ts integer)");
+    db.run("create table events (distinct_id text, ts integer, non_user text)");
+    const add = (id: number, state: string | null, ago: number) =>
+      db.run("insert into issues values (?, 'refused', 'unresolved', ?, 0, 'regression', ?)", [
+        id,
+        state,
+        now - ago * min,
+      ]);
+    add(7, null, 14); // regressed after a close without a recorded fix, no user behind it
+    add(8, "claimed", 300);
+    const watch = (async (url: string | URL | Request, init?: RequestInit) =>
+      String(url).includes("/v1/urgent")
+        ? Response.json({ issues: [{ short_id: "DEMO-7" }, { short_id: "DEMO-8" }] })
+        : Response.json({ rows: db.query(JSON.parse(String(init?.body)).query).values() })) as typeof fetch;
+    const ask = (at: number) => urgentPrecheck(w, [], watch, [], { stateDir, product: "demo", now: at });
+    expect((await ask(now)).code).toBe(1);
+    const owed = await ask(now + min);
+    expect([owed.code, urgentIssueOf(owed.line), owed.issues]).toEqual([0, "DEMO-7", ["DEMO-7"]]);
+    // two runs worked on it: no third, noted for its owner
+    const ledger = Ledger.open(stateDir);
+    for (let i = 0; i < 2; i++) ledger.upsertRun(rec({ issues: ["DEMO-7"], started_at: now - min }));
+    ledger.close();
+    const held = await ask(now + min);
+    expect([held.code, held.line]).toEqual([1, expect.stringContaining("DEMO-7 after 2 runs")]);
+  });
+
   test("an issue a run was given counts as an attempt; an open PR of an earlier run holds it (default precheck too)", async () => {
     const stateDir = tmp("kit-claim-");
     const ledger = Ledger.open(stateDir);

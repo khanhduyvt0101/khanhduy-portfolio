@@ -97,7 +97,7 @@ g.fetch = async (url: string, init?: { body?: unknown }) => {
         type: it.type,
         name: it.name,
         distinct_id: it.distinct_id,
-        value: it.exception?.values.at(-1)?.value,
+        value: it.exception?.values[(it.exception?.values.length ?? 0) - 1]?.value,
       });
   } catch {
     // gzip or another body: not needed here (CompressionStream is removed below)
@@ -105,6 +105,7 @@ g.fetch = async (url: string, init?: { body?: unknown }) => {
   return new Response("{}", { status: 200 });
 };
 g.CompressionStream = undefined;
+if (scenario === "no-array-at") Reflect.deleteProperty(Array.prototype, "at");
 
 const kit = await import("./kit/browser.ts");
 const { watch } = await import("@kit/watch/browser");
@@ -117,11 +118,12 @@ kit.initKit({
   productionOrigins: [pageOrigin],
   replay: { profile: "open" },
   sdk: {
-    webVitals: false,
+    webVitals: scenario === "no-array-at" || scenario === "with-array-at",
     heatmaps: false,
     autocapture: false,
     beforeSend: (event) => {
-      beforeSend.push(event.exception?.values.at(-1)?.value ?? "");
+      const values = event.exception?.values ?? [];
+      beforeSend.push(values[values.length - 1]?.value ?? "");
       return event;
     },
   },
@@ -149,6 +151,7 @@ console.log(
     beforeSend,
     thrown,
     replayStarted: w.replay !== undefined,
+    webVitals: watch.opts.webVitals,
     idChanged,
     allowed: kit.isTrackingAllowed(),
   }),

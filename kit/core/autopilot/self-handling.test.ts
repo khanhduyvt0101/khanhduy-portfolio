@@ -135,6 +135,14 @@ describe("handoff of a finished run", () => {
     // the retry or the fix did not help: the second failure in a row is shown
     expect(handoffOf(real, rec({ status: "failed", outcome: "deploy_failed", handoff: "retry" }))).toBe("");
     expect(handoffOf(rec({ status: "timeout", outcome: "timeout" }), rec({ status: "timeout" }))).toBe("");
+    // the job's own check: only its exit code counts, and an empty precheck does not prove its failure fixed
+    const check = rec({ status: "failed", outcome: "check_failed", detail: "exit 1 (check.sh): network timed out" });
+    expect(handoffOf(check, ok)).toBe("followup");
+    const empty = { code: 0, tail: "", runId: null, status: "skipped", outcome: "nothing_to_do" };
+    expect([rerunProves(empty, check), rerunProves({ ...empty, status: "ok" }, check)]).toEqual([false, true]);
+    // a weekly job: last week's failure is not "in a row", this week's gets its own re-run
+    const lastWeek = rec({ status: "failed", outcome: "check_failed", started_at: T0 - 7 * 86_400_000 });
+    expect(handoffOf(rec({ status: "failed", outcome: "check_failed", detail: "exit 75" }), lastWeek)).toBe("retry");
     // asks
     expect(handoffOf(rec({ outcome: "released", action: "restore WATCH_READ_TOKEN" }), ok)).toBe("followup");
     expect(handoffOf(rec({ outcome: "released", action: "needs: owner(money) top up" }), ok)).toBe("");

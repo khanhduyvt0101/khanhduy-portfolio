@@ -86,6 +86,7 @@ not slow. So every unit of work has a visible age, a budget and a named owner wh
 | Class | Progress signal | Budget (learned / default) | Automatic fix | Then |
 |---|---|---|---|---|
 | build job running | output size | 2 x p95 run of its label, floor 5 min, cap its timeout / 30 min; and 5 min without output | cancel once | lead |
+| build job sending files back (command ended) | none | 30 min | none, never cancelled | lead |
 | build job queued | none | 2 x p95 wait of its label, 20-60 min / 20 min | none | lead |
 | watched lock held | holder tree CPU + I/O | per lock (site config) | end an idle holder (5 min idle) | lead if busy |
 | git lock file | git process in the repo | 10 min | delete | - |

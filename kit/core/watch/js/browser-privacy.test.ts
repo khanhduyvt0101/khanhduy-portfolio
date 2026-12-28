@@ -18,6 +18,7 @@ type Run = {
   beforeSend: string[];
   thrown?: string;
   replayStarted: boolean;
+  webVitals: boolean;
   idChanged: boolean;
   allowed: boolean;
 };
@@ -78,6 +79,13 @@ test("a failed fetch: the app and beforeSend see the browser's own message, the 
   expect(r.thrown).toBe("Load failed");
   expect(r.beforeSend).toEqual(["Load failed"]);
   expect(r.sent.filter((s) => s.type === "error").map((s) => s.value)).toEqual(["Load failed (api.kitdemo.test)"]);
+});
+
+test("the browser entry disables vitals on browsers without Array.at but still tracks events", () => {
+  const legacy = run("no-array-at");
+  expect(legacy.webVitals).toBe(false);
+  expect(legacy.sent.some((item) => item.name === "export_finished")).toBe(true);
+  expect(run("with-array-at").webVitals).toBe(true);
 });
 
 test("replay profiles: open is the default (sensitive fields only), mask-all masks everything, block markers survive", () => {

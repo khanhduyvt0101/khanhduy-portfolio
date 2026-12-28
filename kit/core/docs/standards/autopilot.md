@@ -158,7 +158,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     error logs, fixes them on its branch through the gate, and marks a buildq item fixed with the deployed
     version only after the deploy; watch issues move through `Fixes:` trailers. A `bugfix` run also reads the
     product's own server logs. Every run given Watch issues, of any kind, resolves (result.json `resolve`) an issue it
-    closes with evidence and no change; its precheck names them on a `KIT_INPUT_ISSUES:` line. Product agents file gaps instead of working around them (`working-style.md` rule 2).
+    closes with evidence and no change; one it leaves open as an outside cause with no failed user action goes in
+    `external` (Watch note `external, no failed user action: ...`); its precheck names them on a `KIT_INPUT_ISSUES:` line. Product agents file gaps instead of working around them (`working-style.md` rule 2).
     Why: owner decision: users of a service report its gaps, and the agents fix them without a person relaying.
     Check: `bun test kit/core/autopilot` (the platform template ships the prompt); `autopilot run service-care --dry-run`.
 
@@ -189,7 +190,9 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     merge, deploy) and settled only when that ends ok. A `precheck_failed` run is settled by the job's next precheck
     that answers (`nothing_to_do` writes no run, so it writes the `.closed` rows). A precheck the machine failed
     (time limit, network words, a 429/5xx answer) is `skipped` / `precheck_infra` until that lasts 2 h, then
-    `precheck_failed`; a build queue that returns no gate JSON (exit 75/76/255) parks the change like `gate_queue`.
+    `precheck_failed` (a job whose next slot is over 6 h away is started again every 30 min meanwhile, up to 6 h).
+    A job with `merge: "none"` that must deliver something SHOULD name `verify.run`, a zero-token check of the result
+    itself: not 0 = `failed` / `check_failed`, exit 75 = re-run once. A build queue that returns no gate JSON (exit 75/76/255) parks the change like `gate_queue`.
     A change parked on a red base is ONE `fix` task per red base commit for the follow-up job (fix the base, then
     resume), never 6 h of idle retries. The hub shows a failing job `fixing` (amber, no attention) while the failures
     are under 2 h old and the product runs a follow-up job, or a self-heal fixer works on it (`HUB_HEAL_COMMAND`),
@@ -221,9 +224,16 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     own, unless the product's owner opted in: `ownIdeasPerWeek: N` on the job (default 0) lets a day without a waiting
     request start ONE own idea while fewer than N were started this week (Monday to Sunday in `report.timezone`). An
     idea counts once, when a session starts building it (result.json `idea`), however many runs it takes; requests
-    never count and are never capped; the runner keeps the count (`<state>/ideas/<product>.json`). A bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
-    without a real user: a failed fix (it came back after a recorded fix: urgent at once), an issue open > 2 h with
-    nobody on it (the host's `kit-sla` wakes the product's bugfix job for it then, not at its next daily slot), and a
+    never count and are never capped; the runner keeps the count (`<state>/ideas/<product>.json`). Users who ask
+    somewhere else than in the Feedback service or the issue book (a community forum, a product's own feedback table,
+    store reviews) are read too: the job names each such place once (`requests: [{ id, name, run }]`, readers in
+    `scripts/requests.ts`, contract in `src/requests.ts`). The precheck and the runner read it on the host: a waiting
+    item opens the run, a place nobody could read is `NOT READ` and exit 2, never "nothing to do", and an item waits
+    until the session settles it (result.json `requests`) or the issue book names its key. Live chat and support mail
+    need no entry: they are Feedback reports. A bug job never sweeps logs for work nobody reported. A watch issue the loop already owes is a signal
+    without a real user: a failed fix (it came back after a recorded fix: urgent at once), an urgent issue nobody
+    took for 15 min (the 30-minute urgent net starts its run before the Hub calls it an incident at 60 min), an issue
+    open > 2 h with nobody on it (the host's `kit-sla` wakes the product's bugfix job for it then, not at its next daily slot), and a
     claim or PR with no work update for 24 h (`signal.ts` `agedIssues`). No issue stays open
     > 24 h unless it is `blocked` with a note naming the owner's step: the product digest checks it daily
     (`autopilot issue-age`) and hands a breach to the follow-up job as ONE task a day. A valid dated check (rule 17)
@@ -231,7 +241,8 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     check. A fix names its repro and how
     it was verified; a close without a code change names the fix that shipped and the proof; watch records a resolve
     only with its note and counts a return after such a close as `reopened`, never as a failed fix. An issue that
-    took 2 agent runs in 7 days gets no third: the daily digest lists it for the owner. A run counts for every issue
+    took 2 agent runs in 7 days gets no third: `kit-sla` hands it to the escalation run at once and the daily digest
+    lists it for the owner. A run counts for every issue
     its session was asked to work on (ledger `inputs`), named in its result or not. An issue whose PR from an earlier run
     is still open gets no new run (`claimable`, checked after any precheck that names issues). The follow-up job re-runs
     (`retry`) any job, but gives an agent session only to failures and asks of signal jobs (kinds `bugfix`,
@@ -239,9 +250,10 @@ Contract test: `bun test kit/core/autopilot`. Setup: skills `kit-agent-host`, `k
     is finished by a resume that releases the base (a plain re-run finds nothing to change), never closed unreleased.
     Why: owner rule: tokens go to finding users; 89 % of maintenance tokens were spent on own ideas, log sweeps and
     autopilots working on each other's asks, and one issue with 3 affected users took 33 runs. Owner target (later):
-    no issue open > 24 h; server and job errors without a user sat open for days, and closes without a fix
+    no issue open > 24 h; a boxed feature job skipped for ten days as "no request" while nobody read the forum its
+    prompt named; server and job errors without a user sat open for days, and closes without a fix
     ("one-off") made two thirds of the 30-day "regressions after fix".
-    Check: `bun test kit/core/autopilot/signal.test.ts`; `autopilot run feature --dry-run --json` names the precheck;
+    Check: `bun test kit/core/autopilot/signal.test.ts kit/core/autopilot/requests.test.ts`; `autopilot run feature --dry-run --json` names the precheck;
     `autopilot issue-age`.
 19. A host with many products schedules by fleet lanes, not one scheduler job per product job: six lanes (`care`,
     `release`, `growth`, `custom`, `digest`, `platform`) queue the entries whose own cron fired (zero tokens), ONE

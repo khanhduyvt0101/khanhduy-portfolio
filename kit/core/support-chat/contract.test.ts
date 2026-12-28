@@ -8,7 +8,7 @@ import { serializeTouch } from "../attribution/src/index.ts";
 import { chatCookieName, SUPPORT_CHAT_PATH } from "./src/contract.ts";
 import { EARLY_FILE, earlyFile, earlyOptions, earlyScript, earlyTag, nonceAttr, paintEarly } from "./src/early.ts";
 import { insetOffset, MIN_INSET } from "./src/launcher.ts";
-import { showWhenReady } from "./src/loader.ts";
+import { preChatEmailForLanguage, showWhenReady } from "./src/loader.ts";
 import { anchorFrame, isFullscreen } from "./src/panel.ts";
 import { chatCookieDomain, type SupportChatOptions, supportChatResponse } from "./src/server.ts";
 import { chatClaims, cleanAttributes, signChatToken, verifyChatToken } from "./src/token.ts";
@@ -18,6 +18,20 @@ const SECRET = "test-secret-0123456789";
 const INBOX = "691d1ee0-3b56-4cbc-b1e4-1e9781a944a1";
 const NOW = Date.UTC(2026, 11, 10, 12);
 const user = { id: "u_1", email: "ana@example.org", name: "Ana María López" };
+
+test("pre-chat email copy uses only the configured language and otherwise leaves inbox defaults", () => {
+  const preChatEmailByLanguage = {
+    "en-US": { note: "[Privacy](https://example.com/privacy)" },
+    "vi-VN": { note: "[Quyền riêng tư](https://example.com/vi/privacy)" },
+  };
+  const options = { preChatEmailByLanguage };
+  expect(preChatEmailForLanguage(options, "en-US")).toEqual(preChatEmailByLanguage["en-US"]);
+  expect(preChatEmailForLanguage(options, "vi-VN")).toEqual(preChatEmailByLanguage["vi-VN"]);
+  for (const language of ["fr-FR", "constructor", undefined]) {
+    expect(preChatEmailForLanguage(options, language)).toBeUndefined();
+  }
+  expect(preChatEmailForLanguage({}, "en-US")).toBeUndefined();
+});
 
 const options = (over: Partial<SupportChatOptions> = {}): SupportChatOptions => ({
   url: "https://support.example.com/",

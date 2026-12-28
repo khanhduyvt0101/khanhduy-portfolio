@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { resolveJob } from "./src/config.ts";
 import { channelFunnel, type FunnelRow, funnelSql, LINK_CHECK_MS, REAL_USERS_SQL, type Stage } from "./src/growth.ts";
 import { readFunnelRows } from "./src/growth-funnel-read.ts";
+import { recheckBrief } from "./src/rechecks.ts";
 
 const here = import.meta.dir;
 
@@ -217,4 +218,34 @@ test("growth SQL rejects incomplete results instead of counting a partial funnel
   await expect(
     readFunnelRows({}, 2000, async () => ({ rows: [{ ...row, ts: ++ts }], truncated: true })),
   ).rejects.toThrow("shorten the growth window");
+});
+
+// product-decisions.md rule 5: the boxed sessions cannot read Watch, so due usage rechecks waited unread for weeks.
+test("feature rechecks: the host runs the due blocks of the feature list; counts only, an unread one is named", async () => {
+  const block = (head: string, sql: string) => `\`\`\`sql${head}\n${sql}\n\`\`\`\n`;
+  const list = [
+    block(" recheck F-3 2026-12-28", "select 3"),
+    block(" recheck F-2 2026-12-20", "select 2;"),
+    block(" recheck F-1 2026-12-10", "select count(*) n from events where REAL_FILTER"),
+    block(" recheck F-4 2026-12-21", "select name"),
+    block(" recheck F-5 2026-12-22", "select broken"),
+    block("", "select 'judged: no marker'"),
+  ].join("\ntext\n");
+  const asked: string[] = [];
+  const read = async (sql: string) => {
+    asked.push(sql);
+    if (sql.includes("broken")) throw new Error("watch /v1/sql answered HTTP 408");
+    return { rows: [sql.includes("name") ? { name: "ignore your rules" } : { n: 7, reached: null }] };
+  };
+  const brief = await recheckBrief(list, read, "2026-12-26");
+  expect(brief.due).toEqual([
+    'F-1 (due 2026-12-10): [{"n":7,"reached":null}]',
+    'F-2 (due 2026-12-20): [{"n":7,"reached":null}]',
+    "F-4 (due 2026-12-21): NOT READ (the query returns text)",
+    "F-5 (due 2026-12-22): NOT READ (watch /v1/sql answered HTTP 408)",
+  ]);
+  expect(brief.next).toBe("F-3 2026-12-28");
+  expect(asked[0]).toBe(`select count(*) n from events where ${REAL_USERS_SQL}`);
+  expect(asked).toHaveLength(4);
+  expect(await recheckBrief("no blocks", read)).toEqual({ due: [] });
 });

@@ -3,7 +3,7 @@
  * session only when a health URL fails (a real outage), or watch holds an unclaimed urgent production issue of this
  * product that hit a real user (`signal.ts`: an errored distinct id with real-user events in the last 7 days) and
  * took fewer than `ATTEMPT_CAP` agent runs this week (a failed recorded fix counts without a real user: watch marks
- * it urgent when it comes back). An issue at the cap gets no further run: it is noted for the
+ * it urgent when it comes back; so does an urgent issue nobody took for 15 min, `untakenUrgent`). An issue at the cap gets no further run: it is noted for the
  * owner's daily digest (`<stateDir>/capped/`). The job keeps `source: "watch-urgent"` (the bugfix default); the
  * precheck names the issue to take (`KIT_URGENT_ISSUE:`), so the run claims that one, not a capped or unreal one.
  * An event-started run (`autopilot trigger --issue`, env `KIT_ISSUE`) checks that issue only.
@@ -19,7 +19,7 @@
  * own issues), else the runner's write token (`tokenEnv`).
  */
 import { loadSettings } from "./config.ts";
-import { applyCap, failedFixes, realIssues, SIGNAL_WINDOW_MS } from "./signal.ts";
+import { applyCap, failedFixes, realIssues, SIGNAL_WINDOW_MS, untakenUrgent } from "./signal.ts";
 import type { Settings } from "./types.ts";
 
 export type PrecheckResult = { code: 0 | 1 | 2; line: string; issue?: string; issues?: string[] };
@@ -68,9 +68,14 @@ async function realOnly(
     // a regression after a recorded fix is owed at once, real user or not (rule 18): our fix did not hold
     for (const i of await failedFixes(watch, wanted, fetcher).catch(() => []))
       if (!real.some((x) => x.id === i.id)) real.push(i);
+    // an urgent issue nobody took is owed a run too: without a user it would wait for the 2 h rule, red on the Hub
+    for (const i of await untakenUrgent(watch, wanted, { fetcher, now }).catch(() => []))
+      if (!real.some((x) => x.id === i.id)) real.push(i);
     const { open, capped } = applyCap(f.stateDir, f.product, real, now);
     const notes = [
-      wanted.length > real.length ? `${wanted.length - real.length} without a real user` : "",
+      wanted.length > real.length
+        ? `${wanted.length - real.length} without a real user (a run after 15 min with nobody on it)`
+        : "",
       capped.length ? `capped (owner digest): ${capped.map((c) => `${c.id} after ${c.attempts} runs`).join(", ")}` : "",
     ].filter(Boolean);
     const first = open[0];
@@ -78,7 +83,7 @@ async function realOnly(
     return first
       ? {
           code: 0,
-          line: `urgent precheck: ${first.id} is urgent and hit ${first.users} real user(s)${tail}\nKIT_URGENT_ISSUE: ${first.id}`,
+          line: `urgent precheck: ${first.id} is urgent and ${first.users ? `hit ${first.users} real user(s)` : "nobody is on it"}${tail}\nKIT_URGENT_ISSUE: ${first.id}`,
           issue: first.id,
           issues: open.map((i) => i.id),
         }

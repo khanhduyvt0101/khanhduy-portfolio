@@ -37,6 +37,8 @@ if (fixes.includes(scenario)) {
     action: scenario === "ask" ? "needs: owner(money) Approve the Stripe plan price, then re-run the job." : "",
     // the own idea a feature session names (ideas.ts)
     ...(existsSync(join(dir, "idea")) ? { idea: readFileSync(join(dir, "idea"), "utf8") } : {}),
+    // the requests of named sources a session settles (requests.ts)
+    ...(existsSync(join(dir, "requests")) ? { requests: JSON.parse(readFileSync(join(dir, "requests"), "utf8")) } : {}),
     // the user reports a session settles (feedback-settle.ts)
     ...(existsSync(join(dir, "settle.json"))
       ? { feedback: JSON.parse(readFileSync(join(dir, "settle.json"), "utf8")) }
@@ -213,6 +215,16 @@ if (fixes.includes(scenario)) {
   writeFileSync(
     join(".autopilot", "result.json"),
     JSON.stringify({ summary: "DEMO-9 resolved.", action: "", resolve }),
+  );
+} else if (scenario === "external" || scenario === "external-broken") {
+  // The claimed issue stays open: an outside cause; `external-broken` = a user's action did fail.
+  mkdirSync(".autopilot", { recursive: true });
+  const external = [
+    { id: "DEMO-7", note: "provider warning, the retry answered", failed_user_action: scenario === "external-broken" },
+  ];
+  writeFileSync(
+    join(".autopilot", "result.json"),
+    JSON.stringify({ summary: "DEMO-7 is not ours.", action: "", external }),
   );
 } else if (scenario === "break") {
   // A change that fails the product's own typecheck (end-to-end gate-red runs on a rendered product).

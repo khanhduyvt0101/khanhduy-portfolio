@@ -129,6 +129,10 @@ const fail = (reason: string, code: number = EXIT.error, data: Record<string, un
   return { status: "error", reason, data, next: [], code };
 };
 
+/** Seconds a job's `verify` may take: its command and its health poll, each up to `timeoutS`. */
+const verifyS = (j: Settings["jobs"][number]) =>
+  j.verify ? j.verify.timeoutS * (Number(!!j.verify.run) + Number(!!j.verify.url)) : 0;
+
 /**
  * Entries for any scheduler, in UTC. The runner never installs them: the agent host's scheduler does, or the OS's
  * own timers through `kit/core/autopilot/schedulers/os-timers.ts` (it reads this function).
@@ -149,8 +153,12 @@ export function schedule(s: Settings): Out {
         (j.deploy
           ? releaseWaitS() +
             (typeof j.deploy === "object" && "run" in j.deploy ? (j.deploy.timeoutS ?? 1800) : KIT_COMMAND_TIMEOUT_S) +
-            (j.verify ? j.verify.timeoutS * (Number(!!j.verify.run) + Number(!!j.verify.url)) : 0)
-          : 0),
+            verifyS(j)
+          : j.merge === "none"
+            ? verifyS(j)
+            : 0) +
+        // the re-runs a follow-up run starts may take 4 h on top of its own limit (`followupPrep`)
+        (j.kind === "followup" ? 4 * 3600 : 0),
     }));
   // Scheduled starts that found every agent lease taken are started again from here (`busy-retry.ts`): no session
   // when nothing is due. Its limit is the longest job's, as it runs that job.

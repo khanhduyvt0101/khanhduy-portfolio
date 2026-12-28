@@ -50,7 +50,7 @@ import {
   retryBusy,
   runJob,
 } from "./src/pipeline.ts";
-import { buildPrompt, NETWORK_LINE, NOISE_LINE, REPRO_LINE, RESOLVE_LINE } from "./src/prompt.ts";
+import { buildPrompt, EXTERNAL_LINE, NETWORK_LINE, NOISE_LINE, REPRO_LINE, RESOLVE_LINE } from "./src/prompt.ts";
 import {
   classify,
   compose,
@@ -66,6 +66,7 @@ import {
   stageRunReport,
   urgentOutcome,
 } from "./src/report.ts";
+import { requestKey } from "./src/requests.ts";
 import { loadRelay, relayCredential } from "./src/sandbox/relay.ts";
 import { acquireLease, productLeases } from "./src/trigger.ts";
 import type { AutopilotConfig, RunRecord, Settings } from "./src/types.ts";
@@ -541,6 +542,24 @@ describe("pipeline", () => {
     expect(String(resolved[0]?.body.note)).toContain(`run ${r.runId}`);
   });
 
+  test("bugfix: an outside cause without a failed user action is said in Watch's blocked note, never when one failed", async () => {
+    const blocked = async (scenario: string) => {
+      const s = setup();
+      watchLog.length = 0;
+      script(scenario);
+      const r = await run(s, "bugfix");
+      expect([r.status, r.outcome]).toEqual(["ok", "no_change"]);
+      const last = watchLog.filter((w) => w.path === "/v1/issues/DEMO-7/work").at(-1);
+      expect(last?.body.state).toBe("blocked");
+      return { note: String(last?.body.note), prompt: calls().at(-1)?.prompt, runId: r.runId };
+    };
+    const ok = await blocked("external");
+    expect(ok.note).toBe(`external, no failed user action: provider warning, the retry answered (run ${ok.runId})`);
+    expect(ok.prompt).toContain(EXTERNAL_LINE);
+    const broken = await blocked("external-broken");
+    expect(broken.note).toBe(`run ${broken.runId} ended without a fix: no_change`);
+  });
+
   test("bugfix: a run settles the user reports its briefing gave it in full, never another one (result.json feedback)", async () => {
     const status: Record<string, string> = { "report-aa": "triaged", "report-bb": "triaged", "report-zz": "new" };
     const posts: string[] = [];
@@ -980,6 +999,40 @@ describe("pipeline", () => {
     expect(existsSync(join(fakeDir, "calls.jsonl"))).toBe(false);
     expect(resolveJob({ id: "g", kind: "growth" }).sandbox.prefetch).toBeUndefined();
     expect(() => resolveJob({ id: "s", kind: "support", sandbox: { prefetch: "true" } })).toThrow("sandbox.prefetch");
+  });
+
+  test("a feature job's `requests`: the runner reads them before the session, which settles only what it was shown", async () => {
+    // autopilot.md rule 18: a boxed session saw no forum, and its "no requests" was read as an empty one
+    const wish = JSON.stringify({ items: [{ id: "77:901", at: "2026-12-01", title: "Dark mode", text: "please" }] });
+    const s = setup({
+      jobs: [
+        {
+          id: "feature",
+          kind: "feature",
+          precheck: "true",
+          requests: [
+            { id: "forum", name: "Forum", run: `echo ${q(wish)}` },
+            { id: "store", name: "Store reviews", run: "exit 4" },
+          ],
+        },
+      ],
+    });
+    script("fix");
+    const key = requestKey("forum", "77:901");
+    const entry = { key, outcome: "built", note: "dark mode follows the system setting" };
+    writeFileSync(join(fakeDir, "requests"), JSON.stringify([entry, { ...entry, key: "forum-ffffffffffff" }]));
+    const r = await run(s, "feature");
+    expect(r.outcome).toBe("released");
+    const prompt = calls()[0]?.prompt ?? "";
+    expect(prompt).toContain(`[${key}] Forum, 2026-12-01: Dark mode`);
+    expect(prompt).toContain("- Store reviews: NOT READ (exit 4)");
+    expect(prompt).toContain('"requests": [{ "key"');
+    const ledger = readFileSync(join(s.stateDir, "requests", "demo.jsonl"), "utf8")
+      .trim()
+      .split("\n");
+    expect(ledger.map((l) => JSON.parse(l))).toEqual([
+      expect.objectContaining({ key, outcome: "built", run: r.runId }),
+    ]);
   });
 
   test("no second check command: a reader box reviews the diff on the base tree; only a nonce-bound ok merges", async () => {
@@ -1653,6 +1706,43 @@ describe("pipeline", () => {
     expect(infraPrecheck(2, "urgent precheck: unexpected answer (no issues)")).toBe(false);
   });
 
+  test("a weekly job whose precheck the machine failed starts again within the hour, not next week", async () => {
+    const down = join(root, `down-${n + 1}`);
+    writeFileSync(down, "");
+    const job = {
+      id: "weekly",
+      kind: "custom" as const,
+      inputs: ["repo"],
+      prompt: "README.md",
+      merge: "none" as const,
+      gate: "none" as const,
+      precheck: `[ -e ${q(down)} ] && { echo 'the network is down' >&2; exit 2; }; exit 0`,
+    };
+    const s = setup({
+      jobs: [
+        { ...job, schedule: "weekly mon 03:00" },
+        { ...job, id: "often", schedule: "every 30m" },
+      ],
+    });
+    script("noop");
+    expect((await run(s, "often")).outcome).toBe("precheck_infra");
+    expect(readMarker(s, "often")).toBeNull(); // its next slot is the retry
+    expect((await run(s, "weekly")).outcome).toBe("precheck_infra");
+    const due = Date.now() + RETRY_EVERY_MS + 1;
+    // still down: asked again later, one episode; back: the run happens and nothing is left to retry
+    expect((await retryBusy(s, { env }, due)).map((r) => r.outcome)).toEqual(["precheck_infra"]);
+    expect(readMarker(s, "weekly")?.busy).toBe(2);
+    rmSync(down);
+    expect((await retryBusy(s, { env }, due + RETRY_EVERY_MS)).map((r) => r.run_status)).toEqual(["ok"]);
+    expect(readMarker(s, "weekly")).toBeNull();
+    // the machine is back but the precheck really fails: its own failure once, never started again every 30 min
+    writeFileSync(down, "");
+    expect((await run(s, "weekly")).outcome).toBe("precheck_infra");
+    s.jobs = s.jobs.map((j) => ({ ...j, precheck: "echo no such setting >&2; exit 2" }));
+    expect((await retryBusy(s, { env }, Date.now() + RETRY_EVERY_MS + 1))[0]?.outcome).toBe("precheck_failed");
+    expect(readMarker(s, "weekly")).toBeNull();
+  });
+
   test("a merge command that queues the merge (KIT_MERGE_QUEUED) ends the run ok / merge_queued, nothing merged", async () => {
     const s = setup({
       pr: {
@@ -1774,6 +1864,56 @@ describe("pipeline", () => {
     expect(readMarker(s, "bugfix.resume")?.resume).toBe(parked.runId);
     const [again] = await retryBusy(s, { env }, Date.now() + RETRY_EVERY_MS + 1);
     expect([again?.run_status, again?.outcome]).toEqual(["ok", "released"]);
+  });
+
+  test("merge none: the job's own `verify` decides whether the run is done, not the session", async () => {
+    const seen = join(root, `own-check-${n + 1}`);
+    const job = (code: number) => ({
+      id: "weekly",
+      kind: "custom" as const,
+      inputs: ["repo"],
+      schedule: "weekly mon 03:00",
+      prompt: "README.md",
+      merge: "none" as const,
+      gate: "none" as const,
+      precheck: "echo last 1.4.0",
+      verify: {
+        run: `echo "$KIT_JOB $KIT_PRECHECK_OUTPUT" > ${q(seen)}; echo 'nothing published: connection timed out'; exit ${code}`,
+      },
+    });
+    // the session ends happy without a result (no commit), or with commits of its own: the check speaks for both
+    for (const session of ["noop", "fix"])
+      for (const [code, handoff] of [
+        [1, "followup"],
+        [75, "retry"],
+      ] as const) {
+        const s = setup({ followup: true, jobs: [job(code)] });
+        script(session);
+        const r = await run(s, "weekly");
+        expect([r.status, r.outcome, r.exit]).toEqual(["failed", "check_failed", 5]);
+        expect(r.detail).toStartWith(`exit ${code} (`);
+        expect(r.detail).toEndWith("nothing published: connection timed out");
+        expect(r.record?.handoff).toBe(handoff);
+        expect(readFileSync(seen, "utf8")).toBe("weekly last 1.4.0\n");
+      }
+    const good = setup({ jobs: [job(0)] });
+    script("noop");
+    expect([(await run(good, "weekly")).outcome, calls()[0]?.prompt.includes("then the runner's own check")]).toEqual([
+      "no_change",
+      true,
+    ]);
+    script("fix");
+    expect((await run(good, "weekly")).outcome).toBe("no_merge");
+    // without a check: as before
+    const { verify: _, ...bare } = job(1);
+    const trusting = setup({ jobs: [bare] });
+    script("noop");
+    expect((await run(trusting, "weekly")).status).toBe("ok");
+    // the check has its own time in the scheduler's limit
+    const unitS = (jobs: AutopilotConfig["jobs"]) =>
+      (schedule(setup({ jobs })).data.entries as { id: string; timeoutS: number }[]).find((e) => e.id === "demo-weekly")
+        ?.timeoutS ?? 0;
+    expect(unitS([job(0)]) - unitS([bare])).toBe(300);
   });
 
   test("gate budget: the run's time left minus landing, never below the floor; deploy time comes on top", () => {
@@ -3939,6 +4079,20 @@ describe("self-handling: the follow-up job", () => {
     expect(ev.find((e) => e.props.run_id === r.runId)?.props).toMatchObject({ result: "ok", job: "ops-followup" });
     expect(ev.find((e) => e.props.run_id === `${op?.run_id}.closed`)?.props).toMatchObject({ result: "ok" });
     expect(sent()).toBe(""); // nothing for the owner
+  });
+
+  test("a job as long as the follow-up job itself is re-run too, never left waiting for more time", async () => {
+    const s = setup({
+      followup: true,
+      jobs: [{ id: "weekly", kind: "custom", schedule: "weekly mon 03:00", prompt: "README.md", timeoutMin: 240 }],
+    });
+    const [row] = seed(s, [
+      { job: "weekly", kind: "custom", status: "failed", outcome: "check_failed", detail: "exit 75", handoff: "retry" },
+    ]);
+    const reruns: string[] = [];
+    await runJob(s, "ops-followup", { env, exec: rerunAs("ok", reruns) });
+    expect(reruns).toEqual(["weekly"]);
+    expect(rowOf(s, `${row?.run_id}.closed`)?.summary).toContain("re-ran weekly once");
   });
 
   test("settled tasks reach watch before the re-runs the session asked for start (they can take hours)", async () => {

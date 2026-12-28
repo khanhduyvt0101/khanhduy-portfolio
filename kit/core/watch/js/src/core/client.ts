@@ -121,6 +121,17 @@ export const EXTENSION_NOISE: RegExp[] = [
 /** EXTENSION_NOISE unless the page itself is an extension page (`chrome-extension:` ...). */
 export const extensionNoise = (protocol: string | undefined): RegExp[] =>
   protocol && /^(chrome|moz|safari(-web)?|ms-browser)-extension:$/.test(protocol) ? [] : EXTENSION_NOISE
+/**
+ * A script injected into the page (an extension's main-world script, a userscript, an automation tool) appends HTML as
+ * if it were code. Chrome names every script that has an origin on the stack, also for eval'd code, so frames that are
+ * all `<anonymous>` belong to no script the page loaded. Dropped only then: with a script URL, an app/file URL or no
+ * frame at all the same message is reported.
+ */
+const INJECTED_NOISE: RegExp[] = [/^(SyntaxError: )?Failed to execute 'appendChild' on 'Node': Unexpected token '<'$/]
+const injectedOnly = (e: ErrorEvent) => {
+  const frames = (e.exception?.values ?? []).flatMap((v) => v.stacktrace?.frames ?? [])
+  return frames.length > 0 && frames.every((f) => f.filename === "<anonymous>")
+}
 const webFrame = (e: ErrorEvent) =>
   (e.exception?.values ?? []).some((v) => (v.stacktrace?.frames ?? []).some((f) => /^https?:/.test(f.filename ?? "")))
 
@@ -300,6 +311,7 @@ export class Client {
     const ignore = [...(o.disableErrorDefaults ? [] : DEFAULT_IGNORE), ...(o.ignoreErrors ?? [])]
     if (msgs.some((m) => matches(m, ignore))) return this.dropped("ignored")
     if (!o.disableErrorDefaults && this.hooks.ignore?.length && !webFrame(ev) && msgs.some((m) => matches(m, this.hooks.ignore))) return this.dropped("ignored")
+    if (!o.disableErrorDefaults && this.hooks.ignore?.length && injectedOnly(ev) && msgs.some((m) => matches(m, INJECTED_NOISE))) return this.dropped("ignored")
     const url = eventUrl(ev)
     if (url && matches(url, [...(o.disableErrorDefaults ? [] : DEFAULT_DENY_URLS), ...(o.denyUrls ?? [])])) return this.dropped("denied_url")
     if (url && o.allowUrls?.length && !matches(url, o.allowUrls)) return this.dropped("denied_url")

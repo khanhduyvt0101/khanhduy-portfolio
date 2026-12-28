@@ -13,11 +13,12 @@ budget: the posting job posts, you set how much and where (`growth.md` rules 5, 
 - `growth.search`: search clicks and impressions for this window and the one before.
 - `research`: competitors, target queries with their position, community sites, the thread cap, and the product's
   data providers' answers (behind the spend guard); `skipped` names the rest.
-- `search`: low-CTR pages and queries at position 5-20 (page ideas for the blog job).
+- `search`: low-CTR pages and queries at position 5-20 (ideas for the blog job).
+- `rechecks`: due feature results; write each (`how`).
 - `cashbook`: spend per vendor and budget; count it to the channel it pays for.
 - `docs/growth.md`: the previous table and start dates; `docs/growth-decisions.md`: the decision log (open
   entries, `counter:` notes); `docs/market.md`: the previous research.
-- The product's own channel notes (`docs/`, `marketing/`, the package `AGENTS.md`).
+- Its channel notes (`docs/`, `marketing/`, the package `AGENTS.md`).
 
 ## Steps
 
@@ -28,12 +29,12 @@ budget: the posting job posts, you set how much and where (`growth.md` rules 5, 
      each with its query and number.
    - Communities: up to the thread cap of public threads (forums, Q&A) where someone asks what the product
      answers: link, date, why it is worth a reply. Never reply yourself: a reply is a play (step 3a) or a draft.
-   - Never call a paid data vendor yourself: paid data comes only from `research`. Each source you lacked is
-     one `skipped:` line in the report.
+   - Never call a paid data vendor yourself: paid data comes only from `research`. A source
+     you lacked: one `skipped:` line.
 1. Build the table: one row per channel that had people or spend in the window, plus every channel already in
    `docs/growth.md`. Columns: channel, status (`active`, `slowed`, `stopped`, `paused`), started, cost in the
    window, visits, intent (first stage), signups, purchases, review date. Numbers from the briefing only;
-   `-` when there is no source, never an estimate. Name the window and its end date above the table.
+   `-` when there is no source, never an estimate. Name the window and end date above it.
 2. Decide per channel the product works on itself (posts, replies, directories, ads, mail) and apply it:
    - 28 days from start, nobody reached the stage after the visit: `slowed`, lower its cadence.
    - 56 days, no signup or purchase: `stopped`, turn it off.

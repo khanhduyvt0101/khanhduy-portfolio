@@ -488,7 +488,12 @@ export const rerunProves = (r: RerunResult, failed?: RunRecord) =>
   r.code === 0 &&
   !r.held &&
   (r.status === "ok" ||
-    (!!failed && r.status === "skipped" && r.outcome === "nothing_to_do" && !("deploy" in (failed.phases ?? {}))));
+    (!!failed &&
+      r.status === "skipped" &&
+      r.outcome === "nothing_to_do" &&
+      // the job's own check said its work is not done: an empty precheck does not contradict it
+      failed.outcome !== "check_failed" &&
+      !("deploy" in (failed.phases ?? {}))));
 
 /**
  * Outcomes of a failed run `autopilot run --resume` can finish: its change sits unmerged on its branch and PR, or is

@@ -79,6 +79,8 @@ export function initKit(config: KitBrowserConfig): BrowserWatch | null {
   const replay = kitReplayOptions(config.replay ?? config.sdk?.replay);
   watch.init({
     ...config.sdk,
+    // The attribution library uses Array.at in asynchronous metric callbacks. Keep the rest of Watch on.
+    ...(typeof Array.prototype.at === "function" ? {} : { webVitals: false }),
     // Always on, no consent prompt (tracking.md): GPC and Do Not Track are the self-serve opt-out, read before
     // anything is stored; errors are still reported for an opted-out browser, without a stored id. Not overridable.
     respectDnt: true,

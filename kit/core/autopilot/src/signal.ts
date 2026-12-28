@@ -226,6 +226,37 @@ export async function failedFixes(w: WatchAccess, only: string[], fetcher: typeo
   }));
 }
 
+/**
+ * Watch marks an issue urgent and nobody took it for this long: it is owed a run, real user or not. A plain regression
+ * (closed without a recorded fix) or a spike of server errors names no user, so the event-started run refuses it, and
+ * the 2 h rule (`AGED_MS`) is too late: the Hub shows an urgent issue without an owner as an incident after 60 min.
+ * 15 min + one tick of the 30 min net + the queue stay under that; a blip that watch clears earlier costs no session.
+ */
+export const URGENT_UNTAKEN_MS = 15 * 60_000;
+
+/** Of `only`, the urgent issues nobody has worked on for `URGENT_UNTAKEN_MS`, longest waiting first. */
+export async function untakenUrgent(
+  w: WatchAccess,
+  only: string[],
+  { fetcher = fetch, now = Date.now() }: { fetcher?: typeof fetch; now?: number } = {},
+): Promise<RealIssue[]> {
+  const ids = only.map((s) => issueNumber(w.project, s)).filter((n): n is number => n !== null);
+  if (!ids.length) return [];
+  const rows = await watchSql(
+    w,
+    `select id, title, work_state, users_seen from issues where status = 'unresolved' and urgent is not null
+    and urgent_at <= ${Math.floor(now - URGENT_UNTAKEN_MS)} and coalesce(work_state, 'none') in ('none', 'released', 'wont_fix')
+    and id in (${ids.join(",")}) order by urgent_at`,
+    fetcher,
+  );
+  return rows.map((r) => ({
+    id: `${w.project.toUpperCase()}-${r[0]}`,
+    title: String(r[1] ?? ""),
+    state: r[2] == null ? null : String(r[2]),
+    users: Number(r[3] ?? 0),
+  }));
+}
+
 /** The host's team installs (`KIT_TEAM_INSTALLS`, comma-separated install id prefixes): their reports are ours. */
 export function teamInstalls(env: Record<string, string | undefined> = process.env): string[] {
   return (hostSetting("KIT_TEAM_INSTALLS", env) ?? "")
