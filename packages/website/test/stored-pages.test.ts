@@ -59,7 +59,7 @@ test("the time is filled in; a file that is missing leaves the page to the rende
   };
   const request = new Request("https://x.test/");
   expect(await (await answerWith(page("a"), request, NIGHT, files))?.text()).toBe(
-    `${NIGHT} 2026-12-29T15:04:05.678Z 22:04 2026`,
+    `${NIGHT} 2026-12-29T15:04:05.678Z 10:04 PM 2026`,
   );
   expect(await answerWith(page("b"), request, NIGHT, files)).toBeNull();
 });

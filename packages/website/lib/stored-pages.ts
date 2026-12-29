@@ -3,7 +3,7 @@
  * answer costs about a millisecond instead of a rendering (the free plan gives 10). The home page has one file for each time of day,
  * twice: while the live status is fresh and when it is old. What is not stored, and a status newer than the stored one, is rendered as ever.
  */
-import { type DayPart, saigonClock, windowPartAt } from "../components/mini/layout.ts";
+import { type DayPart, saigonClock12, windowPartAt } from "../components/mini/layout.ts";
 import { isStale, type Status } from "./status.ts";
 
 export interface StoredPage {
@@ -25,7 +25,7 @@ export const homeKey = (part: DayPart, isOld: boolean): string => `/ ${part} ${i
 export const clockWords = (now: number): [mark: string, word: string][] => [
   ["{{now}}", String(now)],
   ["{{iso}}", new Date(now).toISOString()],
-  ["{{clock}}", saigonClock(now)],
+  ["{{clock}}", saigonClock12(now)],
   ["{{year}}", String(new Date(now).getUTCFullYear())],
 ];
 

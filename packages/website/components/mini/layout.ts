@@ -135,6 +135,16 @@ export function saigonClock(now: number): string {
   }).format(now);
 }
 
+/** "4:12 PM" in Saigon (stable between server and browser). */
+export function saigonClock12(ms: number): string {
+  return new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "Asia/Ho_Chi_Minh",
+  }).format(ms);
+}
+
 /** The share caption: "02:14 in Ho Chi Minh City — WakeArc on the desk." */
 export function shareCaption(now: number, label: string | null): string {
   const tail = label ? `${label} on the desk.` : "a quiet night at the desk.";
