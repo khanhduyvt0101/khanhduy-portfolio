@@ -10,3 +10,8 @@ declare namespace Cloudflare {
     FEEDBACK_SERVER_KEY?: string;
   }
 }
+
+/** Files of this release (`wrangler.jsonc` `assets`): `wrangler types` leaves the binding out because the build names the folder. */
+interface Env {
+  ASSETS?: { fetch(url: URL): Promise<Response> };
+}

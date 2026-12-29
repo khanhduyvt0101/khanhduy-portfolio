@@ -31,6 +31,7 @@ step(`Build the website (release ${release})`);
 run(["bun", "run", "build"], { cwd: websiteDir, env: { APP_RELEASE: release, CLOUDFLARE_ENV: "preview" } });
 
 const web = writeWorkerConfig(websiteDir, "website", target, release, workersDev);
+run(["bun", "scripts/store-pages.ts", web.config], { cwd: websiteDir });
 step(`Deploy ${web.name}`);
 deployAll(cf, web, release);
 

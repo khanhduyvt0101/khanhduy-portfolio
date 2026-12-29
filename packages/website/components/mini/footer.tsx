@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { developerProjects } from "~/lib/profile.ts";
 import { miniApps } from "./apps.ts";
 import { ContactDialog } from "./contact-dialog.tsx";
+import { saigonClock12 } from "./layout.ts";
 
 /**
  * The footer: a contact call to action (contact form dialog, mail link + copy), the apps, the other work and the time in Ho Chi Minh City,
@@ -11,16 +12,6 @@ import { ContactDialog } from "./contact-dialog.tsx";
  */
 
 const email = "khanhduyvt0101@gmail.com";
-
-/** "4:12 PM" in Saigon (stable between server and browser). */
-function saigonClock(ms: number): string {
-  return new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(ms);
-}
 
 /** The local time, re-rendered at the start of every minute. */
 function useMinute(start: number): number {
@@ -162,7 +153,7 @@ export function MiniFooter({ now: served }: { now: number }): ReactNode {
           <section aria-labelledby="foot-now" className="foot-col">
             <h3 id="foot-now">Right now</h3>
             <p className="foot-clock">
-              <time dateTime={new Date(now).toISOString()}>{saigonClock(now)}</time>
+              <time dateTime={new Date(now).toISOString()}>{saigonClock12(now)}</time>
               <span>in Ho Chi Minh City</span>
             </p>
           </section>

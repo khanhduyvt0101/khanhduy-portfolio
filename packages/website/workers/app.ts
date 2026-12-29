@@ -5,10 +5,35 @@ import { ingestProxyResponse } from "@kit/watch/kit/proxy";
 import { supportChatPermissions, withSupportChat } from "@kit/support-chat/csp";
 import { captureException, withKitWatch } from "@kit/watch/kit/worker";
 import { createRequestHandler } from "react-router";
+import { loader as contactLoader, action as contact } from "../app/routes/api-contact.ts";
+import { loader as go } from "../app/routes/go.ts";
+import { loader as healthz } from "../app/routes/healthz.ts";
+import { action as touch } from "../app/routes/touch.ts";
 import { noindexTwins } from "../lib/seo.ts";
+import { readStatus } from "../lib/status.ts";
+import { answerWith, NONE, pageFor, type StoredPages } from "../lib/stored-pages.ts";
 import { SUPPORT_DESK_URL, supportChat } from "../lib/support-chat.ts";
+import list from "./pages.txt";
 
 const render = createRequestHandler(() => import("virtual:react-router/server-build"), import.meta.env.MODE);
+
+/** Written into the finished build by `scripts/store-pages.ts`; empty in development and while the pages are being stored. */
+const STORED: StoredPages = list.startsWith("{") ? JSON.parse(list) : NONE;
+
+/** A stored page, or a small address answered by its route's own function without the router around it; null = render. */
+async function withoutRendering(request: Request, env: Env): Promise<Response | null> {
+  const now = Date.now();
+  const page = await pageFor(STORED, request, now, () => readStatus(env.STATUS));
+  const stored = await answerWith(page, request, now, env.ASSETS);
+  if (stored) return stored;
+  const { pathname } = new URL(request.url);
+  const isRead = request.method === "GET" || request.method === "HEAD";
+  if (isRead && pathname === "/healthz") return healthz();
+  if (isRead && /^\/go(?:\/[\w.~-]+){1,3}$/.test(pathname) && !pathname.endsWith(".data")) return go({ request });
+  if (!isRead && pathname === "/touch") return await touch({ request });
+  if (pathname === "/api/contact") return isRead ? contactLoader() : await contact({ request });
+  return null;
+}
 
 /** The headers `public/_headers` gives static files, on the Worker's own responses too (pages, SEO files, 404). */
 const SECURITY_HEADERS: Record<string, string> = {
@@ -94,7 +119,7 @@ export function withSecurityHeaders(response: Response, env: { APP_ENV?: string;
 }
 
 /**
- * Worker `khanhduy-portfolio-web`: server-renders the React Router app. Wrapped by watch (service `website-worker`) so
+ * Worker `khanhduy-portfolio-web`: gives out the pages stored at the release (`lib/stored-pages.ts`) and server-renders the rest. Wrapped by watch (service `website-worker`) so
  * errors that escape rendering are reported; loader and render errors are reported in `app/entry.server.tsx`.
  * `/k/*` is the first-party ingest path (tracking.md rule 13): the page's telemetry goes to this site and this Worker
  * forwards it to watch with the visitor's address and geo under `WATCH_PROXY_SECRET` (on when `WATCH_PROXY` is `1`).
@@ -127,6 +152,7 @@ export default withKitWatch(
               captureException(error, { tags: { where: "support_chat", code } }),
             )) ??
             carryResponse(request, { ownDomain: product.domain }) ??
+            (await withoutRendering(request, env)) ??
             (await render(request)),
           env,
         ),

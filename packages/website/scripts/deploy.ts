@@ -120,6 +120,7 @@ else {
 const web: Worker = cf.dryRun
   ? { cwd: websiteDir, config: "build/server/wrangler.production.gen.json", name: "khanhduy-portfolio-web" }
   : writeWorkerConfig(websiteDir, "website", target, release);
+if (!cf.dryRun) await runAsync(["bun", "scripts/store-pages.ts", web.config], { cwd: websiteDir });
 const webVars = cf.dryRun
   ? {}
   : ((JSON.parse(readFileSync(join(websiteDir, web.config), "utf8")) as { vars?: Record<string, unknown> }).vars ?? {});

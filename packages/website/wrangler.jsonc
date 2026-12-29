@@ -33,6 +33,8 @@
   "workers_dev": false,
   "observability": { "enabled": true, "logs": { "enabled": true, "head_sampling_rate": 1 } },
   "upload_source_maps": true,
+  // the pages stored at the release (lib/stored-pages.ts) are given out by the Worker only
+  "assets": { "binding": "ASSETS", "run_worker_first": ["/_p/*"] },
   "env": {
     "production": {
       "name": "khanhduy-portfolio-web",
